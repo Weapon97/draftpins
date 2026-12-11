@@ -197,7 +197,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
 
   const expectAnnotatedPage = (session = cdp) => until(() => ui(function () {
     return this.querySelector('.drawer').hidden && !this.querySelector('.launcher').hidden &&
-      [...this.querySelectorAll('.launcher button')].some(btn => btn.textContent === '本页批注' && btn.getClientRects().length) &&
+      [...this.querySelectorAll('.launcher button')].some(btn => /^本页批注 \d+$/.test(btn.textContent) && btn.getClientRects().length) &&
       Boolean(this.querySelector('.pin:not([hidden])'));
   }, null, session), '进入已有批注的页面应显示工具栏和数字标记，右侧列表应收起');
 
@@ -324,7 +324,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
     node.style.cssText = 'position:fixed; inset:4px; width:calc(100vw - 8px); height:calc(100vh - 8px)';
   });
   await until(() => ui(function () { return this.querySelector('.pin').hidden; }), '没有边缘空位时隐藏标记');
-  await press('本页批注', '.launcher button');
+  await press('本页批注 1', '.launcher button');
   await show('已结算订单不能退款。');
   assert.equal(await ui(function () {
     return !this.querySelector('.drawer').hidden && !!this.querySelector('.thread') &&
@@ -338,13 +338,25 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
     const launcher = this.querySelector('.launcher');
     const rect = launcher.getBoundingClientRect();
     const labels = [...launcher.querySelectorAll('button')].filter(button => button.getClientRects().length)
-      .map(button => button.textContent);
+      .map(button => button.textContent || button.getAttribute('aria-label'));
     return { center: Math.round(rect.left + rect.width / 2), bottom: Math.round(innerHeight - rect.bottom),
       height: rect.height, labels };
   });
   const normalDock = await dockState();
   assert.deepEqual([normalDock.center, normalDock.bottom, normalDock.labels],
-    [360, 22, ['写批注', '本页批注']], '工具栏底部居中，仅显示两个入口');
+    [360, 22, ['写批注', '本页批注 1', '隐藏数字标记']], '本页批注按对话计数，回复不单独计数');
+  await press('隐藏数字标记', '.launcher button');
+  assert.ok(await ui(function () {
+    return !this.querySelector('.pin:not([hidden])') && this.querySelector('.pin-preview').hidden &&
+      this.querySelector('.drawer').hidden;
+  }));
+  await press('本页批注 1', '.launcher button');
+  await show('已结算订单不能退款。');
+  await press('关闭', '.drawer button');
+  assert.ok(await ui(function () { return !this.querySelector('.pin:not([hidden])'); }));
+  await press('显示数字标记', '.launcher button');
+  await pinHasColor(1, '#16734c');
+  await page.mouse.move(680, 170);
   await page.screenshot({ path: launcherPreview });
   await press('写批注', '.launcher button');
   await show('点一下要批注的位置，或拖选一段文字');
@@ -372,7 +384,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await page.locator('#check').click();
   await until(() => ui(function () { return this.host.parentElement.matches('dialog:modal'); }), '弹窗内未显示批注入口');
   assert.equal(await ui(function () { return this.querySelector('.pin').hidden; }), true, '打开原生弹窗后背景标记应消失');
-  await press('这里的批注', '.launcher button');
+  await press('这里的批注 0', '.launcher button');
   await show('这个弹窗还没有批注');
   await press('关闭', '.drawer button');
   await press('写批注', '.launcher button');
@@ -389,7 +401,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   assert.equal(await page.locator('dialog').isVisible(), false);
   await pinHasColor(1, '#16734c');
   await page.locator('#check').click();
-  await press('这里的批注', '.launcher button');
+  await press('这里的批注 1', '.launcher button');
   await show('发票一律以原订单金额开具。');
   assert.equal(await ui(function () { return this.querySelectorAll('.thread').length; }), 1, '重开弹窗只列出其中的批注');
   await press('关闭', '.drawer button');
@@ -480,7 +492,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await press('关闭', '.drawer button');
   const sheetHTML = await page.locator('#scope-drawer').evaluate(node => node.outerHTML);
   await page.locator('#scope-drawer').evaluate(node => node.remove());
-  await press('本页批注', '.launcher button');
+  await press('本页批注 5', '.launcher button');
   await show('打开「退款审核」后可定位');
   assert.deepEqual(await ui(function () {
     return ['4','5'].map(n => this.querySelector(`.pin[aria-label="批注 ${n}"]`).hidden);
@@ -493,7 +505,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await show('只标在退款审核的表头。');
   // A reused drawer shell (same DOM node and ID) can serve a different screen.
   await page.locator('#scope-drawer h2').evaluate(node => { node.textContent = '房源管理'; });
-  await press('这里的批注', '.launcher button');
+  await press('这里的批注 0', '.launcher button');
   await show('这个弹窗还没有批注');
   await page.locator('#scope-drawer h2').evaluate(node => { node.textContent = '退款审核'; });
   await pinHasColor(5, '#1456f0');
@@ -511,7 +523,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await until(() => ui(function () {
     return !this.querySelector('.pin:not([hidden])');
   }), '更上层的弹窗应隐藏抽屉的标记');
-  await press('这里的批注', '.launcher button');
+  await press('这里的批注 0', '.launcher button');
   await show('这个弹窗还没有批注');
   await page.evaluate(() => document.querySelector('#top-modal').remove());
   await pinHasColor(3, '#1456f0');
@@ -541,7 +553,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
     document.querySelector('main').append(document.querySelector('#scope-drawer table').cloneNode(true));
   }, sheetHTML);
   await pinHasColor(4, '#1456f0');
-  await press('这里的批注', '.launcher button');
+  await press('这里的批注 3', '.launcher button');
   await show('旧批注未记录弹窗，请确认位置');
   assert.ok(await ui(function () { return this.querySelector('.pin[aria-label="批注 5"]').hidden; }));
   await press('重新选位置', '.thread-status button');
@@ -551,7 +563,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await pinHasColor(5, '#1456f0');
   await page.locator('#scope-drawer').evaluate(node => node.remove());
   await pinHasColor(1, '#16734c');
-  await press('本页批注', '.launcher button');
+  await press('本页批注 5', '.launcher button');
   await show('已结算订单不能退款。');
   await press('关闭', '.drawer button');
   await page.locator('#refund').evaluate(node => node.setAttribute('title', '已结算订单不能退款。'));
@@ -655,7 +667,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await page.screenshot({ path: fileURLToPath(new URL('../test-results/review-preview.png', import.meta.url)),
     clip: await ui(function () { return this.querySelector('.drawer').getBoundingClientRect().toJSON(); }) });
   await page.reload();
-  await press('本页批注', '.launcher button');
+  await press('本页批注 5', '.launcher button');
   await press('版本历史');
   await press('批注复查');
   await show('文字变了：「退款」→「申请退款」');
@@ -760,7 +772,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   const originalRoute = beforeEdit.routes.find(item => item.url === url);
   const destination = beforeEdit.projects.find(item => item.name === '订单迭代');
   await page.goto(url);
-  await press('本页批注', '.launcher button');
+  await press('本页批注 5', '.launcher button');
   await show('当前 V1');
   tool = await popup();
   await tool.evaluate(() => document.querySelector('#settings summary').click());
@@ -800,7 +812,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await press('关闭', '.drawer button');
 
   await page.locator('#orders').click();
-  await press('本页批注', '.launcher button');
+  await press('本页批注 0', '.launcher button');
   await show('这页还没有批注');
   await press('关闭', '.drawer button');
   await press('写批注', '.launcher button');

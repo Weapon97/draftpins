@@ -36,7 +36,10 @@
 
   let page, sourceUrl, pinColors, version, transition, issue = '', refreshing;
   let host, shadow, drawer, pins, outline, banner, launcher, picker, composer, content, status;
-  let writeButton, listButton, returnButton, pickHint, pickCancel;
+  let writeButton, listButton, listLabel, listCount, eyeButton, returnButton, pickHint, pickCancel;
+  let markersHidden = false;
+  const eyePath = 'M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z';
+  const eyeOffPath = 'M3 3l18 18M10 5.2c.65-.13 1.32-.2 2-.2 6.4 0 10 7 10 7a21 21 0 0 1-3 3.9M6.3 6.8A22 22 0 0 0 2 12s3.6 7 10 7c1.9 0 3.6-.6 5.1-1.4M9.9 9.9a3 3 0 0 0 4.2 4.2';
   let panel = false, view = 'threads', threadId, pick, compose, historyView;
   let timelineOpen = false, revealing = false;
   let modal = null, modalIdentity = null, listedThreads = '';
@@ -152,6 +155,7 @@
   function resetPage() {
     generation++;
     page = sourceUrl = version = transition = refreshing = undefined;
+    markersHidden = false;
     panel = false;
     timelineOpen = revealing = false;
     modal = modalIdentity = null;
@@ -324,14 +328,24 @@
     launcher.setAttribute('role', 'group');
     launcher.setAttribute('aria-label', 'DraftPins 批注工具栏');
     writeButton = toolbarButton('写批注', 'M12 3h1a8 8 0 0 1 0 16H8l-3 2v-9a9 9 0 0 1 7-9Z', writeComment, true);
-    listButton = toolbarButton('本页批注', 'M9 6h11M9 12h11M9 18h11M4 6h.2M4 12h.2M4 18h.2', openPageComments);
+    listButton = toolbarButton('', 'M9 6h11M9 12h11M9 18h11M4 6h.2M4 12h.2M4 18h.2', openPageComments);
+    listLabel = el('span', '', layerListLabel());
+    listCount = el('span', 'list-count');
+    listButton.append(listLabel, listCount);
+    eyeButton = toolbarButton('', eyePath, () => {
+      markersHidden = !markersHidden;
+      hidePreview();
+      showSurfaces();
+      positionPins();
+    });
+    eyeButton.classList.add('marker-toggle');
     returnButton = toolbarButton('返回批注', 'M10 5l-7 7 7 7M3 12h17', returnToThread);
     picker = el('div', 'pick');
     pickHint = el('span');
     pickHint.setAttribute('role', 'status');
     pickCancel = button('取消', stopPick, 'launcher-action');
     picker.append(pickHint, pickCancel);
-    launcher.append(writeButton, listButton, returnButton, picker);
+    launcher.append(writeButton, listButton, eyeButton, returnButton, picker);
     composer = el('section', 'composer');
     composer.setAttribute('aria-label', '新批注');
     status = el('div', 'status');
@@ -395,7 +409,9 @@
       }
       return [thread.id, match];
     }));
-    if (modal && !drawer.hidden && view === 'threads' && listedThreads !== threadListKey(threadsHere())) {
+    const here = threadsHere();
+    listCount.textContent = ' ' + here.length;
+    if (modal && !drawer.hidden && view === 'threads' && listedThreads !== threadListKey(here)) {
       content.replaceChildren();
       rowStatus.clear();
       renderThreads();
@@ -524,7 +540,7 @@
     const targets = [];
     for (const [id, pin] of pinsById) {
       const target = matches.get(id);
-      const rect = target?.node?.isConnected && inLayer(target.node) ? target.rect() : null;
+      const rect = !markersHidden && target?.node?.isConnected && inLayer(target.node) ? target.rect() : null;
       pin.hidden = !rect || !rect.width || !rect.height || rect.bottom < 0 || rect.top > innerHeight ||
         rect.right < 0 || rect.left > innerWidth || Boolean(pick || compose);
       if (!pin.hidden) targets.push({ pin, rect, label: target.labelRect?.() });
@@ -831,8 +847,11 @@
   function showSurfaces() {
     drawer.hidden = !panel || Boolean(pick || compose || revealing);
     launcher.hidden = Boolean(compose || (panel && !revealing && !pick));
-    writeButton.hidden = listButton.hidden = Boolean(pick || revealing);
-    listButton.lastChild.textContent = layerListLabel();
+    writeButton.hidden = listButton.hidden = eyeButton.hidden = Boolean(pick || revealing);
+    listLabel.textContent = layerListLabel();
+    eyeButton.title = markersHidden ? '显示数字标记' : '隐藏数字标记';
+    eyeButton.setAttribute('aria-label', eyeButton.title);
+    eyeButton.querySelector('path').setAttribute('d', markersHidden ? eyeOffPath : eyePath);
     returnButton.hidden = !revealing || Boolean(pick);
     writeButton.disabled = Boolean(refreshing);
     picker.hidden = !pick;

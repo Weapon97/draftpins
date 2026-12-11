@@ -18,6 +18,9 @@ button.link:hover:enabled{text-decoration:underline}
 .launcher{position:absolute;left:50%;bottom:max(22px,env(safe-area-inset-bottom));translate:-50% 0;pointer-events:auto;width:max-content;max-width:calc(100vw - 24px);display:flex;align-items:center;gap:4px;padding:5px;border:1px solid var(--stroke);border-radius:15px;background:var(--panel);box-shadow:0 5px 18px #201c1926,0 1px 3px #201c1910}
 .launcher-action{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:38px;padding:5px 12px;border:0;border-radius:9px;background:none;font-weight:600;white-space:nowrap}
 .launcher-action svg{width:18px;height:18px;flex:none}
+.list-count{color:var(--muted);font-size:12px;font-weight:500;font-variant-numeric:tabular-nums}
+.marker-toggle{width:36px;justify-content:center;padding:0;color:var(--muted)}
+@media(max-width:360px){.launcher-action{padding-inline:8px;gap:5px}.marker-toggle{width:32px;padding:0}}
 .launcher-action:not(.primary):hover{background:var(--surface)}
 .launcher-action:focus-visible{outline-offset:1px}
 .pick{display:flex;align-items:center;gap:8px;min-width:0}
