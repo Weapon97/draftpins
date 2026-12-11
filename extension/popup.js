@@ -171,6 +171,51 @@ project.addEventListener('change', updatePageSettings);
 $('title').addEventListener('input', updatePageSettings);
 $('project-name').addEventListener('input', updatePageSettings);
 
+const autoPhoto = $('auto-photo');
+const photoPermission = { origins: ['<all_urls>'] };
+let missingSites = [];
+async function readPhotoPermission() {
+  autoPhoto.checked = await chrome.permissions.contains(photoPermission);
+  const sites = autoPhoto.checked ? [] : await send({ type: 'tracked-sites' });
+  const missing = await Promise.all(sites.map(async site =>
+    await chrome.permissions.contains({ origins: [site] }) ? null : site));
+  missingSites = missing.filter(Boolean);
+  $('site-recovery').hidden = !missingSites.length;
+}
+chrome.permissions.onAdded.addListener(readPhotoPermission);
+chrome.permissions.onRemoved.addListener(readPhotoPermission);
+autoPhoto.addEventListener('change', async () => {
+  const enabling = autoPhoto.checked;
+  autoPhoto.checked = !enabling;
+  autoPhoto.disabled = true;
+  try {
+    if (enabling) await chrome.permissions.request(photoPermission);
+    else await chrome.permissions.remove(photoPermission);
+    await readPhotoPermission();
+    if (autoPhoto.checked === enabling) showStatus();
+    else showStatus(enabling ? '没有开启自动附图。仍可点插件图标，为当前标签页临时附图。' : '未能关闭自动附图，请检查浏览器的扩展权限。', true);
+  } catch (error) {
+    await readPhotoPermission();
+    showStatus(error.message, true);
+  } finally {
+    autoPhoto.disabled = false;
+  }
+});
+
+$('restore-sites').addEventListener('click', async () => {
+  try {
+    if (!await chrome.permissions.request({ origins: missingSites })) {
+      showStatus('未恢复网站权限。批注仍保存在本机。');
+      return;
+    }
+    await readPhotoPermission();
+    await send({ type: 'restore-site-scripts' });
+    showStatus('已恢复网站权限，重新打开原型即可显示批注工具栏。');
+  } catch (error) {
+    showStatus(error.message, true);
+  }
+});
+
 $('export').addEventListener('click', async () => {
   $('export').disabled = true;
   showStatus();
@@ -191,6 +236,8 @@ $('export').addEventListener('click', async () => {
 });
 
 try {
+  await readPhotoPermission();
+  autoPhoto.disabled = false;
   if (!url) {
     showStatus('请先打开要批注的网页。');
   } else {

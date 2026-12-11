@@ -1,5 +1,6 @@
 import { blankPage, blankRegistry, inPrototype, observe, pageKey, pageUrl, personalProject, pinColors,
   prototypeAt, scopesOverlap, sitePattern, snapshotKey, webAddress, workspaceFiles } from './model.js';
+import { attachmentKey, captureRegion, maxImageBytes } from './capture.js';
 
 const store = chrome.storage.local;
 let pending = Promise.resolve();
@@ -8,11 +9,7 @@ chrome.runtime.onInstalled.addListener(() => {
     await store.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
     // Updating an unpacked extension can clear its dynamic script registrations.
     const index = await registry();
-    const sites = new Set([...index.routes.map(route => sitePattern(route.url)),
-      ...(index.prototypes ?? []).map(prototype => sitePattern(prototype.scope))]);
-    for (const match of sites) {
-      if (await chrome.permissions.contains({ origins: [match] })) await enableSite(match);
-    }
+    await restoreSiteScripts(index);
   }).catch(error => console.error('DraftPins:', error));
 });
 
@@ -26,6 +23,17 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
 
 async function registry() {
   return (await store.get('registry')).registry ?? blankRegistry();
+}
+
+function trackedSites(index) {
+  return [...new Set([...index.routes.map(route => sitePattern(route.url)),
+    ...(index.prototypes ?? []).map(prototype => sitePattern(prototype.scope))])];
+}
+
+async function restoreSiteScripts(index) {
+  for (const match of trackedSites(index)) {
+    if (await chrome.permissions.contains({ origins: [match] })) await enableSite(match);
+  }
 }
 
 function pageLabels(route, index) {
@@ -91,6 +99,8 @@ function routeTitle(url, prototype) {
 async function dispatch(message, sender) {
   const index = await registry();
   if (sender.url === chrome.runtime.getURL('popup.html')) {
+    if (message.type === 'tracked-sites') return trackedSites(index);
+    if (message.type === 'restore-site-scripts') return restoreSiteScripts(index);
     return handlePopup(message, index);
   }
   if (!sender.tab || sender.frameId !== 0) throw new Error('无法确认当前页面。');
@@ -111,7 +121,16 @@ async function dispatch(message, sender) {
     return { ...await getPage(route, index), sourceUrl, pinColors };
   }
   if (!route || route.id !== message.pageId) throw new Error('页面链接已变更，请重新打开 DraftPins。');
+  if (message.type === 'capture-region') return captureRegion(sender.tab, message.area);
   const page = await getPage(route, index);
+  if (message.type === 'location-image') {
+    const thread = page.threads.find(item => item.id === message.threadId);
+    if (!thread?.attachmentId) throw new Error('这条批注没有位置截图。');
+    const key = attachmentKey(thread.attachmentId);
+    const image = (await store.get(key))[key];
+    if (!image) throw new Error('未找到本机的位置截图。');
+    return image;
+  }
   if (message.type === 'set-pin-color') {
     const thread = page.threads.find(item => item.id === message.threadId);
     if (!thread) throw new Error('找不到这条批注。');
@@ -161,7 +180,18 @@ async function dispatch(message, sender) {
       if (!thread) throw new Error('找不到这条批注。');
       thread.records.push(record);
     }
-    await savePage(page);
+    const attachments = {};
+    if (kind === 'create' && message.image) {
+      const prefix = 'data:image/webp;base64,';
+      const data = message.image;
+      if (typeof data !== 'string' || !data.startsWith(prefix) ||
+          data.length > maxImageBytes || atob(data.slice(prefix.length)).slice(8, 12) !== 'WEBP') {
+        throw new Error('截图格式或大小不正确。');
+      }
+      thread.attachmentId = crypto.randomUUID();
+      attachments[attachmentKey(thread.attachmentId)] = data;
+    }
+    await savePage(page, attachments);
     return { page, threadId: thread.id };
   }
   throw new Error('未知页面操作。');
@@ -173,6 +203,8 @@ async function handlePopup(message, index) {
     return {
       format: 'prototype-notes', schemaVersion: 1, exportedAt: new Date().toISOString(),
       projects: index.projects,
+      attachments: Object.fromEntries(Object.entries(records)
+        .filter(([key]) => key.startsWith('attachment:')).map(([key, data]) => [key.slice('attachment:'.length), data])),
       ...(index.prototypes?.length && { prototypes: index.prototypes }),
       pages: index.routes.map(route => {
         const page = records[pageKey(route.id)];

@@ -704,7 +704,7 @@
       return;
     }
     selection.removeAllRanges();
-    choose(anchor, () => range.getClientRects()[0] ?? range.getBoundingClientRect());
+    choose(anchor, () => range.getClientRects()[0] ?? range.getBoundingClientRect(), () => range.getBoundingClientRect());
   }
 
   function onPageClick(event) {
@@ -729,7 +729,8 @@
     } else {
       const anchor = anchors.identify(event.target, modal);
       const target = anchor ? anchors.elementMatch(anchor, modal) : null;
-      choose(anchor, target?.rect ?? (() => event.target.getBoundingClientRect()));
+      const clicked = event.target;
+      choose(anchor, target?.rect ?? (() => clicked.getBoundingClientRect()));
     }
   }
 
@@ -744,7 +745,7 @@
     else cancelCompose();
   }
 
-  function choose(anchor, rect) {
+  function choose(anchor, rect, captureRect = rect) {
     if (!anchor) {
       pickHint.textContent = '这里无法添加批注，试试附近的按钮或文字';
       return;
@@ -756,11 +757,52 @@
     if (move) record('move', null, anchor);
     else {
       setIssue('');
-      compose = { anchor, rect };
+      compose = { anchor, rect, captureRect };
       renderComposer();
       render();
       positionComposer();
       composer.querySelector('textarea').focus({ preventScroll: true });
+    }
+  }
+
+  function captureArea(draft) {
+    const box = draft.captureRect();
+    const layer = modal?.getBoundingClientRect();
+    // Skip pinch zoom instead of cropping against the wrong viewport.
+    if (document.hidden || visualViewport?.scale !== 1) return null;
+    const left = Math.max(0, layer?.left ?? 0), top = Math.max(0, layer?.top ?? 0);
+    const right = Math.min(innerWidth, layer?.right ?? innerWidth), bottom = Math.min(innerHeight, layer?.bottom ?? innerHeight);
+    if (!box.width || !box.height || box.right <= left || box.left >= right || box.bottom <= top || box.top >= bottom) return null;
+    const visibleLeft = Math.max(left, box.left), visibleTop = Math.max(top, box.top);
+    const visibleWidth = Math.min(right, box.right) - visibleLeft;
+    const visibleHeight = Math.min(bottom, box.bottom) - visibleTop;
+    const large = visibleWidth > 448 || visibleHeight > 208;
+    const width = Math.min(right - left, large ? visibleWidth + 32 : 480);
+    const height = Math.min(bottom - top, large ? visibleHeight + 32 : 240);
+    if (width < 1 || height < 1) return null;
+    const cx = visibleLeft + visibleWidth / 2, cy = visibleTop + visibleHeight / 2;
+    return { x: Math.min(right - width, Math.max(left, cx - width / 2)),
+      y: Math.min(bottom - height, Math.max(top, cy - height / 2)), width, height,
+      viewportWidth: innerWidth, viewportHeight: innerHeight,
+      targetX: box.left, targetY: box.top, targetWidth: box.width, targetHeight: box.height };
+  }
+
+  async function captureDraft(draft) {
+    const ui = shadow.querySelector('.ui');
+    ui.classList.add('capturing');
+    try {
+      // Let the compositor paint the prototype without our editor, toolbar or pins.
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const area = captureArea(draft);
+      if (!area || draft !== compose) throw new Error('当前位置不可见，未附图。');
+      const data = await send('capture-region', { area });
+      const after = captureArea(draft);
+      if (draft !== compose || !after || Object.keys(area).some(key => area[key] !== after[key])) {
+        throw new Error('截图时位置发生变化，未附图。');
+      }
+      return data;
+    } finally {
+      ui.classList.remove('capturing');
     }
   }
 
@@ -771,10 +813,20 @@
     }
     const active = generation;
     const savedIn = modalIdentity;
-    const controls = form ? [...form.querySelectorAll('button,textarea')] : [];
+    const controls = form ? [...form.querySelectorAll('button,textarea,input')] : [];
     for (const control of controls) control.disabled = true;
     try {
-      const result = await send('record', { kind, body, anchor, threadId, version });
+      let image, imageIssue = '';
+      if (kind === 'create' && form.querySelector('[name="with-image"]').checked) {
+        const draft = compose;
+        try {
+          image = await captureDraft(draft);
+        } catch (error) {
+          imageIssue = '文字批注已保存。' + error.message;
+        }
+        if (active !== generation || compose !== draft) return;
+      }
+      const result = await send('record', { kind, body, anchor, threadId, version, image });
       if (active !== generation) return;
       page = result.page;
       if (form && kind !== 'create') replyDrafts.delete(result.threadId);
@@ -790,7 +842,7 @@
       revealing = false;
       highlight = threadId;
       panel = true;
-      setIssue('');
+      setIssue(imageIssue);
       render();
       if (kind === 'add') {
         content.querySelector('.conversation li:last-child').scrollIntoView({ block: 'nearest' });
@@ -1078,8 +1130,18 @@
       });
     }
     actions.append(submit);
-    if (!replyTo) actions.append(button('取消', cancelCompose));
-    form.append(body, actions);
+    form.append(body);
+    if (!replyTo) {
+      actions.append(button('取消', cancelCompose));
+      const label = el('label', 'capture-option');
+      const check = el('input');
+      check.type = 'checkbox';
+      check.name = 'with-image';
+      check.checked = true;
+      label.append(check, '附上位置截图（仅本机）');
+      form.append(label);
+    }
+    form.append(actions);
     form.addEventListener('submit', event => {
       event.preventDefault();
       if (body.value.trim()) onSave(body.value, form);
@@ -1188,6 +1250,25 @@
     return settings;
   }
 
+  function showLocationPhoto(img, title, parent) {
+    const viewer = el('dialog', 'photo-viewer');
+    viewer.setAttribute('aria-label', title);
+    const close = closeButton(() => viewer.close());
+    close.setAttribute('aria-label', '关闭大图');
+    const header = el('div', 'line');
+    header.append(el('strong', '', title), close);
+    viewer.append(header, img.cloneNode());
+    viewer.addEventListener('click', event => {
+      if (event.target !== viewer) return;
+      const box = viewer.getBoundingClientRect();
+      if (event.clientX < box.left || event.clientX >= box.right ||
+          event.clientY < box.top || event.clientY >= box.bottom) viewer.close();
+    });
+    viewer.addEventListener('close', () => viewer.remove(), { once: true });
+    parent.append(viewer);
+    viewer.showModal();
+  }
+
   function renderThread() {
     const thread = page.threads.find(item => item.id === threadId);
     if (!thread) return;
@@ -1219,6 +1300,30 @@
     move.disabled = !version;
     actions.append(locateButton, move);
     target.append(identity, label, actions);
+    if (thread.attachmentId) {
+      const details = el('details', 'location-photo');
+      details.append(el('summary', '', '看当时的位置 · ' + versionLabel(origin(thread).version)));
+      details.addEventListener('toggle', async () => {
+        if (!details.open || details.childElementCount > 1) return;
+        const caption = el('p', 'meta', '正在读取本机截图…');
+        details.append(caption);
+        try {
+          const data = await send('location-image', { threadId: thread.id });
+          if (!details.isConnected) return;
+          const img = el('img');
+          img.alt = '批注 ' + thread.number + ' 的原位置：' + origin(thread).anchor.description;
+          img.src = data;
+          const title = '批注 ' + thread.number + ' · ' + versionLabel(origin(thread).version) + ' 的位置截图';
+          const enlarge = button('', () => showLocationPhoto(img, title, details), 'photo-thumb');
+          enlarge.setAttribute('aria-label', '查看大图');
+          enlarge.append(img, el('span', '', '查看大图'));
+          caption.replaceWith(enlarge);
+        } catch (error) {
+          caption.textContent = error.message;
+        }
+      });
+      target.append(details);
+    }
 
     const today = new Date();
     function recordMeta(item) {

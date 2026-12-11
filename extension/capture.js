@@ -1,0 +1,54 @@
+// Only the cropped WebP leaves the worker. The browser's viewport image is transient.
+export const attachmentKey = id => 'attachment:' + id;
+export const maxImageBytes = 50000;
+
+export async function captureRegion(tab, area) {
+  const { x, y, width, height, viewportWidth, viewportHeight } = area;
+  if (![x, y, width, height, viewportWidth, viewportHeight].every(Number.isFinite) ||
+      x < 0 || y < 0 || width < 1 || height < 1 ||
+      x + width > viewportWidth + 1 || y + height > viewportHeight + 1) {
+    throw new Error('选中的位置不在可截图区域内。');
+  }
+  async function sameTab() {
+    const [current] = await chrome.tabs.query({ active: true, windowId: tab.windowId });
+    return current?.id === tab.id && current.url === tab.url && !current.pendingUrl;
+  }
+  let switched = false;
+  const onActivate = info => { if (info.windowId === tab.windowId && info.tabId !== tab.id) switched = true; };
+  chrome.tabs.onActivated.addListener(onActivate);
+  let source;
+  try {
+    if (!await sameTab() || switched) throw new Error('截图时页面已切换。');
+    source = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
+    if (!await sameTab() || switched) throw new Error('截图时页面已切换。');
+  } catch (error) {
+    if (/activeTab|all_urls|permission/i.test(error.message)) {
+      throw new Error('这次没有截图权限。想在新标签页直接附图，可在 DraftPins 插件菜单开启「以后自动附图」。');
+    }
+    throw new Error('浏览器未能截取当前页的位置。');
+  } finally {
+    chrome.tabs.onActivated.removeListener(onActivate);
+  }
+  const bitmap = await createImageBitmap(await (await fetch(source)).blob());
+  try {
+    const scale = Math.min(1, 1280 / Math.max(width, height));
+    const canvas = new OffscreenCanvas(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)));
+    const sx = bitmap.width / viewportWidth, sy = bitmap.height / viewportHeight;
+    const ctx = canvas.getContext('2d', { alpha: false });
+    ctx.drawImage(bitmap, x * sx, y * sy, width * sx, height * sy, 0, 0, canvas.width, canvas.height);
+    ctx.strokeStyle = '#245ceb';
+    ctx.lineWidth = 2;
+    ctx.scale(canvas.width / width, canvas.height / height);
+    ctx.strokeRect(area.targetX - x - 1, area.targetY - y - 1, area.targetWidth + 2, area.targetHeight + 2);
+    for (const quality of [0.85, 0.72, 0.60]) {
+      const image = await canvas.convertToBlob({ type: 'image/webp', quality });
+      const prefix = 'data:image/webp;base64,';
+      if (image.type !== 'image/webp' || prefix.length + 4 * Math.ceil(image.size / 3) > maxImageBytes) continue;
+      const bytes = new Uint8Array(await image.arrayBuffer());
+      return prefix + btoa(String.fromCharCode(...bytes));
+    }
+    throw new Error('这张局部图超过 50 KB，未附图。');
+  } finally {
+    bitmap.close();
+  }
+}

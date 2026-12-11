@@ -70,7 +70,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await writeFile(manifestPath, JSON.stringify(manifest));
   const browser = await chromium.launchPersistentContext('', {
     channel: 'chromium', viewport: { width: 1120, height: 840 }, deviceScaleFactor: 2,
-    args: [`--disable-extensions-except=${unpacked}`, `--load-extension=${unpacked}`]
+    args: ['--enable-unsafe-extension-debugging', `--disable-extensions-except=${unpacked}`, `--load-extension=${unpacked}`]
   });
   t.after(() => browser.close());
   const worker = browser.serviceWorkers()[0] ?? await browser.waitForEvent('serviceworker');
@@ -81,8 +81,14 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await mkdir(downloads);
   await cdp.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: downloads });
 
-  async function popup() {
-    await worker.evaluate(() => chrome.action.openPopup());
+  async function popup(clickToolbarIcon = false) {
+    if (clickToolbarIcon) {
+      const chromeSession = await browser.browser().newBrowserCDPSession();
+      const { targetInfos } = await chromeSession.send('Target.getTargets', { filter: [{ type: 'tab' }] });
+      const targetInfo = targetInfos.find(item => item.url === page.url());
+      await chromeSession.send('Extensions.triggerAction', { id: new URL(popupUrl).host, targetId: targetInfo.targetId });
+      await chromeSession.detach();
+    } else await worker.evaluate(() => chrome.action.openPopup());
     const target = await until(async () =>
       (await cdp.send('Target.getTargets')).targetInfos.find(item => item.url === popupUrl), '未打开工具栏弹窗');
     const { sessionId } = await cdp.send('Target.attachToTarget', { targetId: target.targetId, flatten: false });
@@ -116,7 +122,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
       if (exceptionDetails) throw new Error(exceptionDetails.exception.description);
       return result.value;
     }
-    await until(() => evaluate(() => !document.querySelector('#status').textContent), '工具栏未识别当前标签');
+    await until(() => evaluate(() => document.querySelector('#status')?.textContent === ''), '工具栏未识别当前标签');
     return {
       evaluate,
       async screenshot(output = popupPreview) {
@@ -205,7 +211,8 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   const url = base + '/prototype';
   await page.goto(url);
   assert.equal(await ui(function () { return Boolean(this.querySelector('.launcher:not([hidden])')); }), undefined);
-  let tool = await popup();
+  let tool = await popup(true);
+  assert.equal(await tool.evaluate(() => document.querySelector('#auto-photo').checked), false);
   assert.deepEqual(await tool.evaluate(() => ({
     settingsOpen: document.querySelector('#settings').open,
     replacementHidden: document.querySelector('#replacement').hidden,
@@ -228,6 +235,20 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await show('我的页面');
   await pinHasColor(1, '#1456f0');
   assert.equal(await page.locator('#result').isVisible(), false, '批注模式不触发原型点击');
+  assert.ok(await ui(function () { return Boolean(this.querySelector('.location-photo')); }),
+    await ui(function () { return this.querySelector('.status').textContent; }));
+  await press('看当时的位置 · V1', 'summary');
+  await until(() => ui(function () {
+    const img = this.querySelector('.location-photo img');
+    return img?.naturalWidth === 480 && img.naturalHeight === 240;
+  }), '本机附件不能作为局部图片打开');
+  const originalImage = await ui(function () { return this.querySelector('.location-photo img').src; });
+  assert.ok(originalImage.length <= 50000);
+  const pixels = Buffer.from(originalImage.split(',')[1], 'base64');
+  assert.equal(pixels.toString('ascii', 8, 12), 'WEBP');
+  assert.ok(pixels.length <= 50000);
+  await writeFile(fileURLToPath(new URL('../test-results/location-preview.webp', import.meta.url)), pixels);
+  await press('看当时的位置 · V1', 'summary');
   assert.equal(await ui(function () {
     const form = this.querySelector('.drawer .reply-form');
     return !form.querySelector('select') && form.querySelector('button').disabled;
@@ -393,6 +414,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await page.locator('#invoice').click();
   await show('新批注');
   await page.keyboard.insertText('发票一律以原订单金额开具。');
+  await press('附上位置截图（仅本机）', '.capture-option');
   await press('保存批注');
   await show('发票一律以原订单金额开具。');
   await press('关闭', '.drawer button');
@@ -433,11 +455,33 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   assert.equal(backgroundSelection, '订单状态：已结算');
   await page.keyboard.press('Enter');
   await show('只能选中弹窗内的文字');
-  await page.locator('#review-rule').click();
+  // A click near the bottom of a tall tree must retain the heading at the top.
+  await page.locator('#review-rule').evaluate(node => {
+    node.style.cssText = 'width:215px;height:580px;background:linear-gradient(#d8efe1 0 32px,white 32px 548px,#ede2fb 548px)';
+  });
+  await page.locator('#review-rule').click({ position: { x: 100, y: 540 } });
   await show('新批注');
   await page.keyboard.insertText('退款审核由管理员处理。');
   await press('保存批注');
   await show('退款审核由管理员处理。');
+  await press('看当时的位置 · V1', 'summary');
+  await press('查看大图');
+  await until(() => ui(function () {
+    const img = this.querySelector('.photo-viewer:modal img');
+    if (img?.naturalHeight !== 612 || img.naturalWidth !== 247 || img.offsetHeight < 580) return false;
+    const canvas = document.createElement('canvas');
+    canvas.width = img.naturalWidth; canvas.height = img.naturalHeight;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(img, 0, 0);
+    const top = ctx.getImageData(210, 25, 1, 1).data, bottom = ctx.getImageData(210, 586, 1, 1).data;
+    return top[1] > top[0] + 12 && bottom[2] > bottom[1] + 12;
+  }), '大图应该同时保留高面板顶部和底部');
+  await page.screenshot({ path: fileURLToPath(new URL('../test-results/photo-viewer-preview.png', import.meta.url)) });
+  await page.keyboard.press('Escape');
+  await until(() => ui(function () {
+    return !this.querySelector('.photo-viewer') && !this.querySelector('.drawer').hidden;
+  }), '关闭大图后应返回批注');
+  await page.locator('#review-rule').evaluate(node => node.removeAttribute('style'));
   await press('关闭', '.drawer button');
   await pinHasColor(3, '#1456f0');
   assert.equal(await ui(function () {
@@ -886,7 +930,10 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   assert.equal(prototype.versions[0].html, original);
   assert.deepEqual(prototype.threads[0].records.map(item => item.version), [1, 1, 2, 3]);
   assert.equal(prototype.threads[0].pinColor, 'purple');
+  assert.equal(backup.attachments[prototype.threads[0].attachmentId], originalImage);
+  assert.equal(prototype.threads[0].records.some(r => r.attachmentId || r.image), false);
   assert.equal(prototype.threads[1].pinColor, undefined);
+  assert.equal(prototype.threads[1].attachmentId, undefined);
   assert.ok(prototype.threads[0].records.every(item => !Number.isNaN(Date.parse(item.at))));
   assert.equal(prototype.threads[1].records[0].anchor.description, '发票详情');
   const queryPage = backup.pages.find(item => item.url === url + '?view=other');
@@ -937,4 +984,16 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await pinHasColor(1, '#aa4a12');
   await page.reload();
   await pinHasColor(1, '#aa4a12');
+  // A revisit through the website has site access but no toolbar gesture for capture.
+  await page.goto('about:blank');
+  await page.goto(base + '/reconcile.html#/orders');
+  await expectAnnotatedPage();
+  await press('写批注', '.launcher button');
+  await page.locator('#action').click();
+  await page.keyboard.insertText('没有临时截图权限也能保存文字。');
+  await press('保存批注');
+  await show('这次没有截图权限');
+  assert.ok(await ui(function () {
+    return !this.querySelector('.location-photo') && this.querySelector('.conversation').textContent.includes('没有临时截图权限也能保存文字。');
+  }));
 });

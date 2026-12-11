@@ -1,0 +1,59 @@
+import assert from 'node:assert/strict';
+import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { chromium } from 'playwright';
+
+test('已授权时新标签页可附图，关闭开关后撤回截图权限', { timeout: 15000 }, async t => {
+  const server = createServer((_, res) => res.end('<h1>Orders</h1>'));
+  await new Promise(ok => server.listen(0, '127.0.0.1', ok));
+  t.after(() => server.close());
+  const url = 'http://127.0.0.1:' + server.address().port + '/orders';
+  const dir = await mkdtemp(join(tmpdir(), 'draftpins-photo-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await cp(new URL('../extension/', import.meta.url), dir, { recursive: true });
+  const path = join(dir, 'manifest.json');
+  const manifest = JSON.parse(await readFile(path, 'utf8'));
+  // Seed a previously accepted host grant in a disposable Chromium profile.
+  // On reload it is optional again, so the real switch can revoke it.
+  await writeFile(path, JSON.stringify({ ...manifest, host_permissions: ['<all_urls>', 'http://127.0.0.1/*'] }));
+  const browser = await chromium.launchPersistentContext('', {
+    channel: 'chromium', args: ['--disable-extensions-except=' + dir, '--load-extension=' + dir]
+  });
+  t.after(() => browser.close());
+  const worker = browser.serviceWorkers()[0] ?? await browser.waitForEvent('serviceworker');
+  const id = new URL(worker.url()).host;
+  const settings = browser.pages()[0];
+  await settings.goto('chrome://extensions');
+  await writeFile(path, JSON.stringify({ ...manifest, host_permissions: ['http://127.0.0.1/*'] }));
+  const reload = browser.waitForEvent('serviceworker');
+  await settings.evaluate(async id => {
+    await chrome.developerPrivate.updateProfileConfiguration({ inDeveloperMode: true });
+    await chrome.developerPrivate.reload(id, { failQuietly: true });
+  }, id);
+  await reload;
+  await settings.goto('chrome-extension://' + id + '/popup.html');
+  const toggle = settings.getByRole('switch', { name: '以后自动附图' });
+  await settings.waitForFunction(() => !document.querySelector('#auto-photo').disabled);
+  assert.ok(await toggle.isChecked());
+  const page = await browser.newPage();
+  await page.goto(url);
+  const capture = () => settings.evaluate(async url => {
+    const tab = (await chrome.tabs.query({ active: true })).find(tab => tab.url === url);
+    const { captureRegion } = await import('./capture.js');
+    return captureRegion(tab, { x: 0, y: 0, width: 140, height: 40, viewportWidth: 1280,
+      viewportHeight: 720, targetX: 8, targetY: 12, targetWidth: 80, targetHeight: 20 });
+  }, url);
+  assert.match(await capture(), /^data:image\/webp;base64,/);
+  await settings.evaluate(url => chrome.runtime.sendMessage({ type: 'track', url, title: 'Orders', projectId: 'personal' }), url);
+  await settings.bringToFront();
+  await toggle.click();
+  await settings.waitForFunction(() => !document.querySelector('#auto-photo').disabled);
+  assert.equal(await toggle.isChecked(), false);
+  assert.equal(await settings.evaluate(() => chrome.permissions.contains({ origins: ['<all_urls>'] })), false);
+  if (!await settings.evaluate(() => chrome.permissions.contains({ origins: ['http://127.0.0.1/*'] }))) {
+    assert.ok(await settings.getByRole('button', { name: '仅允许已启用的网站' }).isVisible());
+  }
+});

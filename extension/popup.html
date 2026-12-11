@@ -56,6 +56,14 @@
     </form>
   </details>
 
+  <div class="photo-setting">
+    <label for="auto-photo">以后自动附图<input id="auto-photo" type="checkbox" role="switch" aria-describedby="photo-hint" disabled></label>
+    <p class="hint" id="photo-hint">新标签页也能直接附图。开启需允许访问所有网站；只在已启用的页面保存批注时截图。</p>
+    <div id="site-recovery" hidden>
+      <p class="hint">部分原型缺少网站权限，下次打开时不会显示批注工具栏。</p>
+      <button id="restore-sites" class="secondary" type="button">仅允许已启用的网站</button>
+    </div>
+  </div>
   <p id="status" role="status">正在读取页面…</p>
 </main>
 <footer><span>仅保存在本机</span><button id="export" type="button">导出备份</button></footer>
