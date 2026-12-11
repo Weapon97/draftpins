@@ -24,9 +24,12 @@
   const origin = thread => thread.records[0];
   const placement = thread => thread.records.findLast(record => record.anchor);
   const latest = thread => thread.records.findLast(record => record.body);
+  const svgNS = 'http://www.w3.org/2000/svg';
+  const pinCorner = 6, pinTipHalfWidth = 2.5, pinTipDepth = 4;
 
   let page, sourceUrl, pinColors, version, transition, issue = '', refreshing;
   let host, shadow, drawer, pins, outline, banner, launcher, picker, composer, content, status;
+  let writeButton, listButton, returnButton, pickHint, pickCancel;
   let open = false, view = 'threads', threadId, pick, compose, historyView;
   let timelineOpen = false, revealing = false;
   let matches = new Map(), pinsById = new Map(), rowStatus = new Map();
@@ -44,6 +47,23 @@
     const item = el('button', style, text);
     item.type = 'button';
     item.addEventListener('click', onClick);
+    return item;
+  }
+
+  function toolbarButton(text, path, onClick, primary = false) {
+    const item = button(text, onClick, primary ? 'launcher-action primary' : 'launcher-action');
+    const icon = document.createElementNS(svgNS, 'svg');
+    icon.setAttribute('viewBox', '0 0 24 24');
+    icon.setAttribute('aria-hidden', 'true');
+    icon.setAttribute('fill', 'none');
+    icon.setAttribute('stroke', 'currentColor');
+    icon.setAttribute('stroke-width', '1.8');
+    icon.setAttribute('stroke-linejoin', 'round');
+    icon.setAttribute('stroke-linecap', 'round');
+    const glyph = document.createElementNS(svgNS, 'path');
+    glyph.setAttribute('d', path);
+    icon.append(glyph);
+    item.prepend(icon);
     return item;
   }
 
@@ -213,16 +233,23 @@
     outline = el('div', 'focus-mark');
     banner = el('div', 'banner');
     banner.setAttribute('role', 'status');
-    launcher = button('写批注', () => revealing ? returnToThread() : writeComment(), 'launcher');
+    launcher = el('div', 'launcher');
+    launcher.setAttribute('role', 'group');
+    launcher.setAttribute('aria-label', 'DraftPins 批注工具栏');
+    writeButton = toolbarButton('写批注', 'M12 3h1a8 8 0 0 1 0 16H8l-3 2v-9a9 9 0 0 1 7-9Z', writeComment, true);
+    listButton = toolbarButton('本页批注', 'M9 6h11M9 12h11M9 18h11M4 6h.2M4 12h.2M4 18h.2', openPageComments);
+    returnButton = toolbarButton('返回批注', 'M10 5l-7 7 7 7M3 12h17', returnToThread);
     picker = el('div', 'pick');
-    const hint = el('span', '', '点一下要批注的位置，或拖选一段文字');
-    hint.setAttribute('role', 'status');
-    picker.append(hint, button('取消', stopPick));
+    pickHint = el('span');
+    pickHint.setAttribute('role', 'status');
+    pickCancel = button('取消', stopPick, 'launcher-action');
+    picker.append(pickHint, pickCancel);
+    launcher.append(writeButton, listButton, returnButton, picker);
     composer = el('section', 'composer');
     composer.setAttribute('aria-label', '新批注');
     status = el('div', 'status');
     status.setAttribute('role', 'alert');
-    ui.append(pins, outline, drawer, banner, launcher, picker, composer);
+    ui.append(pins, outline, drawer, banner, launcher, composer);
     shadow.append(ui);
     placeHost();
     const observer = new MutationObserver(() => schedule(true));
@@ -267,15 +294,132 @@
     }
   }
 
+  function overlaps(a, b) {
+    return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+  }
+
+  const pageControls = 'button,a[href],input,textarea,select,summary,[role="button"],[role="link"],[contenteditable="true"]';
+
+  function coversPageContent(box, boxesByElement, range) {
+    // Inspect the page underneath the proposed badge, not the badge itself.
+    const { left, top, right, bottom } = box;
+    const points = [
+      [(left + right) / 2, (top + bottom) / 2],
+      [left + 1, top + 1], [right - 1, top + 1],
+      [left + 1, bottom - 1], [right - 1, bottom - 1]
+    ];
+    for (const [x, y] of points) {
+      for (const element of document.elementsFromPoint(x, y)) {
+        if (element === host) continue;
+        if (!boxesByElement.has(element)) {
+          const boxes = element.matches(pageControls) ? [...element.getClientRects()] : [];
+          for (const node of element.childNodes) {
+            if (node.nodeType !== Node.TEXT_NODE || !node.textContent.trim()) continue;
+            range.selectNodeContents(node);
+            boxes.push(...range.getClientRects());
+          }
+          boxesByElement.set(element, boxes);
+        }
+        if (boxesByElement.get(element).some(rect => overlaps(box, rect))) return true;
+      }
+    }
+    return false;
+  }
+
+  function pinTip(box, target, direction) {
+    const horizontal = direction === 'left' || direction === 'right';
+    const inset = 0.5 + pinCorner + pinTipHalfWidth;
+    const start = horizontal ? Math.max(box.top + inset, target.top) : Math.max(box.left + inset, target.left);
+    const end = horizontal ? Math.min(box.bottom - inset, target.bottom) : Math.min(box.right - inset, target.right);
+    if (end < start) return null;
+    const center = (start + end) / 2;
+    const offset = center - (horizontal ? box.top : box.left);
+    // Reserve the tip's footprint as well as the numbered body.
+    const reach = pinTipDepth + 1;
+    const bounds = {
+      left: { left: box.left - reach, right: box.left, top: center - reach, bottom: center + reach },
+      right: { left: box.right, right: box.right + reach, top: center - reach, bottom: center + reach },
+      up: { left: center - reach, right: center + reach, top: box.top - reach, bottom: box.top },
+      down: { left: center - reach, right: center + reach, top: box.bottom, bottom: box.bottom + reach }
+    }[direction];
+    return { offset, direction, bounds };
+  }
+
+  function placePin(rect, width, height, occupied, boxesByElement, range) {
+    const inset = 4;
+    const maxLeft = innerWidth - width - inset, maxTop = innerHeight - height - inset;
+    const alignLeft = Math.max(inset, Math.min(maxLeft, rect.left));
+    const alignRight = Math.max(inset, Math.min(maxLeft, rect.right - width));
+    const alignTop = Math.max(inset, Math.min(maxTop, rect.top));
+    const alignBottom = Math.max(inset, Math.min(maxTop, rect.bottom - height));
+    const alignMiddle = Math.max(inset, Math.min(maxTop, (rect.top + rect.bottom - height) / 2));
+    const compact = rect.width <= 240 && rect.height <= 48;
+
+    for (const gap of [6, 10]) {
+      const left = rect.left - width - gap, right = rect.right + gap;
+      const above = rect.top - height - gap, below = rect.bottom + gap;
+      const positions = [
+        ['right', left, alignTop], ['down', alignLeft, above], ['left', right, alignTop], ['up', alignLeft, below],
+        ['right', left, alignBottom], ['down', alignRight, above], ['left', right, alignBottom], ['up', alignRight, below]
+      ];
+      if (compact) positions.unshift(['left', right, alignMiddle], ['right', left, alignMiddle]);
+      for (const [direction, x, y] of positions) {
+        if (x < inset || y < inset || x > maxLeft || y > maxTop) continue;
+        const box = { left: x, top: y, right: x + width, bottom: y + height };
+        const tip = pinTip(box, rect, direction);
+        if (!tip || [box, tip.bounds].some(part =>
+          occupied.some(other => overlaps(part, other)) || coversPageContent(part, boxesByElement, range))) continue;
+        return { box, tip };
+      }
+    }
+    return null;
+  }
+
+  function pinSilhouette(box, tip) {
+    const left = 0.5, top = 0.5, right = box.right - box.left - 0.5, bottom = box.bottom - box.top - 0.5;
+    const r = pinCorner, w = pinTipHalfWidth, d = pinTipDepth;
+    const { direction, offset } = tip;
+    // The tip replaces a segment of the outline, so no border sits across its base.
+    return [
+      `M ${left + r} ${top}`,
+      direction === 'up' && `H ${offset - w} l ${w} ${-d} ${w} ${d}`,
+      `H ${right - r} Q ${right} ${top} ${right} ${top + r}`,
+      direction === 'right' && `V ${offset - w} l ${d} ${w} ${-d} ${w}`,
+      `V ${bottom - r} Q ${right} ${bottom} ${right - r} ${bottom}`,
+      direction === 'down' && `H ${offset + w} l ${-w} ${d} ${-w} ${-d}`,
+      `H ${left + r} Q ${left} ${bottom} ${left} ${bottom - r}`,
+      direction === 'left' && `V ${offset + w} l ${-d} ${-w} ${d} ${-w}`,
+      `V ${top + r} Q ${left} ${top} ${left + r} ${top} Z`
+    ].filter(Boolean).join(' ');
+  }
+
   function positionPins() {
+    const targets = [];
     for (const [id, pin] of pinsById) {
       const target = matches.get(id);
       const rect = target?.node?.isConnected ? target.rect() : null;
       pin.hidden = !rect || !rect.width || !rect.height || rect.bottom < 0 || rect.top > innerHeight ||
         rect.right < 0 || rect.left > innerWidth || Boolean(pick || compose);
-      if (!pin.hidden) {
-        pin.style.left = `${Math.max(13, Math.min(innerWidth - 13, rect.left + 5))}px`;
-        pin.style.top = `${Math.max(13, rect.top + 2)}px`;
+      if (!pin.hidden) targets.push({ pin, rect });
+    }
+    if (targets.length) {
+      const occupied = [drawer, launcher, banner].filter(surface => !surface.hidden)
+        .map(surface => surface.getBoundingClientRect());
+      const boxesByElement = new Map();
+      const range = document.createRange();
+      const positions = targets.map(({ pin, rect }) => {
+        const { width, height } = pin.getBoundingClientRect();
+        const placement = placePin(rect, width, height, occupied, boxesByElement, range);
+        if (placement) occupied.push(placement.box, placement.tip.bounds);
+        return { pin, placement };
+      });
+      for (const { pin, placement } of positions) {
+        pin.hidden = !placement;
+        if (!placement) continue;
+        const { box, tip } = placement;
+        pin.style.left = `${box.left}px`;
+        pin.style.top = `${box.top}px`;
+        pin.querySelector('path').setAttribute('d', pinSilhouette(box, tip));
       }
     }
     if (compose) {
@@ -322,29 +466,35 @@
   function writeComment() {
     if (pick || compose) return;
     if (version) startPick();
-    else {
-      open = true;
-      view = 'threads';
-      render();
-    }
+    else openPageComments();
+  }
+
+  function openPageComments() {
+    open = true;
+    view = 'threads';
+    highlight = null;
+    drawOutline(null);
+    render();
+    drawer.querySelector('.tabs [aria-pressed=true]')?.focus({ preventScroll: true });
   }
 
   function startPick(move = false) {
     if (!version) return;
     pick = { move };
     window.getSelection()?.removeAllRanges();
-    picker.firstElementChild.textContent = move
+    pickHint.textContent = move
       ? '点一下新位置，或拖选一段文字' : '点一下要批注的位置，或拖选一段文字';
     highlight = null;
     drawOutline(null);
     render();
+    pickCancel.focus({ preventScroll: true });
   }
 
   function stopPick() {
     pick = null;
     drawOutline(null);
     render();
-    (open ? drawer.querySelector('.pick-entry') : launcher)?.focus();
+    (open ? drawer.querySelector('.pick-entry') : writeButton)?.focus({ preventScroll: true });
   }
 
   function outside(event) {
@@ -382,7 +532,7 @@
     if (!selection || selection.isCollapsed) return;
     const anchor = anchors.quoteFrom(selection);
     if (!anchor) {
-      picker.firstElementChild.textContent = '请选择一段不超过 4000 字的网页文字';
+      pickHint.textContent = '请选择一段不超过 4000 字的网页文字';
       return;
     }
     const range = selection.getRangeAt(0);
@@ -421,7 +571,7 @@
 
   function choose(anchor, rect) {
     if (!anchor) {
-      picker.firstElementChild.textContent = '这里无法添加批注，试试附近的按钮或文字';
+      pickHint.textContent = '这里无法添加批注，试试附近的按钮或文字';
       return;
     }
     const { move } = pick;
@@ -475,7 +625,7 @@
     revealing = true;
     highlight = id;
     showSurfaces();
-    launcher.focus({ preventScroll: true });
+    returnButton.focus({ preventScroll: true });
     match.node.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'center', inline: 'center' });
     schedule();
   }
@@ -503,10 +653,10 @@
 
   function showSurfaces() {
     drawer.hidden = !open || Boolean(pick || compose || revealing);
-    launcher.hidden = Boolean((open && !revealing) || pick || compose);
-    launcher.textContent = revealing ? '返回批注' : '写批注';
-    launcher.classList.toggle('return', revealing);
-    launcher.disabled = Boolean(refreshing);
+    launcher.hidden = Boolean(compose || (open && !revealing && !pick));
+    writeButton.hidden = listButton.hidden = Boolean(pick || revealing);
+    returnButton.hidden = !revealing || Boolean(pick);
+    writeButton.disabled = Boolean(refreshing);
     picker.hidden = !pick;
     composer.hidden = !compose;
   }
@@ -530,7 +680,10 @@
       const heading = el('div', 'heading');
       const identity = el('div', 'identity');
       identity.append(el('h1', '', page.title));
-      heading.append(identity, closeButton(closeDrawer));
+      heading.append(identity, closeButton(() => {
+        closeDrawer();
+        listButton.focus({ preventScroll: true });
+      }));
       const header = el('header', 'header');
       const meta = el('div', 'header-meta actions');
       meta.append(el('span', 'chip', version ? `当前 ${versionLabel(version)}` : '尚未读取版本'),
@@ -584,6 +737,10 @@
       if (!pinsById.has(thread.id)) {
         pin.hidden = true;
         pin.setAttribute('aria-label', `批注 ${thread.number}`);
+        const shape = document.createElementNS(svgNS, 'svg');
+        shape.setAttribute('aria-hidden', 'true');
+        shape.append(document.createElementNS(svgNS, 'path'));
+        pin.prepend(shape);
         pins.append(pin);
       }
       tint(pin, thread.pinColor);

@@ -12,6 +12,9 @@ const extension = fileURLToPath(new URL('../extension', import.meta.url));
 const preview = fileURLToPath(new URL('../test-results/preview.png', import.meta.url));
 const composerPreview = fileURLToPath(new URL('../test-results/composer-preview.png', import.meta.url));
 const launcherPreview = fileURLToPath(new URL('../test-results/launcher-preview.png', import.meta.url));
+const pickerPreview = fileURLToPath(new URL('../test-results/picker-preview.png', import.meta.url));
+const pinPreview = fileURLToPath(new URL('../test-results/pin-preview.png', import.meta.url));
+const sidePinPreview = fileURLToPath(new URL('../test-results/pin-side.png', import.meta.url));
 const darkLauncherPreview = fileURLToPath(new URL('../test-results/launcher-dark.png', import.meta.url));
 const popupPreview = new URL('../test-results/popup-preview.png', import.meta.url);
 const settingsPreview = new URL('../test-results/settings-preview.png', import.meta.url);
@@ -65,7 +68,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   manifest.host_permissions = ['http://127.0.0.1/*'];
   await writeFile(manifestPath, JSON.stringify(manifest));
   const browser = await chromium.launchPersistentContext('', {
-    channel: 'chromium', viewport: { width: 1120, height: 840 },
+    channel: 'chromium', viewport: { width: 1120, height: 840 }, deviceScaleFactor: 2,
     args: [`--disable-extensions-except=${unpacked}`, `--load-extension=${unpacked}`]
   });
   t.after(() => browser.close());
@@ -237,17 +240,97 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
       !this.querySelector('.launcher').hidden && !this.querySelector('.pin').hidden;
   }), true, '点到原型应收起侧栏和高亮，保留批注入口和标记');
   await page.locator('#result').evaluate(node => { node.hidden = true; });
-  await press('写批注', '.launcher');
-  await show('点一下要批注的位置，或拖选一段文字');
-  await page.keyboard.press('Escape');
-  await show('写批注');
+
+  // With room beside a short target, place its bubble on the right at the text line.
+  await page.locator('#details').evaluate(node => { node.style.marginLeft = '60px'; });
+  await until(() => ui(function () {
+    const marker = this.querySelector('.pin');
+    const pin = marker.getBoundingClientRect();
+    const target = document.querySelector('#refund').getBoundingClientRect();
+    const path = marker.querySelector('path');
+    if (marker.hidden || !path?.hasAttribute('d')) return false;
+    const outline = path.getAttribute('d');
+    return path.getBBox().x < 0 && pin.left > target.right && /^M [^Mm]+ Z$/.test(outline) &&
+      Math.abs((pin.top + pin.bottom) / 2 - (target.top + target.bottom) / 2) < 1;
+  }), '右侧气泡和短控件居中对齐，左尖角与主体共用一条封闭轮廓');
+  await page.screenshot({ path: sidePinPreview, clip: { x: 80, y: 199, width: 180, height: 62 } });
+  await page.locator('#details').evaluate(node => node.removeAttribute('style'));
+
+  // Fill the usual left slot with real text, as in a busy table row.
+  await page.locator('#refund').evaluate(node => {
+    node.style.marginLeft = '68px';
+    const rect = node.getBoundingClientRect();
+    const label = document.createElement('span');
+    label.id = 'nearby-label';
+    label.textContent = '订单操作';
+    Object.assign(label.style, { position: 'fixed', top: `${rect.top}px`, left: `${rect.left - 68}px` });
+    node.before(label);
+  });
+  await until(() => ui(function () {
+    const refund = document.querySelector('#refund').getBoundingClientRect();
+    const marker = this.querySelector('.pin');
+    const pin = marker.getBoundingClientRect();
+    const label = document.querySelector('#nearby-label');
+    const range = document.createRange();
+    range.selectNodeContents(label);
+    const text = range.getBoundingClientRect();
+    const clearOf = rect => pin.right <= rect.left || pin.left >= rect.right ||
+      pin.bottom <= rect.top || pin.top >= rect.bottom;
+    return !marker.hidden && pin.right > refund.left && clearOf(refund) && clearOf(text) &&
+      marker.querySelector('path')?.getBBox().y < 0 && pin.top > refund.bottom &&
+      getComputedStyle(marker).color === 'rgb(22, 115, 76)';
+  }), '避开邻近文字换到下侧后，气泡尖角指回原控件，颜色不变');
+  await page.screenshot({ path: pinPreview, clip: { x: 0, y: 40, width: 690, height: 270 } });
+  await page.locator('#nearby-label').evaluate(node => node.remove());
+
+  await page.locator('#refund').evaluate(node => {
+    node.style.cssText = 'position:fixed; left:400px; top:320px; width:330px; height:180px';
+  });
+  await until(() => ui(function () {
+    const marker = this.querySelector('.pin');
+    const pin = marker.getBoundingClientRect();
+    const target = document.querySelector('#refund').getBoundingClientRect();
+    const shape = marker.querySelector('path')?.getBBox();
+    return !marker.hidden && shape && shape.x + shape.width > pin.width && pin.right < target.left && pin.top === target.top;
+  }), '大区域的标记贴在角上，不沿长边漂到中间');
+
+  await page.locator('#refund').evaluate(node => {
+    node.style.cssText = 'position:fixed; inset:4px; width:calc(100vw - 8px); height:calc(100vh - 8px)';
+  });
+  await until(() => ui(function () { return this.querySelector('.pin').hidden; }), '没有边缘空位时隐藏标记');
+  await press('本页批注', '.launcher button');
+  await show('已结算订单不能退款。');
+  assert.equal(await ui(function () {
+    return !this.querySelector('.drawer').hidden && !!this.querySelector('.thread') &&
+      this.querySelector('.launcher').hidden && this.querySelector('.pick').hidden;
+  }), true, '本页批注直接打开列表，不进入选位');
+  await page.locator('#refund').evaluate(node => node.removeAttribute('style'));
+  await press('关闭', '.drawer button');
   await page.mouse.click(680, 170);
   await page.setViewportSize({ width: 720, height: 420 });
+  const dockState = () => ui(function () {
+    const launcher = this.querySelector('.launcher');
+    const rect = launcher.getBoundingClientRect();
+    const labels = [...launcher.querySelectorAll('button')].filter(button => button.getClientRects().length)
+      .map(button => button.textContent);
+    return { center: Math.round(rect.left + rect.width / 2), bottom: Math.round(innerHeight - rect.bottom),
+      height: rect.height, labels };
+  });
+  const normalDock = await dockState();
+  assert.deepEqual([normalDock.center, normalDock.bottom, normalDock.labels],
+    [360, 22, ['写批注', '本页批注']], '工具栏底部居中，仅显示两个入口');
   await page.screenshot({ path: launcherPreview });
+  await press('写批注', '.launcher button');
+  await show('点一下要批注的位置，或拖选一段文字');
+  assert.deepEqual(await dockState(), { ...normalDock, labels: ['取消'] }, '选位时原工具栏在同一位置切换为提示和取消');
+  await page.locator('#refund').hover();
+  await page.screenshot({ path: pickerPreview });
+  await press('取消', '.launcher button');
+  assert.deepEqual(await dockState(), normalDock, '取消选位后恢复同一个工具栏');
   // The launcher has to stand apart from dark prototypes as well as white ones.
   const darkPage = await page.addStyleTag({ content: 'body{background:#1d1c1b;color:#fefefe}main{background:#2b2927}' });
   await page.screenshot({ path: darkLauncherPreview });
-  await press('写批注', '.launcher');
+  await press('写批注', '.launcher button');
   await darkPage.evaluate(node => node.remove());
   await page.setViewportSize({ width: 1120, height: 840 });
   await page.locator('#details').click();
@@ -262,7 +345,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   assert.equal(await page.locator('#result').isVisible(), true, '退出批注模式后原型可交互');
   await page.locator('#check').click();
   await until(() => ui(function () { return this.host.parentElement.matches('dialog:modal'); }), '弹窗内未显示批注入口');
-  await press('写批注', '.launcher');
+  await press('写批注', '.launcher button');
   await page.locator('#invoice').click();
   await show('新批注');
   await page.keyboard.insertText('发票一律以原订单金额开具。');
@@ -318,7 +401,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
     return this.querySelector('.drawer').hidden && !this.querySelector('.focus-mark').hidden &&
       document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2) === node;
   }), '定位没有滚动到目标，或者目标仍被侧栏挡住');
-  await press('返回批注', '.launcher');
+  await press('返回批注', '.launcher button');
   assert.equal(await ui(function () { return this.querySelector('.drawer textarea').value; }), '切回批注后仍保留这段草稿。');
   await page.locator('#refund').evaluate(node => {
     node.removeAttribute('style');
@@ -393,6 +476,14 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   requirements = fixture('需求说明', '<h2>退款规则</h2><p>已结算订单以财务入账为准。</p>');
   await page.reload();
   await show('页面已更新：V1 → V2');
+  await until(() => ui(function () {
+    const pin = this.querySelector('.pin');
+    if (!pin || pin.hidden) return false;
+    const range = document.createRange();
+    range.selectNodeContents(document.querySelector('main > p'));
+    const quote = range.getBoundingClientRect(), box = pin.getBoundingClientRect();
+    return box.right <= quote.left || box.left >= quote.right || box.bottom <= quote.top || box.top >= quote.bottom;
+  }), '划词批注的数字标记不盖住所选文字');
   await press('批注 1', '.pin');
 
   const oldRequirements = (await readStorage()).registry.routes.find(item => item.title === '需求说明');
@@ -475,7 +566,10 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await press('关闭', '.drawer button');
 
   await page.locator('#orders').click();
-  await press('写批注', '.launcher');
+  await press('本页批注', '.launcher button');
+  await show('这页还没有批注');
+  await press('关闭', '.drawer button');
+  await press('写批注', '.launcher button');
   await saveActionComment('仅订单菜单里的确认规则。');
   await show('/orders');
   await show('当前 V1');
@@ -506,7 +600,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await press('＋ 写批注', '.pick-entry');
   await saveActionComment('仅订单路由的规则。');
   await page.locator('#hash-settings').click();
-  await press('写批注', '.launcher');
+  await press('写批注', '.launcher button');
   await saveActionComment('仅设置路由的规则。');
   await show('/settings');
   await show('当前 V1');
