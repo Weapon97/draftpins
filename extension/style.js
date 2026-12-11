@@ -55,6 +55,15 @@ h3{font-size:13px;color:var(--muted);margin:6px 0}
 .empty{color:var(--muted);border-top:1px solid var(--line);padding:14px 0}
 .list{list-style:none;padding:0;margin:0}
 .list li+li{border-top:1px solid var(--line)}
+.thread-search{display:flex;position:sticky;top:0;z-index:1;align-items:center;gap:9px;padding:0 9px 0 12px;background:var(--panel);border:1px solid var(--stroke);border-radius:9px;margin-bottom:6px}
+.thread-search:focus-within{border-color:var(--ink)}
+.search-glass{position:relative;width:12px;height:12px;border:1.5px solid var(--muted);border-radius:50%;flex:none}
+.search-glass::after{content:'';position:absolute;width:5px;height:1.5px;right:-4px;bottom:-2px;background:var(--muted);transform:rotate(45deg)}
+.thread-search input{font:inherit;font-size:13px;color:inherit;background:transparent;border:0;outline:0;min-width:0;flex:1;height:36px}
+.thread-search input::-webkit-search-cancel-button{display:none}
+.search-clear{background:none;border:0;color:var(--muted);font-size:18px;padding:0 5px}
+.search-result{margin:6px 2px}
+.search-reply{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;font-size:13px;margin-top:4px}
 .thread{border:0;background:none;text-align:left;display:grid;width:100%;grid-template-columns:26px minmax(0,1fr);gap:9px;padding:12px 5px;border-radius:6px}
 .thread:hover{background:var(--surface)}
 .thread-copy{min-width:0}
@@ -105,6 +114,12 @@ h3{font-size:13px;color:var(--muted);margin:6px 0}
 .conversation{list-style:none;padding:0 2px;margin:12px 0}
 .conversation li{padding:10px 0}
 .conversation li+li{border-top:1px solid var(--line)}
+.delete-link{border:0;background:none;color:var(--muted);padding:4px;font-size:12px}
+.delete-link:hover{color:#a32927;text-decoration:underline}
+.delete-confirm{padding:12px 14px;border:1px solid var(--stroke);border-radius:12px}
+.delete-confirm p{margin:3px 0 10px}
+button.danger{background:#a32927;border-color:#a32927;color:white}
+button.danger:hover:enabled{background:#88201f}
 .conversation .note{font-size:15px}
 .conversation .meta{margin-top:3px;gap:6px}
 .conversation .link,.timeline .link{text-decoration:underline;text-underline-offset:2px}
@@ -129,6 +144,16 @@ textarea{resize:vertical;min-height:72px;border-radius:14px}
 .status{padding:8px 16px;background:#fff3e0;color:#854909;border-top:1px solid #fee4b6}
 .version-row{padding:10px 0}
 .version-row .actions{margin-top:5px}
+.version-back.link{font-size:13px;color:var(--muted);font-weight:500}
+.version-heading{display:grid;grid-template-columns:1fr auto;align-items:center;gap:3px 10px;margin-top:12px}
+.version-heading h2{margin:0;font-size:22px}
+.version-heading time{grid-column:1/-1;grid-row:2}
+.version-heading button{grid-column:2;grid-row:1;font-size:12px}
+.version-source{padding:0;border:0}
+.version-source summary{width:fit-content;padding:4px 0;font-size:13px;font-weight:500;color:var(--muted)}
+.version-source pre{margin:6px 0;max-height:40vh;white-space:pre}
+.version-notes-title{display:flex;align-items:baseline;gap:8px;margin:16px 0 0;padding:12px 0 2px;border-top:1px solid var(--line);color:var(--ink);font-size:14px}
+.version-notes-title span{font-weight:400}
 .diff{background:var(--surface);border:1px solid var(--line);padding:8px;border-radius:6px;overflow:auto;white-space:pre-wrap;word-break:break-word;font:12px/1.55 ui-monospace,Menlo,monospace;tab-size:2}
 .diff span{display:block;min-height:1.55em}
 .diff .plus{background:#e0f5e9;color:#22623c}

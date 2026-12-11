@@ -123,6 +123,20 @@ async function dispatch(message, sender) {
   if (!route || route.id !== message.pageId) throw new Error('页面链接已变更，请重新打开 DraftPins。');
   if (message.type === 'capture-region') return captureRegion(sender.tab, message.area);
   const page = await getPage(route, index);
+  if (message.type === 'delete-thread') {
+    const position = page.threads.findIndex(thread => thread.id === message.threadId);
+    if (position === -1) throw new Error('这条批注已不存在。');
+    page.lastThreadNumber = Math.max(page.lastThreadNumber ?? 0, page.threads.at(-1).number);
+    const [thread] = page.threads.splice(position, 1);
+    await savePage(page);
+    if (thread.attachmentId) await store.remove(attachmentKey(thread.attachmentId));
+    for (const tab of await chrome.tabs.query({ url: sitePattern(url) })) {
+      if (tab.id !== sender.tab.id) void chrome.tabs.sendMessage(tab.id, {
+        type: 'workspace:thread-deleted', pageId: page.id, threadId: thread.id
+      }).catch(() => {});
+    }
+    return;
+  }
   if (message.type === 'location-image') {
     const thread = page.threads.find(item => item.id === message.threadId);
     if (!thread?.attachmentId) throw new Error('这条批注没有位置截图。');
@@ -173,7 +187,8 @@ async function dispatch(message, sender) {
     if (anchor) record.anchor = anchor;
     let thread;
     if (kind === 'create') {
-      thread = { id: crypto.randomUUID(), number: page.threads.length + 1, records: [record] };
+      const number = Math.max(page.lastThreadNumber ?? 0, page.threads.at(-1)?.number ?? 0) + 1;
+      thread = { id: crypto.randomUUID(), number, records: [record] };
       page.threads.push(thread);
     } else {
       thread = page.threads.find(item => item.id === threadId);

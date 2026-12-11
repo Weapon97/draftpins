@@ -650,6 +650,23 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   }), ['已结算订单不能退款。', '退款 · V1 · 今天 HH:mm', true]);
   await page.screenshot({ path: fileURLToPath(new URL('../test-results/list-preview.png', import.meta.url)),
     clip: await ui(function () { return this.querySelector('.drawer').getBoundingClientRect().toJSON(); }) });
+  await press('搜索批注、回复或位置', '.thread-search input');
+  await page.keyboard.insertText('入账时间');
+  await show('找到 1 条批注');
+  await show('回复：以财务入账时间为准。');
+  await press('1', '.thread .num');
+  await show('V2 中继续适用。');
+  await press('‹ 本页批注');
+  await show('找到 1 条批注');
+  await press('清除搜索', '.search-clear');
+  await page.keyboard.insertText('#999');
+  await show('没找到匹配的批注');
+  await press('清除搜索', '.search-clear');
+  await page.keyboard.insertText('#2');
+  assert.deepEqual(await ui(function () {
+    return [...this.querySelectorAll('.list li:not([hidden]) .num')].map(node => node.textContent);
+  }), ['2']);
+  await press('清除搜索', '.search-clear');
   await press('1', '.thread .num');
   assert.deepEqual(await ui(function () {
     return [...this.querySelectorAll('.target-card h2, .conversation .note')].map(node => node.innerText);
@@ -677,8 +694,19 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
     window.scrollTo(0, 0);
   });
   await press('V1', '.conversation button');
-  await show('V1 · HTML 快照');
-  await show('发票详情');
+  await show('版本 V1');
+  await show('这个版本的批注');
+  assert.ok(await ui(function () {
+    return !this.querySelector('.version-source').open && this.querySelector('.thread-body').getClientRects().length;
+  }));
+  await page.screenshot({ path: fileURLToPath(new URL('../test-results/version-preview.png', import.meta.url)),
+    clip: await ui(function () { return this.querySelector('.drawer').getBoundingClientRect().toJSON(); }) });
+  await press('HTML 源码', 'summary');
+  await until(() => ui(function (html) {
+    return this.querySelector('.version-source').open && this.querySelector('.version-source pre').textContent === html;
+  }, original), '展开后应显示该版本的原始 HTML');
+  await press('‹ 返回批注');
+  await show('V2 中继续适用。');
 
   // Exercise same-document navigation without changing the DOM under the old pin.
   await page.evaluate(() => history.pushState({}, '', '?view=other'));
@@ -996,4 +1024,32 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   assert.ok(await ui(function () {
     return !this.querySelector('.location-photo') && this.querySelector('.conversation').textContent.includes('没有临时截图权限也能保存文字。');
   }));
+  await press('删除批注');
+  await show('删除批注 #2？');
+  await press('取消', '.delete-confirm button');
+  assert.ok(await ui(function () { return this.querySelector('.delete-confirm').hidden; }));
+  await press('删除批注');
+  await press('确认删除');
+  await show('仅订单路由的规则。');
+  await press('＋ 写批注', '.pick-entry');
+  await saveActionComment('删除后继续批注。');
+  await show('删除后继续批注。');
+  assert.equal(await ui(function () { return this.querySelector('.target-card .num').textContent; }), '3');
+
+  await page.goto(url);
+  await press('本页批注 5', '.launcher button');
+  await press('1', '.thread .num');
+  await show('以财务入账时间为准。');
+  await press('删除批注');
+  await page.screenshot({ path: fileURLToPath(new URL('../test-results/delete-preview.png', import.meta.url)),
+    clip: await ui(function () { return this.querySelector('.drawer').getBoundingClientRect().toJSON(); }) });
+  await press('确认删除');
+  await page.reload();
+  await press('本页批注 4', '.launcher button');
+  assert.ok(await ui(function () { return !this.querySelector('.pin[aria-label="批注 1"]'); }));
+  const remaining = await updatedWorker.evaluate(() => chrome.storage.local.get(null));
+  assert.equal(remaining['attachment:' + prototype.threads[0].attachmentId], undefined);
+  const saved = remaining['page:' + prototype.id];
+  assert.deepEqual(saved.threads.map(thread => thread.number), [2, 3, 4, 5]);
+  assert.deepEqual(saved.versions.map(item => item.number), [1, 2, 3]);
 });

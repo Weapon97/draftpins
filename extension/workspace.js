@@ -43,6 +43,7 @@
   let panel = false, view = 'threads', threadId, pick, compose, historyView;
   let timelineOpen = false, revealing = false;
   let modal = null, modalIdentity = null, listedThreads = '';
+  let threadQuery = '';
   let matches = new Map(), pinsById = new Map(), rowStatus = new Map();
   let preview, previewPin, reviewVisit;
   const reviews = new Map();
@@ -154,6 +155,7 @@
 
   function resetPage() {
     generation++;
+    threadQuery = '';
     page = sourceUrl = version = transition = refreshing = undefined;
     markersHidden = false;
     panel = false;
@@ -215,6 +217,10 @@
   }
 
   chrome.runtime.onMessage.addListener((message, _sender, respond) => {
+    if (message.type === 'workspace:thread-deleted' && page?.id === message.pageId) {
+      forgetThread(message.threadId);
+      return;
+    }
     if (message.type === 'workspace:removed' && message.url === pageAddress(false)) {
       resetPage();
       return;
@@ -296,6 +302,7 @@
     if (next === modal && sameLayer(identity, modalIdentity)) return false;
     modal = next;
     modalIdentity = identity;
+    threadQuery = '';
     panel = false;
     revealing = timelineOpen = false;
     view = 'threads';
@@ -884,6 +891,7 @@
 
   function closeDrawer() {
     panel = false;
+    threadQuery = '';
     highlight = null;
     drawOutline(null);
     render();
@@ -1068,6 +1076,24 @@
     return anchor.description;
   }
 
+  function threadButton(thread, today, historical = false) {
+    const created = origin(thread);
+    const item = button('', () => openThread(thread.id), 'thread');
+    const text = el('span', 'thread-copy');
+    const meta = el('span', 'meta thread-meta');
+    const when = el('time', '', listTime(created.at, today));
+    when.dateTime = created.at;
+    when.title = clock(created.at);
+    const place = historical ? listLocation(created.anchor) : listLocation(placement(thread).anchor, matches.get(thread.id)?.node);
+    meta.append(el('span', 'thread-place', place), el('span', '', historical ? ' · ' : ` · ${versionLabel(created.version)} · `), when);
+    text.append(el('strong', 'thread-body', created.body), meta);
+    const badge = el('span', 'num', thread.number);
+    badge.dataset.threadId = thread.id;
+    tint(badge, thread.pinColor);
+    item.append(badge, text);
+    return item;
+  }
+
   function renderThreads() {
     const threads = threadsHere();
     listedThreads = threadListKey(threads);
@@ -1077,22 +1103,27 @@
       return;
     }
     const list = el('ul', 'list');
+    const search = el('div', 'thread-search');
+    const field = el('input');
+    field.type = 'search';
+    field.placeholder = '搜索批注、回复或位置';
+    field.setAttribute('aria-label', field.placeholder);
+    field.value = threadQuery;
+    const clear = button('×', () => {
+      field.value = '';
+      filter();
+      field.focus();
+    }, 'search-clear');
+    clear.setAttribute('aria-label', '清除搜索');
+    const glass = el('span', 'search-glass');
+    glass.setAttribute('aria-hidden', 'true');
+    search.append(glass, field, clear);
+    const feedback = el('p', 'meta search-result');
+    feedback.setAttribute('role', 'status');
+    const entries = [];
     const today = new Date();
     for (const thread of [...threads].reverse()) {
-      const created = origin(thread);
-      const item = button('', () => openThread(thread.id), 'thread');
-      const text = el('span', 'thread-copy');
-      const meta = el('span', 'meta thread-meta');
-      const when = el('time', '', listTime(created.at, today));
-      when.dateTime = created.at;
-      when.title = clock(created.at);
-      meta.append(el('span', 'thread-place', listLocation(placement(thread).anchor, matches.get(thread.id)?.node)),
-        el('span', '', ` · ${versionLabel(created.version)} · `), when);
-      text.append(el('strong', 'thread-body', created.body), meta);
-      const badge = el('span', 'num', thread.number);
-      badge.dataset.threadId = thread.id;
-      tint(badge, thread.pinColor);
-      item.append(badge, text);
+      const item = threadButton(thread, today);
       const row = el('li');
       const position = el('div', 'meta thread-status');
       const label = el('span');
@@ -1105,9 +1136,36 @@
       position.append(label, move);
       rowStatus.set(thread.id, { label, group: position, move });
       row.append(item, position);
+      const place = item.querySelector('.thread-place').textContent;
+      const terms = [origin(thread).body, place, placement(thread).anchor.description,
+        versionLabel(origin(thread).version), String(thread.number)].map(text => text.toLowerCase());
+      const replies = thread.records.slice(1).filter(record => record.body);
+      const snippet = el('span', 'search-reply');
+      entries.push({ row, terms, replies, snippet, copy: item.querySelector('.thread-copy'), number: thread.number });
       list.append(row);
     }
-    content.append(list);
+    function filter() {
+      threadQuery = field.value;
+      const term = threadQuery.trim().toLowerCase();
+      const byNumber = /^#(\d+)$/.exec(term);
+      let count = 0;
+      for (const { row, terms, replies, snippet, copy, number } of entries) {
+        const direct = byNumber ? number === Number(byNumber[1]) : terms.some(value => value.includes(term));
+        const reply = !direct && !byNumber && replies.find(record => record.body.toLowerCase().includes(term));
+        row.hidden = !direct && !reply;
+        if (reply) {
+          snippet.textContent = '回复：' + reply.body;
+          copy.append(snippet);
+        } else snippet.remove();
+        if (!row.hidden) count++;
+      }
+      clear.hidden = !field.value;
+      feedback.hidden = !term;
+      feedback.textContent = !term ? '' : count ? `找到 ${count} 条批注` : '没找到匹配的批注，试试其他关键词。';
+    }
+    field.addEventListener('input', filter);
+    filter();
+    content.append(search, feedback, list);
   }
 
   function editor(onSave, replyTo) {
@@ -1188,7 +1246,7 @@
   }
 
   function versionLink(at) {
-    return button(versionLabel(at), () => openVersion(at, 'source'), 'link');
+    return button(versionLabel(at), () => openVersion(at, 'overview'), 'link');
   }
 
   function selectSwatch(palette, id) {
@@ -1269,15 +1327,63 @@
     viewer.showModal();
   }
 
+  function forgetThread(id) {
+    page.threads = page.threads.filter(thread => thread.id !== id);
+    replyDrafts.delete(id);
+    for (const review of reviews.values()) {
+      if (review.items) review.items = review.items.filter(item => item.id !== id);
+    }
+    if (versionReturn?.threadId === id) versionReturn = { view: 'threads', timelineOpen: false };
+    if (threadId === id) {
+      threadId = undefined;
+      if (view === 'thread') view = 'threads';
+      if (pick?.move) pick = null;
+      revealing = false;
+    }
+    if (highlight === id) { highlight = null; drawOutline(null); }
+    render();
+  }
+
   function renderThread() {
     const thread = page.threads.find(item => item.id === threadId);
     if (!thread) return;
-    content.append(button(`‹ ${layerListLabel()}`, () => {
+    const nav = el('div', 'line');
+    const confirm = el('div', 'delete-confirm');
+    confirm.hidden = true;
+    const remove = button('删除批注', () => {
+      confirm.hidden = false;
+      cancel.focus();
+    }, 'delete-link');
+    const cancel = button('取消', () => {
+      confirm.hidden = true;
+      remove.focus();
+    });
+    const erase = button('确认删除', async () => {
+      const active = generation;
+      erase.disabled = cancel.disabled = true;
+      try {
+        await send('delete-thread', { threadId: thread.id });
+        if (active === generation) {
+          setIssue('');
+          forgetThread(thread.id);
+          drawer.querySelector('.thread-search input, .tabs [aria-pressed=true]')?.focus({ preventScroll: true });
+        }
+      } catch (error) {
+        if (active === generation) setIssue(error.message);
+        erase.disabled = cancel.disabled = false;
+      }
+    }, 'action danger');
+    const actionsRow = el('div', 'actions');
+    actionsRow.append(cancel, erase);
+    confirm.append(el('strong', '', '删除批注 #' + thread.number + '？'),
+      el('p', 'meta', '这条批注、回复和附图都会删除，无法撤销。'), actionsRow);
+    nav.append(button(`‹ ${layerListLabel()}`, () => {
       view = 'threads';
       highlight = null;
       drawOutline(null);
       render();
-    }, 'link'));
+    }, 'link'), remove);
+    content.append(nav, confirm);
 
     const current = placement(thread);
     const target = el('section', 'target-card');
@@ -1366,13 +1472,13 @@
 
   async function readReview(visit, source) {
     if (reviews.has(visit.at)) return;
-    const active = generation, threads = page.threads;
+    const active = generation;
     try {
       const [before, after] = await Promise.all([
         send('snapshot', { version: visit.from }), source ?? send('snapshot', { version: visit.to })
       ]);
       if (active !== generation) return;
-      reviews.set(visit.at, { items: globalThis.prototypeNotesReview(before, after, threads, visit) });
+      reviews.set(visit.at, { items: globalThis.prototypeNotesReview(before, after, page.threads, visit) });
     } catch (error) {
       if (active === generation) reviews.set(visit.at, { error: error.message });
     }
@@ -1417,7 +1523,7 @@
       const heading = el('div', 'line');
       heading.append(el('strong', '', versionLabel(item.number)), el('time', 'meta', `首次发现 · ${clock(item.firstSeenAt)}`));
       const actions = el('div', 'actions');
-      actions.append(button('查看 HTML', () => openVersion(item.number, 'source'), 'link'));
+      actions.append(button('查看版本', () => openVersion(item.number, 'overview'), 'link'));
       if (item.firstFrom) actions.append(button(`与 ${versionLabel(item.firstFrom)} 对比`, () => openVersion(item.number, 'diff'), 'link'));
       if (item.firstFrom) {
         const visit = page.visits.find(v => v.kind === 'new' && v.to === item.number);
@@ -1455,12 +1561,10 @@
     historyView = selection;
     view = 'version';
     render();
+    if (mode !== 'diff') return;
     try {
-      selection.source = await send('snapshot', { version: target });
-      if (historyView !== selection) return;
-      if (mode === 'diff' && from) {
-        selection.rows = diff(await send('snapshot', { version: from }), selection.source);
-      }
+      const [before, after] = await Promise.all([send('snapshot', { version: from }), send('snapshot', { version: target })]);
+      selection.rows = diff(before, after);
     } catch (error) {
       selection.error = error.message;
     }
@@ -1469,41 +1573,73 @@
 
   let versionReturn;
   function renderVersion() {
-    const { item, from, mode, rows, error, source } = historyView;
-    content.append(button('‹ 返回', () => {
+    const selection = historyView;
+    const { item, from, mode, rows, error } = selection;
+    const comparing = mode === 'diff';
+    const today = new Date();
+    const backLabel = { thread: '返回批注', threads: layerListLabel(), history: '版本历史', review: '批注复查' }[versionReturn.view];
+    content.append(button('‹ ' + backLabel, () => {
       ({ view, threadId, timelineOpen } = versionReturn);
       render();
-    }, 'link'));
-    content.append(el('h2', '', mode === 'diff' && from
-      ? `${versionLabel(from)} → ${versionLabel(item.number)}` : `${versionLabel(item.number)} · HTML 快照`));
-    content.append(el('time', 'meta', `首次发现 · ${clock(item.firstSeenAt)}`));
-    const tools = el('div', 'actions');
-    const switchMode = mode === 'source' ? 'diff' : 'source';
-    if (from) tools.append(button(mode === 'source' ? '查看差异' : '查看完整 HTML', () => openVersion(item.number, switchMode, from), 'link'));
-    content.append(tools);
+    }, 'link version-back'));
 
-    if (error) content.append(el('p', 'uncertain', error));
-    else if (source === undefined || (mode === 'diff' && from && !rows)) content.append(el('p', 'meta', '正在读取本地快照…'));
-    else {
-      const code = el('pre', 'diff');
-      code.tabIndex = 0;
-      if (rows) {
+    const header = el('div', 'version-heading');
+    const title = el('h2', '', comparing ? `${versionLabel(from)} → ${versionLabel(item.number)}` : `版本 ${versionLabel(item.number)}`);
+    const when = el('time', 'meta', '首次发现 · ' + listTime(item.firstSeenAt, today));
+    when.dateTime = item.firstSeenAt;
+    when.title = clock(item.firstSeenAt);
+    header.append(title, when);
+    if (from) header.append(button(comparing ? '查看完整 HTML' : '与 ' + versionLabel(from) + ' 对比',
+      () => openVersion(item.number, comparing ? 'source' : 'diff', from), 'link'));
+    content.append(header);
+
+    if (comparing) {
+      if (error) content.append(el('p', 'uncertain', error));
+      else if (!rows) content.append(el('p', 'meta', '正在对比两版 HTML…'));
+      else {
+        const code = el('pre', 'diff');
+        code.tabIndex = 0;
         for (const [sign, line] of rows) {
           code.append(el('span', sign === '+' ? 'plus' : sign === '−' ? 'minus' : '', `${sign}  ${line}`));
         }
         if (!rows.length) code.textContent = '无可显示的行差异，请查看完整 HTML。';
-      } else code.textContent = source;
-      content.append(code);
+        content.append(code);
+      }
+    } else {
+      const details = el('details', 'version-source');
+      const code = el('pre', 'diff', '正在读取本地快照…');
+      code.tabIndex = 0;
+      details.append(el('summary', '', 'HTML 源码'), code);
+      details.open = selection.sourceOpen ?? mode === 'source';
+      details.addEventListener('toggle', async () => {
+        if (!details.isConnected) return;
+        selection.sourceOpen = details.open;
+        if (!details.open) return;
+        try {
+          selection.snapshot ??= send('snapshot', { version: item.number });
+          code.textContent = await selection.snapshot;
+        } catch (error) {
+          selection.snapshot = null;
+          code.textContent = error.message;
+        }
+      });
+      content.append(details);
     }
 
     const threads = threadsHere().filter(thread => origin(thread).version === item.number);
-    if (threads.length) {
-      content.append(el('h3', '', '写在这个版本的批注'));
-      for (const thread of threads) {
-        const row = el('p');
-        row.append(button(`#${thread.number} ${origin(thread).body.slice(0, 64)}`, () => openThread(thread.id), 'link'));
-        content.append(row);
-      }
+    const heading = el('h3', 'version-notes-title', modal ? '这个弹窗在此版本的批注' : '这个版本的批注');
+    heading.append(el('span', 'meta', String(threads.length)));
+    content.append(heading);
+    if (!threads.length) {
+      content.append(el('p', 'meta', '没有在这个版本新写的批注。'));
+      return;
     }
+    const list = el('ul', 'list');
+    for (const thread of [...threads].reverse()) {
+      const row = el('li');
+      row.append(threadButton(thread, today, true));
+      list.append(row);
+    }
+    content.append(list);
   }
 })();
