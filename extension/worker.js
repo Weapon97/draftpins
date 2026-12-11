@@ -61,7 +61,10 @@ async function savePage(page, extra = {}) {
 
 async function enableSite(match) {
   const scripts = await chrome.scripting.getRegisteredContentScripts();
-  if (!scripts.some(script => script.matches.includes(match))) {
+  const existing = scripts.find(script => script.matches.includes(match));
+  if (existing && existing.js.join(',') !== workspaceFiles.join(',')) {
+    await chrome.scripting.updateContentScripts([{ id: existing.id, js: workspaceFiles }]);
+  } else if (!existing) {
     await chrome.scripting.registerContentScripts([{
       id: crypto.randomUUID(), matches: [match], js: workspaceFiles, runAt: 'document_idle'
     }]);

@@ -182,5 +182,5 @@
     };
   }
 
-  globalThis.prototypeNotesAnchors = { identify, textIndex, quoteFrom, quoteMatch, elementMatch, layerIdentity, modalBoundary };
+  globalThis.prototypeNotesAnchors = { label, identify, textIndex, quoteFrom, quoteMatch, elementMatch, layerIdentity, modalBoundary };
 })();

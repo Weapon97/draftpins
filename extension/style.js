@@ -64,6 +64,9 @@ h3{font-size:13px;color:var(--muted);margin:6px 0}
 .thread-status .link{font-size:12px;text-decoration:underline;text-underline-offset:2px}
 .num,.pin{display:grid;place-items:center;border-radius:6px;font-weight:650;font-size:12px;min-width:24px;height:24px;padding:0 4px;background:color-mix(in srgb,var(--pin-color,var(--ink)) 12%,white);color:var(--pin-color,var(--ink))}
 .pin{--pin-fill:color-mix(in srgb,var(--pin-color,var(--ink)) 12%,white);--pin-stroke:color-mix(in srgb,var(--pin-color,var(--ink)) 46%,white);position:absolute;isolation:isolate;pointer-events:auto;min-width:20px;height:18px;line-height:1;background:none;border:0}
+.pin-preview{position:absolute;pointer-events:none;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;max-width:min(280px,calc(100vw - 12px));background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow);padding:7px 11px;white-space:pre-line;overflow-wrap:anywhere}
+.review-item{border-top:1px solid var(--line);padding-top:8px;overflow-wrap:anywhere}
+.banner,.version-notice{flex-wrap:wrap}
 .pin svg{position:absolute;inset:0;z-index:-1;width:100%;height:100%;overflow:visible;pointer-events:none;fill:var(--pin-fill);stroke:var(--pin-stroke);stroke-width:1;stroke-linejoin:round}
 .pin:hover,.pin[aria-current=true]{--pin-fill:var(--pin-color,var(--ink));--pin-stroke:var(--pin-fill);color:#fff}
 .focus-mark{position:absolute;border:1px solid var(--pin-color,var(--ink));border-radius:4px;background:color-mix(in srgb,var(--pin-color,var(--ink)) 5%,transparent);pointer-events:none}

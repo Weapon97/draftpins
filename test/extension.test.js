@@ -264,6 +264,21 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
     return path.getBBox().x < 0 && pin.left > target.right && /^M [^Mm]+ Z$/.test(outline) &&
       Math.abs((pin.top + pin.bottom) / 2 - (target.top + target.bottom) / 2) < 1;
   }), '右侧气泡和短控件居中对齐，左尖角与主体共用一条封闭轮廓');
+  const pinCenter = await ui(function () {
+    const box = this.querySelector('.pin').getBoundingClientRect();
+    return [box.left + box.width / 2, box.top + box.height / 2];
+  });
+  await page.mouse.move(...pinCenter);
+  assert.ok(await ui(function () {
+    const preview = this.querySelector('.pin-preview');
+    return !preview.hidden && preview.textContent === '已结算订单不能退款。' && this.querySelector('.drawer').hidden;
+  }));
+  await page.screenshot({ path: join(fileURLToPath(new URL('../test-results', import.meta.url)), 'hover-preview.png'),
+    clip: { x: 50, y: 90, width: 540, height: 225 } });
+  await page.mouse.click(...pinCenter);
+  await show('以财务入账时间为准。');
+  assert.ok(await ui(function () { return this.querySelector('.pin-preview').hidden; }));
+  await press('关闭', '.drawer button');
   await page.screenshot({ path: sidePinPreview, clip: { x: 80, y: 199, width: 180, height: 62 } });
   await page.locator('#details').evaluate(node => node.removeAttribute('style'));
 
@@ -630,10 +645,21 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await page.evaluate(() => history.replaceState({}, '', '#退款'));
   await show('当前 V2');
 
-  source = fixture('订单原型', '<p>退款入口已取消。</p><button id="case">创建售后工单</button>');
+  source = fixture('订单原型', '<p>退款入口已调整。</p><button id="refund">申请退款</button><button id="case">创建售后工单</button>');
   await page.reload();
   await show('页面已更新：V2 → V3');
-  await press('查看变化');
+  await show('条批注值得复查');
+  assert.ok(await ui(function () { return this.querySelector('.drawer').hidden; }));
+  await press('查看批注', '.banner button');
+  await show('文字变了：「退款」→「申请退款」');
+  await page.screenshot({ path: fileURLToPath(new URL('../test-results/review-preview.png', import.meta.url)),
+    clip: await ui(function () { return this.querySelector('.drawer').getBoundingClientRect().toJSON(); }) });
+  await page.reload();
+  await press('本页批注', '.launcher button');
+  await press('版本历史');
+  await press('批注复查');
+  await show('文字变了：「退款」→「申请退款」');
+  assert.ok(await ui(function () { return this.querySelector('.banner').hidden && !this.querySelector('.version-notice'); }));
   await press('批注');
   await show('未找到原位置');
   await press('1', '.thread .num');

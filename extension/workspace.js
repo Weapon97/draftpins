@@ -41,6 +41,8 @@
   let timelineOpen = false, revealing = false;
   let modal = null, modalIdentity = null, listedThreads = '';
   let matches = new Map(), pinsById = new Map(), rowStatus = new Map();
+  let preview, previewPin, reviewVisit;
+  const reviews = new Map();
   const replyDrafts = new Map();
   let frame = 0, resolveNext = false, highlight;
 
@@ -133,6 +135,8 @@
       const result = await send('observe', { source });
       if (active !== generation) return;
       ({ page, version, transition } = result);
+      if (transition?.from) await readReview(transition, source);
+      if (active !== generation) return;
       setIssue('');
     } catch (error) {
       if (active === generation) setIssue(error instanceof DisconnectedPage ? error.message :
@@ -157,6 +161,9 @@
     rowStatus.clear();
     pinsById.clear();
     replyDrafts.clear();
+    reviews.clear();
+    reviewVisit = undefined;
+    hidePreview();
     setIssue('');
     if (!host) return;
     pins.replaceChildren();
@@ -329,7 +336,11 @@
     composer.setAttribute('aria-label', '新批注');
     status = el('div', 'status');
     status.setAttribute('role', 'alert');
-    ui.append(pins, outline, drawer, banner, launcher, composer);
+    preview = el('div', 'pin-preview');
+    preview.id = 'pin-preview';
+    preview.setAttribute('role', 'tooltip');
+    preview.hidden = true;
+    ui.append(pins, outline, preview, drawer, banner, launcher, composer);
     shadow.append(ui);
     modal = activeModal();
     modalIdentity = anchors.layerIdentity(modal);
@@ -542,6 +553,7 @@
         pin.querySelector('path').setAttribute('d', pinSilhouette(box, tip));
       }
     }
+    if (previewPin) positionPreview();
     if (compose) {
       positionComposer();
     } else if (!pick && highlight) {
@@ -706,6 +718,7 @@
   }
 
   function onKey(event) {
+    if (event.key === 'Escape' && previewPin) { hidePreview(); return; }
     if (event.isComposing || !((event.key === 'Escape' && (pick || compose)) ||
       (event.key === 'Enter' && pick && !window.getSelection()?.isCollapsed))) return;
     event.preventDefault();
@@ -828,6 +841,7 @@
 
   function render() {
     if (!drawer) return;
+    hidePreview();
     showSurfaces();
     const hasNotice = transition?.from && !modal && !pick && !compose && !revealing;
     banner.hidden = panel || !hasNotice;
@@ -839,14 +853,20 @@
       const notice = transition.kind === 'return'
         ? `页面回到 ${versionLabel(transition.to)}（此前为 ${versionLabel(transition.from)}）`
         : `页面已更新：${versionLabel(transition.from)} → ${versionLabel(transition.to)}`;
+      const count = reviews.get(transition.at)?.items?.length;
       (inlineNotice ?? banner).replaceChildren(
-        el('strong', '', notice),
+        el('strong', '', count ? notice + ' · ' + count + ' 条批注值得复查' : notice),
+        ...(count ? [button('查看批注', () => {
+          const visit = transition;
+          transition = null;
+          openReview(visit);
+        }, 'action primary')] : []),
         button('查看变化', () => {
           const { to, from } = transition;
           transition = null;
           panel = true;
           openVersion(to, 'diff', from);
-        }, panel ? 'link' : 'action primary'),
+        }, panel || count ? 'link' : 'action primary'),
         dismiss
       );
     }
@@ -873,7 +893,7 @@
       tabs.setAttribute('aria-label', '批注视图');
       for (const [name, text, active] of [
         ['threads', '批注', view === 'thread' || view === 'threads'],
-        ['history', '版本历史', view === 'history' || view === 'version']
+        ['history', '版本历史', view === 'history' || view === 'version' || view === 'review']
       ]) {
         const tab = button(text, () => {
           view = name; highlight = null; drawOutline(null); render();
@@ -899,6 +919,7 @@
       else if (view === 'thread') renderThread();
       else if (view === 'history') renderHistory();
       else if (view === 'version') renderVersion();
+      else if (view === 'review') renderReview();
     } else {
       locateButton = null;
       rowStatus = new Map();
@@ -910,6 +931,20 @@
     const close = button('×', onClick, 'close');
     close.setAttribute('aria-label', '关闭');
     return close;
+  }
+
+  function hidePreview() {
+    previewPin?.removeAttribute('aria-describedby');
+    previewPin = null;
+    if (preview) preview.hidden = true;
+  }
+
+  function positionPreview() {
+    if (previewPin.hidden || !previewPin.isConnected) return hidePreview();
+    const box = previewPin.getBoundingClientRect();
+    preview.style.left = Math.max(6, Math.min(innerWidth - preview.offsetWidth - 6, box.left)) + 'px';
+    const above = box.top - preview.offsetHeight - 8;
+    preview.style.top = (above >= 6 ? above : box.bottom + 8) + 'px';
   }
 
   function renderPins() {
@@ -924,6 +959,19 @@
         shape.setAttribute('aria-hidden', 'true');
         shape.append(document.createElementNS(svgNS, 'path'));
         pin.prepend(shape);
+        const showPreview = () => {
+          if (pick || compose || (!drawer.hidden && view === 'thread' && threadId === thread.id)) return;
+          hidePreview();
+          previewPin = pin;
+          preview.textContent = origin(thread).body;
+          preview.hidden = false;
+          pin.setAttribute('aria-describedby', preview.id);
+          positionPreview();
+        };
+        pin.addEventListener('pointerenter', e => { if (e.pointerType !== 'touch') showPreview(); });
+        pin.addEventListener('focus', showPreview);
+        pin.addEventListener('pointerleave', hidePreview);
+        pin.addEventListener('blur', hidePreview);
         pins.append(pin);
       }
       tint(pin, thread.pinColor);
@@ -1192,6 +1240,48 @@
     content.after(editor((body, form) => record('add', body, null, form), thread.id));
   }
 
+  async function readReview(visit, source) {
+    if (reviews.has(visit.at)) return;
+    const active = generation, threads = page.threads;
+    try {
+      const [before, after] = await Promise.all([
+        send('snapshot', { version: visit.from }), source ?? send('snapshot', { version: visit.to })
+      ]);
+      if (active !== generation) return;
+      reviews.set(visit.at, { items: globalThis.prototypeNotesReview(before, after, threads, visit) });
+    } catch (error) {
+      if (active === generation) reviews.set(visit.at, { error: error.message });
+    }
+  }
+
+  async function openReview(visit) {
+    panel = true;
+    view = 'review';
+    reviewVisit = visit;
+    render();
+    await readReview(visit);
+    if (view === 'review' && reviewVisit === visit) render();
+  }
+
+  function renderReview() {
+    const visit = reviewVisit, report = reviews.get(visit.at);
+    content.append(button('‹ 版本历史', () => { view = 'history'; render(); }, 'link'),
+      el('h2', '', versionLabel(visit.from) + ' → ' + versionLabel(visit.to) + ' · 批注复查'),
+      el('time', 'meta', clock(visit.at)));
+    if (!report || report.error || !report.items.length) {
+      content.append(el('p', 'meta', !report ? '正在对比两版 HTML…' : report.error ?
+        '无法比较当时的位置：' + report.error : '两版 HTML 中，没有发现能确认的位置或文字变化。'));
+      return;
+    }
+    for (const item of report.items) {
+      const row = el('div', 'review-item');
+      const link = button('#' + item.number + '　' + item.body, () => openThread(item.id), 'link thread-body');
+      if (modal && !threadsHere().some(thread => thread.id === item.id)) link.disabled = true;
+      row.append(link, el('p', 'meta', item.reason));
+      content.append(row);
+    }
+  }
+
   function renderHistory() {
     if (!page.versions.length) {
       content.append(el('p', 'empty', '首次读取页面后，会在这里保存 V1。'));
@@ -1205,6 +1295,10 @@
       const actions = el('div', 'actions');
       actions.append(button('查看 HTML', () => openVersion(item.number, 'source'), 'link'));
       if (item.firstFrom) actions.append(button(`与 ${versionLabel(item.firstFrom)} 对比`, () => openVersion(item.number, 'diff'), 'link'));
+      if (item.firstFrom) {
+        const visit = page.visits.find(v => v.kind === 'new' && v.to === item.number);
+        actions.append(button('批注复查', () => openReview(visit), 'link'));
+      }
       row.append(heading, actions);
       list.append(row);
     }
@@ -1219,6 +1313,7 @@
         const row = el('li');
         row.append(el('time', 'meta', clock(item.at)),
           button(`${versionLabel(item.from)} → ${versionLabel(item.to)}`, () => openVersion(item.to, 'diff', item.from), 'link'));
+        row.append(button('批注复查', () => openReview(item), 'link'));
         rows.append(row);
       }
       back.append(rows);
