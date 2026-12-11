@@ -1,5 +1,5 @@
 (() => {
-  const controls = 'button, a, input, textarea, select, summary, label, [role], [contenteditable=true]';
+  const controls = 'button, a, input, textarea, select, summary, label, [role]:not([role=dialog],[role=alertdialog]), [contenteditable=true]';
   const blocks = 'article, section, div, p, li, td, th, blockquote, h1, h2, h3, h4, h5, h6, dd, dt, pre, label, button';
   const skip = 'script, style, noscript, template, textarea, select, [hidden]';
   const stable = ['id', 'data-testid', 'data-test', 'data-qa', 'name'];
@@ -14,8 +14,9 @@
   const attribute = (key, value) => `[${key}=${CSS.escape(value)}]`;
   const visible = node => node.getClientRects().length > 0 && getComputedStyle(node).visibility === 'visible';
 
-  function identify(target) {
-    const element = target.closest(controls) ?? target.closest(blocks) ?? target.closest('img,svg');
+  function identify(target, layer) {
+    const element = [controls, blocks, 'img,svg'].map(selector => target.closest(selector))
+      .find(node => node && (!layer || layer.contains(node)));
     if (!element || !element.matches('*:not(html,body)')) return null;
     const key = stable.find(name => element.getAttribute(name));
     let scope;
@@ -49,7 +50,25 @@
     const matches = scoped.length ? scoped : strong ? candidates : [];
     if (matches.length !== 1) return { reason: matches.length > 1 ? 'ambiguous' : 'missing' };
     const node = matches[0];
-    return visible(node) ? { node, rect: () => node.getBoundingClientRect() } : { reason: 'hidden' };
+    if (!visible(node)) return { reason: 'hidden' };
+    const match = { node, rect: () => node.getBoundingClientRect() };
+    // A cell can be much wider than its label. Keep the cell as the stored
+    // target, but offer the actual lettering as an edge for the numbered pin.
+    if (node.closest('td,th,[role="columnheader"],[role="rowheader"],[role="cell"],[role="gridcell"]')) {
+      const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT, {
+        acceptNode: text => text.data.trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP
+      });
+      const text = walker.nextNode();
+      if (text && !walker.nextNode()) {
+        const range = document.createRange();
+        range.selectNodeContents(text);
+        match.labelRect = () => {
+          const boxes = range.getClientRects();
+          return boxes.length === 1 ? boxes[0] : null;
+        };
+      }
+    }
+    return match;
   }
 
   // Build a normalized text stream and keep an offset map back to the live text nodes.

@@ -4,7 +4,16 @@ import { blankPage, blankRegistry, inPrototype, observe, pageKey, pageUrl, perso
 const store = chrome.storage.local;
 let pending = Promise.resolve();
 chrome.runtime.onInstalled.addListener(() => {
-  void store.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
+  pending = pending.then(async () => {
+    await store.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
+    // Updating an unpacked extension can clear its dynamic script registrations.
+    const index = await registry();
+    const sites = new Set([...index.routes.map(route => sitePattern(route.url)),
+      ...(index.prototypes ?? []).map(prototype => sitePattern(prototype.scope))]);
+    for (const match of sites) {
+      if (await chrome.permissions.contains({ origins: [match] })) await enableSite(match);
+    }
+  }).catch(error => console.error('DraftPins:', error));
 });
 
 // Keep cross-tab version allocation and appends in a single write order.
@@ -50,8 +59,7 @@ async function savePage(page, extra = {}) {
   await store.set({ [pageKey(record.id)]: record, ...extra });
 }
 
-async function enable(url) {
-  const match = sitePattern(url);
+async function enableSite(match) {
   const scripts = await chrome.scripting.getRegisteredContentScripts();
   if (!scripts.some(script => script.matches.includes(match))) {
     await chrome.scripting.registerContentScripts([{
@@ -195,7 +203,7 @@ async function handlePopup(message, index) {
     const title = message.title?.trim();
     if (!title) throw new Error('请输入原型名称。');
     const projectId = route?.projectId ?? chooseProject(index, message).id;
-    await enable(url);
+    await enableSite(sitePattern(url));
     index.prototypes ??= [];
     index.prototypes.push({ id: crypto.randomUUID(), scope: scope.href, title, projectId });
     // A single page at the exact entry keeps its existing id and snapshots.
@@ -224,7 +232,7 @@ async function handlePopup(message, index) {
     if (previous && prototypeAt(index, previous.url)) throw new Error('原型范围内的页面不能单独更换链接。');
     if (!previous && !title) throw new Error('请输入页面名称。');
     const project = previous ? null : chooseProject(index, message);
-    await enable(url);
+    await enableSite(sitePattern(url));
     if (previous) {
       const oldUrl = previous.url;
       previous.url = url;
@@ -240,6 +248,6 @@ async function handlePopup(message, index) {
     }
     return;
   }
-  if (message.type === 'enable' && (route || prototype)) return enable(url);
+  if (message.type === 'enable' && (route || prototype)) return enableSite(sitePattern(url));
   throw new Error('未知扩展操作。');
 }

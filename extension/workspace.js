@@ -13,7 +13,6 @@
   const time = new Intl.DateTimeFormat('zh-CN', {
     year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false
   });
-  const kindName = { create: '写下批注', add: '补充', correct: '更正', verify: '核对', move: '更换位置' };
   const reasonText = {
     ambiguous: '找到多个相似位置，请重新选一个',
     missing: '当前页面没找到原位置',
@@ -21,17 +20,26 @@
   };
   const versionLabel = n => n ? `V${n}` : '未记录';
   const clock = iso => time.format(new Date(iso));
+  const shortTime = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  function listTime(iso, today) {
+    const date = new Date(iso);
+    const day = date.toDateString() === today.toDateString() ? '今天'
+      : date.toLocaleDateString('zh-CN', { year: date.getFullYear() === today.getFullYear() ? undefined : 'numeric',
+        month: 'numeric', day: 'numeric' });
+    return `${day} ${shortTime.format(date)}`;
+  }
   const origin = thread => thread.records[0];
   const placement = thread => thread.records.findLast(record => record.anchor);
-  const latest = thread => thread.records.findLast(record => record.body);
   const svgNS = 'http://www.w3.org/2000/svg';
   const pinCorner = 6, pinTipHalfWidth = 2.5, pinTipDepth = 4;
+  const modalSelector = 'dialog:modal,[role="dialog"][aria-modal="true"],[role="alertdialog"][aria-modal="true"]';
 
   let page, sourceUrl, pinColors, version, transition, issue = '', refreshing;
   let host, shadow, drawer, pins, outline, banner, launcher, picker, composer, content, status;
   let writeButton, listButton, returnButton, pickHint, pickCancel;
-  let open = false, view = 'threads', threadId, pick, compose, historyView;
+  let panel = false, view = 'threads', threadId, pick, compose, historyView;
   let timelineOpen = false, revealing = false;
+  let modal = null, listedThreads = '';
   let matches = new Map(), pinsById = new Map(), rowStatus = new Map();
   const replyDrafts = new Map();
   let frame = 0, resolveNext = false, highlight;
@@ -80,8 +88,20 @@
     }
   }
 
+  class DisconnectedPage extends Error {
+    constructor() {
+      super('当前页面已和 DraftPins 断开，请刷新原型页后重试。');
+    }
+  }
+
   async function send(type, data = {}) {
-    const response = await chrome.runtime.sendMessage({ type, url: pageAddress(), pageId: page?.id, ...data });
+    let response;
+    try {
+      response = await chrome.runtime.sendMessage({ type, url: pageAddress(), pageId: page?.id, ...data });
+    } catch (error) {
+      if (!chrome.runtime?.id || error.message.includes('Extension context invalidated')) throw new DisconnectedPage();
+      throw error;
+    }
     if (response.error) throw new Error(response.error);
     return response.data;
   }
@@ -114,8 +134,9 @@
       if (active !== generation) return;
       ({ page, version, transition } = result);
       setIssue('');
-    } catch {
-      if (active === generation) setIssue('暂时无法读取页面版本。重试成功后就能写批注。');
+    } catch (error) {
+      if (active === generation) setIssue(error instanceof DisconnectedPage ? error.message :
+        '暂时无法读取页面版本。重试成功后就能写批注。');
     } finally {
       if (active === generation) {
         refreshing = undefined;
@@ -127,7 +148,9 @@
   function resetPage() {
     generation++;
     page = sourceUrl = version = transition = refreshing = undefined;
-    open = timelineOpen = revealing = false;
+    panel = false;
+    timelineOpen = revealing = false;
+    modal = null;
     view = 'threads';
     threadId = pick = compose = historyView = highlight = undefined;
     matches.clear();
@@ -149,7 +172,7 @@
     return true;
   }
 
-  async function load(intent, keepOpenIn) {
+  async function load(intent) {
     updateAddress();
     let active = generation;
     const resolved = await send('page', { documentUrl });
@@ -167,12 +190,13 @@
     sourceUrl = source;
     pinColors = colors;
     url = pageAddress(Boolean(saved.prototypeId));
+    if (host) syncLayer();
     if (intent === 'view' && revealing) {
       returnToThread();
       return true;
     }
-    if (intent === 'view' || (keepOpenIn && keepOpenIn === saved.prototypeId)) open = true;
     mount();
+    if (intent === 'view') panel = true;
     render();
     if (!version && !issue) await refresh();
     if (active === generation && intent === 'write') writeComment();
@@ -199,20 +223,67 @@
     load(message.intent).then(ok => respond({ ok }), error => respond({ error: error.message }));
     return true;
   });
-  function loadCurrentPage(keepOpenIn) {
-    load(undefined, keepOpenIn).catch(error => console.warn('DraftPins:', error.message));
+  function loadCurrentPage() {
+    load().catch(error => console.warn('DraftPins:', error.message));
   }
   navigation.addEventListener('currententrychange', () => {
-    const keepOpenIn = open && !revealing ? page?.prototypeId : null;
-    if (updateAddress()) loadCurrentPage(keepOpenIn);
+    if (updateAddress()) loadCurrentPage();
   });
   loadCurrentPage();
 
+  function activeModal() {
+    const layers = [...document.querySelectorAll(modalSelector)].filter(node => {
+      if (node.closest('[inert],[aria-hidden="true"]') || getComputedStyle(node).visibility !== 'visible') return false;
+      const rect = node.getBoundingClientRect();
+      return rect.width && rect.height && rect.right > 0 && rect.bottom > 0 &&
+        rect.left < innerWidth && rect.top < innerHeight;
+    });
+    if (layers.length <= 1) return layers[0] ?? null;
+
+    // Paint order, not DOM order, determines which layer gets the pointer.
+    for (const layer of layers.toReversed()) {
+      const rect = layer.getBoundingClientRect();
+      const x = (Math.max(0, rect.left) + Math.min(innerWidth, rect.right)) / 2;
+      const y = (Math.max(0, rect.top) + Math.min(innerHeight, rect.bottom)) / 2;
+      const foreground = document.elementsFromPoint(x, y).find(node => node !== host)?.closest(modalSelector);
+      if (layers.includes(foreground)) return foreground;
+    }
+    return layers.at(-1);
+  }
+
+  function inLayer(node) {
+    if (!modal) return true;
+    if (!node || !modal.contains(node)) return false;
+    const element = node instanceof Element ? node : node.parentElement;
+    return !element?.closest('[inert],[aria-hidden="true"]');
+  }
+
+  function threadsHere() {
+    return modal ? page.threads.filter(thread => inLayer(matches.get(thread.id)?.node)) : page.threads;
+  }
+
+  function layerListLabel() {
+    return modal ? '这里的批注' : '本页批注';
+  }
+
   function placeHost() {
-    const modal = [...document.querySelectorAll('dialog:modal')].at(-1);
-    const parent = modal ?? document.documentElement;
+    const parent = modal?.closest('dialog:modal') ?? document.documentElement;
     if (parent !== host.parentNode) parent.append(host);
     if (!host.matches(':popover-open')) host.showPopover();
+  }
+
+  function syncLayer() {
+    const next = activeModal();
+    if (next === modal) return false;
+    modal = next;
+    panel = false;
+    revealing = timelineOpen = false;
+    view = 'threads';
+    threadId = pick = highlight = historyView = undefined;
+    clearCompose();
+    drawOutline(null);
+    placeHost();
+    return true;
   }
 
   function mount() {
@@ -251,6 +322,7 @@
     status.setAttribute('role', 'alert');
     ui.append(pins, outline, drawer, banner, launcher, composer);
     shadow.append(ui);
+    modal = activeModal();
     placeHost();
     const observer = new MutationObserver(() => schedule(true));
     observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true });
@@ -271,8 +343,10 @@
       const runResolve = resolveNext;
       resolveNext = false;
       if (!page) return;
+      const changedLayer = runResolve && syncLayer();
       placeHost();
       if (runResolve) resolveAll();
+      if (changedLayer) render();
       positionPins();
     });
   }
@@ -283,14 +357,24 @@
     matches = new Map(locations.map(([id, anchor]) => [
       id, anchor.kind === 'quote' ? anchors.quoteMatch(anchor, index) : anchors.elementMatch(anchor)
     ]));
-    for (const [id, node] of rowStatus) {
-      const match = matches.get(id);
-      const message = reasonText[match?.reason] ?? '';
-      if (node.textContent !== message) node.textContent = message;
-      node.hidden = !message;
+    if (modal && !drawer.hidden && view === 'threads' && listedThreads !== threadListKey(threadsHere())) {
+      content.replaceChildren();
+      rowStatus.clear();
+      renderThreads();
+    }
+    for (const [id, { label, group, move }] of rowStatus) {
+      const reason = matches.get(id)?.reason;
+      const message = (move ? listReasonText : reasonText)[reason] ?? '';
+      if (label.textContent !== message) label.textContent = message;
+      group.hidden = !message;
+      if (move) {
+        move.hidden = reason !== 'ambiguous' && reason !== 'missing';
+        label.classList.toggle('uncertain', !move.hidden);
+      }
     }
     if (locateButton) {
-      locateButton.disabled = !matches.get(threadId)?.node;
+      const node = matches.get(threadId)?.node;
+      locateButton.disabled = !node || !inLayer(node);
     }
   }
 
@@ -310,7 +394,7 @@
     ];
     for (const [x, y] of points) {
       for (const element of document.elementsFromPoint(x, y)) {
-        if (element === host) continue;
+        if (element === host || (modal && !modal.contains(element))) continue;
         if (!boxesByElement.has(element)) {
           const boxes = element.matches(pageControls) ? [...element.getClientRects()] : [];
           for (const node of element.childNodes) {
@@ -345,7 +429,7 @@
     return { offset, direction, bounds };
   }
 
-  function placePin(rect, width, height, occupied, boxesByElement, range) {
+  function placePin(rect, width, height, occupied, boxesByElement, range, layerBounds) {
     const inset = 4;
     const maxLeft = innerWidth - width - inset, maxTop = innerHeight - height - inset;
     const alignLeft = Math.max(inset, Math.min(maxLeft, rect.left));
@@ -368,6 +452,8 @@
         const box = { left: x, top: y, right: x + width, bottom: y + height };
         const tip = pinTip(box, rect, direction);
         if (!tip || [box, tip.bounds].some(part =>
+          (layerBounds && (part.left < layerBounds.left || part.right > layerBounds.right ||
+            part.top < layerBounds.top || part.bottom > layerBounds.bottom)) ||
           occupied.some(other => overlaps(part, other)) || coversPageContent(part, boxesByElement, range))) continue;
         return { box, tip };
       }
@@ -397,19 +483,23 @@
     const targets = [];
     for (const [id, pin] of pinsById) {
       const target = matches.get(id);
-      const rect = target?.node?.isConnected ? target.rect() : null;
+      const rect = target?.node?.isConnected && inLayer(target.node) ? target.rect() : null;
       pin.hidden = !rect || !rect.width || !rect.height || rect.bottom < 0 || rect.top > innerHeight ||
         rect.right < 0 || rect.left > innerWidth || Boolean(pick || compose);
-      if (!pin.hidden) targets.push({ pin, rect });
+      if (!pin.hidden) targets.push({ pin, rect, label: target.labelRect?.() });
     }
     if (targets.length) {
       const occupied = [drawer, launcher, banner].filter(surface => !surface.hidden)
         .map(surface => surface.getBoundingClientRect());
       const boxesByElement = new Map();
       const range = document.createRange();
-      const positions = targets.map(({ pin, rect }) => {
+      const layerBounds = modal?.getBoundingClientRect();
+      const positions = targets.map(({ pin, rect, label }) => {
         const { width, height } = pin.getBoundingClientRect();
-        const placement = placePin(rect, width, height, occupied, boxesByElement, range);
+        const fit = edge => placePin(edge, width, height, occupied, boxesByElement, range, layerBounds);
+        const useLabel = label && label.width > 0 && label.height > 0 && label.left >= rect.left &&
+          label.right <= rect.right && label.top >= rect.top && label.bottom <= rect.bottom;
+        const placement = (useLabel ? fit(label) : null) ?? fit(rect);
         if (placement) occupied.push(placement.box, placement.tip.bounds);
         return { pin, placement };
       });
@@ -450,6 +540,8 @@
   }
 
   function openThread(id) {
+    if (syncLayer()) render();
+    if (!inLayer(matches.get(id)?.node)) return;
     if (revealing && id === threadId) {
       returnToThread();
       return;
@@ -458,9 +550,10 @@
     view = 'thread';
     threadId = id;
     timelineOpen = false;
-    open = true;
+    panel = true;
     highlight = id;
     render();
+    drawer.querySelector('.reply-form textarea')?.focus({ preventScroll: true });
   }
 
   function writeComment() {
@@ -470,7 +563,9 @@
   }
 
   function openPageComments() {
-    open = true;
+    syncLayer();
+    resolveAll();
+    panel = true;
     view = 'threads';
     highlight = null;
     drawOutline(null);
@@ -480,10 +575,14 @@
 
   function startPick(move = false) {
     if (!version) return;
+    if (syncLayer() && move) {
+      render();
+      return;
+    }
     pick = { move };
     window.getSelection()?.removeAllRanges();
-    pickHint.textContent = move
-      ? '点一下新位置，或拖选一段文字' : '点一下要批注的位置，或拖选一段文字';
+    pickHint.textContent = modal ? '点弹窗内的位置，或拖选文字'
+      : move ? '点一下新位置，或拖选一段文字' : '点一下要批注的位置，或拖选一段文字';
     highlight = null;
     drawOutline(null);
     render();
@@ -494,7 +593,7 @@
     pick = null;
     drawOutline(null);
     render();
-    (open ? drawer.querySelector('.pick-entry') : writeButton)?.focus({ preventScroll: true });
+    (panel ? drawer.querySelector('.pick-entry') : writeButton)?.focus({ preventScroll: true });
   }
 
   function outside(event) {
@@ -503,7 +602,7 @@
 
   function onHover(event) {
     if (!pick || pick.pointer || !outside(event) || !(event.target instanceof Element)) return;
-    const anchor = anchors.identify(event.target);
+    const anchor = inLayer(event.target) ? anchors.identify(event.target, modal) : null;
     const target = anchor ? anchors.elementMatch(anchor) : null;
     drawOutline(target?.rect?.() ?? null);
   }
@@ -528,20 +627,30 @@
   }
 
   function chooseQuote() {
+    if (syncLayer()) {
+      render();
+      return;
+    }
     const selection = window.getSelection();
     if (!selection || selection.isCollapsed) return;
+    const range = selection.getRangeAt(0);
+    if (!inLayer(range.startContainer) || !inLayer(range.endContainer)) {
+      pickHint.textContent = '只能选中弹窗内的文字';
+      selection.removeAllRanges();
+      return;
+    }
     const anchor = anchors.quoteFrom(selection);
     if (!anchor) {
       pickHint.textContent = '请选择一段不超过 4000 字的网页文字';
       return;
     }
-    const range = selection.getRangeAt(0);
     selection.removeAllRanges();
     choose(anchor, () => range.getClientRects()[0] ?? range.getBoundingClientRect());
   }
 
   function onPageClick(event) {
     if (!outside(event)) return;
+    if (pick && syncLayer()) render();
     if (!pick) {
       if (event.isTrusted && !drawer.hidden) closeDrawer();
       return;
@@ -549,11 +658,17 @@
     if (!(event.target instanceof Element)) return;
     event.preventDefault();
     event.stopImmediatePropagation();
+    if (!inLayer(event.target) || (modal?.matches('dialog:modal') && event.target === modal &&
+      ![...modal.getClientRects()].some(rect => event.clientX >= rect.left && event.clientX <= rect.right &&
+        event.clientY >= rect.top && event.clientY <= rect.bottom))) {
+      pickHint.textContent = '只能在当前弹窗里选位置';
+      return;
+    }
     if (pick.dragged) {
       pick.dragged = false;
       chooseQuote();
     } else {
-      const anchor = anchors.identify(event.target);
+      const anchor = anchors.identify(event.target, modal);
       const target = anchor ? anchors.elementMatch(anchor) : null;
       choose(anchor, target?.rect ?? (() => event.target.getBoundingClientRect()));
     }
@@ -589,15 +704,20 @@
   }
 
   async function record(kind, body, anchor, form) {
+    if (syncLayer()) {
+      render();
+      return;
+    }
     const active = generation;
-    const controls = form ? [...form.querySelectorAll('button,textarea,select')] : [];
+    const savedIn = modal;
+    const controls = form ? [...form.querySelectorAll('button,textarea')] : [];
     for (const control of controls) control.disabled = true;
     try {
       const result = await send('record', { kind, body, anchor, threadId, version });
       if (active !== generation) return;
       page = result.page;
       if (form && kind !== 'create') replyDrafts.delete(result.threadId);
-      if (kind !== 'create' && !open) {
+      if (syncLayer() || savedIn !== modal || (kind !== 'create' && !panel)) {
         setIssue('');
         render();
         return;
@@ -605,14 +725,22 @@
       clearCompose();
       view = 'thread';
       threadId = result.threadId;
-      timelineOpen = kind !== 'create';
+      if (kind !== 'add') timelineOpen = false;
       revealing = false;
       highlight = threadId;
-      open = true;
+      panel = true;
       setIssue('');
       render();
+      if (kind === 'add') {
+        content.querySelector('.conversation li:last-child').scrollIntoView({ block: 'nearest' });
+        drawer.querySelector('.reply-form textarea').focus({ preventScroll: true });
+      }
     } catch (error) {
       if (active !== generation) return;
+      if (syncLayer() || savedIn !== modal) {
+        render();
+        return;
+      }
       setIssue(error.message);
       for (const control of controls) control.disabled = false;
       if (kind === 'move') render();
@@ -620,8 +748,12 @@
   }
 
   function locate(id) {
+    if (syncLayer()) {
+      render();
+      return;
+    }
     const match = matches.get(id);
-    if (!match?.node?.isConnected) return;
+    if (!match?.node?.isConnected || !inLayer(match.node)) return;
     revealing = true;
     highlight = id;
     showSurfaces();
@@ -638,7 +770,7 @@
   }
 
   function closeDrawer() {
-    open = false;
+    panel = false;
     highlight = null;
     drawOutline(null);
     render();
@@ -652,9 +784,10 @@
   }
 
   function showSurfaces() {
-    drawer.hidden = !open || Boolean(pick || compose || revealing);
-    launcher.hidden = Boolean(compose || (open && !revealing && !pick));
+    drawer.hidden = !panel || Boolean(pick || compose || revealing);
+    launcher.hidden = Boolean(compose || (panel && !revealing && !pick));
     writeButton.hidden = listButton.hidden = Boolean(pick || revealing);
+    listButton.lastChild.textContent = layerListLabel();
     returnButton.hidden = !revealing || Boolean(pick);
     writeButton.disabled = Boolean(refreshing);
     picker.hidden = !pick;
@@ -664,15 +797,25 @@
   function render() {
     if (!drawer) return;
     showSurfaces();
-    banner.hidden = open || Boolean(pick || compose) || !transition?.from;
-    if (!banner.hidden) {
+    const hasNotice = transition?.from && !modal && !pick && !compose && !revealing;
+    banner.hidden = panel || !hasNotice;
+    let inlineNotice;
+    if (hasNotice && (!panel || view === 'threads')) {
+      if (panel) inlineNotice = el('div', 'version-notice');
+      const dismiss = closeButton(() => { transition = null; render(); });
+      dismiss.setAttribute('aria-label', '关闭版本提醒');
       const notice = transition.kind === 'return'
         ? `页面回到 ${versionLabel(transition.to)}（此前为 ${versionLabel(transition.from)}）`
         : `页面已更新：${versionLabel(transition.from)} → ${versionLabel(transition.to)}`;
-      banner.replaceChildren(
+      (inlineNotice ?? banner).replaceChildren(
         el('strong', '', notice),
-        button('查看变化', () => { open = true; openVersion(transition.to, 'diff', transition.from); }, 'action primary'),
-        closeButton(() => { transition = null; render(); })
+        button('查看变化', () => {
+          const { to, from } = transition;
+          transition = null;
+          panel = true;
+          openVersion(to, 'diff', from);
+        }, panel ? 'link' : 'action primary'),
+        dismiss
       );
     }
     renderPins();
@@ -707,11 +850,19 @@
         tabs.append(tab);
       }
       content = el('div', 'content');
+      const navigationRow = el('div', 'drawer-tools');
+      navigationRow.append(tabs);
+      if (view === 'threads') {
+        const write = button('＋ 写批注', writeComment, 'action primary pick-entry');
+        write.disabled = !version;
+        navigationRow.append(write);
+      }
       status.hidden = !issue;
       status.textContent = issue;
       locateButton = null;
       rowStatus = new Map();
-      drawer.replaceChildren(header, tabs, content, status);
+      drawer.replaceChildren(header, navigationRow, content, status);
+      if (inlineNotice) navigationRow.after(inlineNotice);
       if (view === 'threads') renderThreads();
       else if (view === 'thread') renderThread();
       else if (view === 'history') renderHistory();
@@ -744,75 +895,87 @@
         pins.append(pin);
       }
       tint(pin, thread.pinColor);
-      pin.setAttribute('aria-current', String(open && view === 'thread' && thread.id === threadId));
+      pin.setAttribute('aria-current', String(panel && view === 'thread' && thread.id === threadId));
       next.set(thread.id, pin);
     }
     for (const [id, pin] of pinsById) if (!next.has(id)) pin.remove();
     pinsById = next;
   }
 
+  function threadListKey(threads) {
+    return threads.map(thread => thread.id).join(',');
+  }
+
+  const listReasonText = { ambiguous: '有多个相似位置', missing: '未找到原位置', hidden: '原位置未显示' };
+
+  function listLocation(anchor, node) {
+    if (anchor.kind === 'quote') return `「${anchor.exact}」`;
+    if (anchor.description.length > 24 && ['div', 'section', 'article', 'li', 'dialog'].includes(anchor.tag) &&
+        !['button', 'link', 'tab'].includes(anchor.role)) {
+      return node?.getAttribute('aria-label') || node?.getAttribute('title') || '所选区域';
+    }
+    return anchor.description;
+  }
+
   function renderThreads() {
-    const tools = el('div', 'actions');
-    const write = button('＋ 写批注', writeComment, 'action primary pick-entry');
-    write.disabled = !version;
-    tools.append(write);
-    content.append(tools);
-    if (!page.threads.length) {
-      content.append(el('p', 'empty', '这页还没有批注。可以在按钮旁记一条规则，也可以给一段原文加说明。'));
+    const threads = threadsHere();
+    listedThreads = threadListKey(threads);
+    if (!threads.length) {
+      content.append(el('p', 'empty', modal ? '这个弹窗还没有批注。'
+        : '这页还没有批注。可以在按钮旁记一条规则，也可以给一段原文加说明。'));
       return;
     }
     const list = el('ul', 'list');
-    for (const thread of [...page.threads].reverse()) {
+    const today = new Date();
+    for (const thread of [...threads].reverse()) {
       const created = origin(thread);
       const item = button('', () => openThread(thread.id), 'thread');
-      const text = el('div');
-      const position = el('div', 'meta uncertain');
-      rowStatus.set(thread.id, position);
-      text.append(
-        el('strong', 'thread-target', placement(thread).anchor.description),
-        el('p', 'note', created.body),
-        el('div', 'meta', `写于 ${versionLabel(created.version)} · ${clock(created.at)}`),
-        position
-      );
+      const text = el('span', 'thread-copy');
+      const meta = el('span', 'meta thread-meta');
+      const when = el('time', '', listTime(created.at, today));
+      when.dateTime = created.at;
+      when.title = clock(created.at);
+      meta.append(el('span', 'thread-place', listLocation(placement(thread).anchor, matches.get(thread.id)?.node)),
+        el('span', '', ` · ${versionLabel(created.version)} · `), when);
+      text.append(el('strong', 'thread-body', created.body), meta);
       const badge = el('span', 'num', thread.number);
       badge.dataset.threadId = thread.id;
       tint(badge, thread.pinColor);
       item.append(badge, text);
       const row = el('li');
-      row.append(item);
+      const position = el('div', 'meta thread-status');
+      const label = el('span');
+      const move = button('重新选位置', () => {
+        threadId = thread.id;
+        startPick(true);
+      }, 'link');
+      move.disabled = !version;
+      position.hidden = true;
+      position.append(label, move);
+      rowStatus.set(thread.id, { label, group: position, move });
+      row.append(item, position);
       list.append(row);
     }
     content.append(list);
   }
 
   function editor(onSave, replyTo) {
-    const draft = replyDrafts.get(replyTo);
-    const form = el('form', 'form');
+    const form = el('form', replyTo ? 'form reply-form' : 'form');
     const body = el('textarea');
-    body.placeholder = replyTo ? '写下要补充的内容…' : '例如：已结算订单不能退款。';
-    body.value = draft?.body ?? '';
+    body.placeholder = replyTo ? '写回复…' : '例如：已结算订单不能退款。';
+    body.value = replyDrafts.get(replyTo) ?? '';
     body.required = true;
     body.maxLength = 10000;
-    body.setAttribute('aria-label', replyTo ? '补充内容' : '批注内容');
-    let type;
-    if (replyTo) {
-      type = el('select');
-      type.setAttribute('aria-label', '记录类型');
-      for (const name of ['add', 'correct', 'verify']) type.add(new Option(kindName[name], name));
-      type.value = draft?.kind ?? 'add';
-      form.append(type);
-    }
+    body.setAttribute('aria-label', replyTo ? '回复内容' : '批注内容');
     const actions = el('div', 'actions');
-    const submit = button(type ? `保存${kindName[type.value]}` : '保存批注', () => {}, 'action primary');
+    const submit = button(replyTo ? '发送' : '保存批注', () => {}, 'action primary');
     submit.type = 'submit';
     submit.disabled = body.disabled = !version;
-    if (type) {
-      type.disabled = !version;
-      const remember = () => replyDrafts.set(replyTo, { body: body.value, kind: type.value });
-      body.addEventListener('input', remember);
-      type.addEventListener('change', () => {
-        remember();
-        submit.textContent = `保存${kindName[type.value]}`;
+    if (replyTo) {
+      submit.disabled = !version || !body.value.trim();
+      body.addEventListener('input', () => {
+        replyDrafts.set(replyTo, body.value);
+        submit.disabled = !version || !body.value.trim();
       });
     }
     actions.append(submit);
@@ -820,7 +983,7 @@
     form.append(body, actions);
     form.addEventListener('submit', event => {
       event.preventDefault();
-      if (body.value.trim()) onSave(type?.value ?? 'create', body.value, form);
+      if (body.value.trim()) onSave(body.value, form);
       else body.focus();
     });
     return form;
@@ -834,7 +997,7 @@
       el('h2', '', '新批注'),
       el('div', 'quote compact', compose.anchor.description),
       el('p', 'meta', `当前 ${versionLabel(version)}`),
-      editor((kind, body, form) => record(kind, body, compose.anchor, form)),
+      editor((body, form) => record('create', body, compose.anchor, form)),
       feedback
     );
   }
@@ -892,7 +1055,12 @@
       if (badge) tint(badge, saved);
       schedule();
     } catch (error) {
-      if (active === generation) feedback.textContent = `颜色未保存：${error.message}`;
+      if (active !== generation) return;
+      feedback.textContent = `颜色未保存：${error.message}`;
+      if (error instanceof DisconnectedPage) {
+        if ([...replyDrafts.values()].some(text => text.trim())) feedback.append('刷新前请先复制未发送的回复。');
+        feedback.append(' ', button('刷新原型页', () => location.reload(), 'link'));
+      }
     } finally {
       palette.removeAttribute('aria-busy');
     }
@@ -924,10 +1092,7 @@
   function renderThread() {
     const thread = page.threads.find(item => item.id === threadId);
     if (!thread) return;
-    const created = origin(thread);
-    const recent = latest(thread);
-    const verified = thread.records.findLast(entry => entry.kind === 'verify');
-    content.append(button('‹ 本页批注', () => {
+    content.append(button(`‹ ${layerListLabel()}`, () => {
       view = 'threads';
       highlight = null;
       drawOutline(null);
@@ -942,10 +1107,12 @@
     badge.setAttribute('aria-label', `批注 ${thread.number}`);
     tint(badge, thread.pinColor);
     const name = el('div', 'target-name');
-    name.append(el('div', 'meta', '批注位置'), el('h2', '', current.anchor.description));
+    const targetName = el('h2', '', listLocation(current.anchor, matches.get(thread.id)?.node));
+    targetName.title = current.anchor.description;
+    name.append(el('div', 'meta', '批注位置'), targetName);
     identity.append(badge, name);
     const label = el('div', 'meta uncertain');
-    rowStatus.set(thread.id, label);
+    rowStatus.set(thread.id, { label, group: label });
     const actions = el('div', 'actions');
     locateButton = button('在页面上定位', () => locate(thread.id), 'action primary');
     locateButton.disabled = !matches.get(thread.id)?.node;
@@ -954,39 +1121,43 @@
     actions.append(locateButton, move);
     target.append(identity, label, actions);
 
-    const notes = el('section', 'thread-notes');
-    const createdLine = el('div', 'meta actions');
-    createdLine.append(el('strong', '', '写于'), versionLink(created.version), el('time', '', clock(created.at)));
-    notes.append(el('p', 'note original-note', created.body), createdLine);
-    if (recent !== created) {
-      const addition = el('div', 'note-update');
-      const currentLine = el('div', 'meta actions');
-      currentLine.append(el('strong', '', `最新${kindName[recent.kind]}`), versionLink(recent.version), el('time', '', clock(recent.at)));
-      addition.append(currentLine, el('p', 'note', recent.body));
-      notes.append(addition);
-    }
-    if (verified && verified !== recent) {
-      notes.append(el('div', 'meta', `最近核对：${versionLabel(verified.version)} · ${clock(verified.at)}`));
-    }
-    content.append(target, notes, renderPinPalette(thread));
-
-    const history = el('details');
-    history.open = timelineOpen;
-    history.append(el('summary', '', `这条批注的记录 · ${thread.records.length} 条`));
-    history.addEventListener('toggle', () => { if (history.isConnected) timelineOpen = history.open; });
-    const entries = el('ol', 'timeline');
-    for (const item of thread.records) {
-      const row = el('li');
+    const today = new Date();
+    function recordMeta(item) {
       const meta = el('div', 'meta actions');
-      meta.append(el('strong', '', kindName[item.kind]), versionLink(item.version), el('time', '', clock(item.at)));
-      row.append(meta, el('p', 'note', item.body ?? item.anchor.description));
-      if (item === created && current !== created) {
-        row.append(el('p', 'meta', `原位置：${created.anchor.description}`));
-      }
-      entries.append(row);
+      const when = el('time', '', listTime(item.at, today));
+      when.dateTime = item.at;
+      when.title = clock(item.at);
+      meta.append(versionLink(item.version), '·', when);
+      return meta;
     }
-    history.append(entries);
-    content.append(history, editor((kind, body, form) => record(kind, body, null, form), thread.id));
+
+    const messages = el('ol', 'conversation');
+    messages.setAttribute('aria-label', '批注对话');
+    for (const item of thread.records) {
+      if (!item.body) continue;
+      const row = el('li');
+      const meta = recordMeta(item);
+      if (item.kind === 'correct' || item.kind === 'verify') meta.prepend(item.kind === 'correct' ? '更正' : '核对');
+      row.append(el('p', 'note', item.body), meta);
+      messages.append(row);
+    }
+    content.append(target, messages, renderPinPalette(thread));
+
+    if (current !== origin(thread)) {
+      const history = el('details', 'location-history');
+      history.open = timelineOpen;
+      history.addEventListener('toggle', () => { if (history.isConnected) timelineOpen = history.open; });
+      const entries = el('ol', 'timeline');
+      for (const item of thread.records.filter(record => record.anchor)) {
+        const row = el('li');
+        row.append(recordMeta(item), el('p', 'note',
+          `${item === origin(thread) ? '原位置' : '移至'}：${item.anchor.description}`));
+        entries.append(row);
+      }
+      history.append(el('summary', '', '位置变更记录'), entries);
+      content.append(history);
+    }
+    content.after(editor((body, form) => record('add', body, null, form), thread.id));
   }
 
   function renderHistory() {
@@ -1074,7 +1245,7 @@
       content.append(code);
     }
 
-    const threads = page.threads.filter(thread => origin(thread).version === item.number);
+    const threads = threadsHere().filter(thread => origin(thread).version === item.number);
     if (threads.length) {
       content.append(el('h3', '', '写在这个版本的批注'));
       for (const thread of threads) {

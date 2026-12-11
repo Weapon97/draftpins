@@ -19,6 +19,7 @@ const darkLauncherPreview = fileURLToPath(new URL('../test-results/launcher-dark
 const popupPreview = new URL('../test-results/popup-preview.png', import.meta.url);
 const settingsPreview = new URL('../test-results/settings-preview.png', import.meta.url);
 const prototypePreview = new URL('../test-results/prototype-preview.png', import.meta.url);
+const modalPreview = fileURLToPath(new URL('../test-results/modal-preview.png', import.meta.url));
 const fixture = (title, body) => `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>${title}</title>
 <style>body{font:16px system-ui;margin:60px;color:#253247;background:#f4f7fa}main{max-width:550px;background:white;padding:30px;border-radius:12px}button{padding:8px 12px}</style>
 <main><h1>${title}</h1>${body}</main></html>`;
@@ -194,6 +195,12 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
     return !pin?.hidden && pin?.style.getPropertyValue('--pin-color') === color;
   }, { number, color }), `标注 ${number} 未显示颜色 ${color}`);
 
+  const expectAnnotatedPage = (session = cdp) => until(() => ui(function () {
+    return this.querySelector('.drawer').hidden && !this.querySelector('.launcher').hidden &&
+      [...this.querySelectorAll('.launcher button')].some(btn => btn.textContent === '本页批注' && btn.getClientRects().length) &&
+      Boolean(this.querySelector('.pin:not([hidden])'));
+  }, null, session), '进入已有批注的页面应显示工具栏和数字标记，右侧列表应收起');
+
   const readStorage = () => worker.evaluate(() => chrome.storage.local.get(null));
   const url = base + '/prototype';
   await page.goto(url);
@@ -222,7 +229,11 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await show('我的页面');
   await pinHasColor(1, '#1456f0');
   assert.equal(await page.locator('#result').isVisible(), false, '批注模式不触发原型点击');
-  await press('补充内容', 'textarea');
+  assert.equal(await ui(function () {
+    const form = this.querySelector('.drawer .reply-form');
+    return !form.querySelector('select') && form.querySelector('button').disabled;
+  }), true, '回复不需要选择类型，空回复不能发送');
+  await press('回复内容', 'textarea');
   await page.keyboard.insertText('以财务入账时间为准。');
   await press('绿色', '.pin-swatch');
   await pinHasColor(1, '#16734c');
@@ -230,8 +241,8 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
     return this.querySelector('.pin-swatch[aria-pressed=true]')?.getAttribute('aria-label');
   }), '绿色');
   assert.equal(await ui(function () { return this.querySelector('textarea').value; }), '以财务入账时间为准。');
-  await press('保存补充');
-  await show('这条批注的记录 · 2 条');
+  await press('发送');
+  await show('以财务入账时间为准。');
 
   await page.locator('#refund').click({ position: { x: 35, y: 18 } });
   assert.equal(await page.locator('#result').isVisible(), true, '收起侧栏的同一次点击仍触发原型按钮');
@@ -345,7 +356,14 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   assert.equal(await page.locator('#result').isVisible(), true, '退出批注模式后原型可交互');
   await page.locator('#check').click();
   await until(() => ui(function () { return this.host.parentElement.matches('dialog:modal'); }), '弹窗内未显示批注入口');
+  assert.equal(await ui(function () { return this.querySelector('.pin').hidden; }), true, '打开原生弹窗后背景标记应消失');
+  await press('这里的批注', '.launcher button');
+  await show('这个弹窗还没有批注');
+  await press('关闭', '.drawer button');
   await press('写批注', '.launcher button');
+  await show('点弹窗内的位置，或拖选文字');
+  await page.mouse.click(22, 22);
+  await show('只能在当前弹窗里选位置');
   await page.locator('#invoice').click();
   await show('新批注');
   await page.keyboard.insertText('发票一律以原订单金额开具。');
@@ -354,38 +372,159 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await press('关闭', '.drawer button');
   await page.locator('dialog form button').click();
   assert.equal(await page.locator('dialog').isVisible(), false);
+  await pinHasColor(1, '#16734c');
+  await page.locator('#check').click();
+  await press('这里的批注', '.launcher button');
+  await show('发票一律以原订单金额开具。');
+  assert.equal(await ui(function () { return this.querySelectorAll('.thread').length; }), 1, '重开弹窗只列出其中的批注');
+  await press('关闭', '.drawer button');
+  await page.locator('dialog form button').click();
+
+  await page.evaluate(() => {
+    const mask = document.createElement('div');
+    mask.id = 'scope-mask';
+    mask.style.cssText = 'position:fixed;inset:0;background:#24304775;z-index:100';
+    const sheet = document.createElement('aside');
+    sheet.id = 'scope-drawer';
+    sheet.setAttribute('role', 'dialog');
+    sheet.setAttribute('aria-modal', 'true');
+    sheet.style.cssText = 'position:fixed;inset:0 0 0 48%;padding:32px;background:white;z-index:101';
+    sheet.innerHTML = '<h2>退款审核</h2><p id="review-rule">只有管理员可以审核退款。</p>';
+    document.body.append(mask, sheet);
+  });
+  await press('写批注', '.launcher button');
+  await show('点弹窗内的位置，或拖选文字');
+  await page.mouse.click(250, 270);
+  await show('只能在当前弹窗里选位置');
+  const backgroundSelection = await page.evaluate(() => {
+    const range = document.createRange();
+    range.selectNodeContents(document.querySelector('main > p'));
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    return selection.toString();
+  });
+  assert.equal(backgroundSelection, '订单状态：已结算');
+  await page.keyboard.press('Enter');
+  await show('只能选中弹窗内的文字');
+  await page.locator('#review-rule').click();
+  await show('新批注');
+  await page.keyboard.insertText('退款审核由管理员处理。');
+  await press('保存批注');
+  await show('退款审核由管理员处理。');
+  await press('关闭', '.drawer button');
+  await pinHasColor(3, '#1456f0');
+  assert.equal(await ui(function () {
+    return [...this.querySelectorAll('.pin:not([hidden])')].map(pin => pin.textContent).join(',');
+  }), '3', '抽屉打开时不显示背景气泡');
+  await page.screenshot({ path: modalPreview });
+
+  // The underlying form fills the same coordinates as the drawer's table header.
+  await page.evaluate(() => {
+    const field = document.createElement('textarea');
+    field.id = 'under-sheet';
+    field.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh;z-index:99';
+    document.body.append(field);
+    document.querySelector('#scope-drawer').insertAdjacentHTML('beforeend',
+      '<table style="width:100%;text-align:left"><tr><th style="height:44px"><div><span>房产简称</span></div></th></tr></table>');
+  });
+  await press('写批注', '.launcher button');
+  await page.locator('th span').click();
+  await show('新批注');
+  await page.keyboard.insertText('简称要和房产资料一致。');
+  await press('保存批注');
+  await press('‹ 这里的批注');
+  await show('简称要和房产资料一致。');
+  await until(() => ui(function () {
+    const marker = this.querySelector('.pin[aria-label="批注 4"]');
+    const box = marker.getBoundingClientRect();
+    const text = document.querySelector('th span').getBoundingClientRect();
+    return !marker.hidden && box.left >= text.right && box.left - text.right <= 10 &&
+      box.top < text.bottom && box.bottom > text.top && box.right < this.querySelector('.drawer').getBoundingClientRect().left;
+  }), '列表打开时，抽屉表头旁的标记应可见，不应被遮罩后面的输入框挤走');
+  await page.screenshot({ path: fileURLToPath(new URL('../test-results/header-pin.png', import.meta.url)) });
+  await press('批注 4', '.pin');
+  await show('在页面上定位');
+  await press('关闭', '.drawer button');
+  await page.locator('#under-sheet').evaluate(node => node.remove());
+
+  // A later layer in paint order wins even if it is earlier in DOM order.
+  await page.evaluate(() => {
+    const top = document.createElement('section');
+    top.id = 'top-modal';
+    top.setAttribute('role', 'alertdialog');
+    top.setAttribute('aria-modal', 'true');
+    top.style.cssText = 'position:fixed;inset:18% 15%;padding:25px;background:#fff;z-index:102';
+    top.textContent = '确认退款';
+    document.body.prepend(top);
+  });
+  await until(() => ui(function () {
+    return !this.querySelector('.pin:not([hidden])');
+  }), '更上层的弹窗应隐藏抽屉的标记');
+  await press('这里的批注', '.launcher button');
+  await show('这个弹窗还没有批注');
+  await page.evaluate(() => document.querySelector('#top-modal').remove());
+  await pinHasColor(3, '#1456f0');
+  await page.evaluate(() => {
+    document.querySelector('#scope-drawer').remove();
+    document.querySelector('#scope-mask').remove();
+  });
+  await pinHasColor(1, '#16734c');
+  await show('本页批注');
+
   await page.reload();
   await pinHasColor(1, '#16734c');
+  await expectAnnotatedPage();
+  await page.screenshot({ path: fileURLToPath(new URL('../test-results/revisit-preview.png', import.meta.url)) });
+  await press('本页批注', '.launcher button');
+  await show('已结算订单不能退款。');
+  await press('关闭', '.drawer button');
+  await page.locator('#refund').evaluate(node => node.setAttribute('title', '已结算订单不能退款。'));
+  await show('本页批注');
+  assert.ok(await ui(function () { return this.querySelector('.drawer').hidden; }), '收起后不因页面变化反复展开');
   assert.equal(await ui(function () { return this.querySelector('.banner').hidden; }), true);
 
   source = changed;
   await page.reload();
   await show('页面已更新：V1 → V2');
+  await expectAnnotatedPage();
   await press('查看变化');
   await show('退款原因');
   await press('批注');
   await press('批注 1', '.pin');
   await show('当前 V2');
-  await show('写于');
+  await show('以财务入账时间为准。');
   await pinHasColor(1, '#16734c');
   await press('紫色', '.pin-swatch');
   await pinHasColor(1, '#7547bd');
-  await press('补充内容', 'textarea');
+  await press('回复内容', 'textarea');
   await page.keyboard.insertText('V2 中继续适用。');
-  await press('保存补充');
-  await show('这条批注的记录 · 3 条');
+  await press('发送');
+  await show('V2 中继续适用。');
+  assert.deepEqual(await ui(function () {
+    return [...this.querySelectorAll('.conversation li')].map(row =>
+      [row.querySelector('button').textContent, row.querySelector('p').textContent,
+        /\d{2}:\d{2}:\d{2}/.test(row.querySelector('time').title), row.getClientRects().length > 0]);
+  }), [['V1', '已结算订单不能退款。', true, true], ['V1', '以财务入账时间为准。', true, true],
+    ['V2', 'V2 中继续适用。', true, true]]);
   await page.screenshot({ path: preview });
 
   await press('‹ 本页批注');
   assert.deepEqual(await ui(function () {
     const row = [...this.querySelectorAll('.thread')].find(item => item.querySelector('.num').textContent === '1');
-    return [row.querySelector('.thread-target').textContent, row.querySelector('.note').textContent];
-  }), ['退款', '已结算订单不能退款。']);
+    const copy = row.querySelector('.thread-copy'), meta = copy.lastElementChild;
+    const tabs = this.querySelector('.tabs').getBoundingClientRect();
+    const write = this.querySelector('.pick-entry').getBoundingClientRect();
+    return [copy.firstElementChild.textContent, meta.textContent.replace(/\d\d:\d\d$/, 'HH:mm'),
+      write.left > tabs.right && Math.abs((write.top + write.bottom) - (tabs.top + tabs.bottom)) < 2];
+  }), ['已结算订单不能退款。', '退款 · V1 · 今天 HH:mm', true]);
+  await page.screenshot({ path: fileURLToPath(new URL('../test-results/list-preview.png', import.meta.url)),
+    clip: await ui(function () { return this.querySelector('.drawer').getBoundingClientRect().toJSON(); }) });
   await press('1', '.thread .num');
   assert.deepEqual(await ui(function () {
-    return ['.target-card h2', '.original-note', '.note-update .note'].map(name => this.querySelector(name).textContent);
-  }), ['退款', '已结算订单不能退款。', 'V2 中继续适用。']);
-  await press('补充内容', 'textarea');
+    return [...this.querySelectorAll('.target-card h2, .conversation .note')].map(node => node.innerText);
+  }), ['退款', '已结算订单不能退款。', '以财务入账时间为准。', 'V2 中继续适用。']);
+  assert.ok(await ui(function () { return this.activeElement === this.querySelector('.reply-form textarea'); }));
   await page.keyboard.insertText('切回批注后仍保留这段草稿。');
   await page.mouse.click(680, 170);
   assert.equal(await ui(function () { return this.querySelector('.drawer').hidden; }), true);
@@ -407,7 +546,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
     node.removeAttribute('style');
     window.scrollTo(0, 0);
   });
-  await press('V1', '.thread-notes button');
+  await press('V1', '.conversation button');
   await show('V1 · HTML 快照');
   await show('发票详情');
 
@@ -436,18 +575,30 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await show('页面已更新：V2 → V3');
   await press('查看变化');
   await press('批注');
-  await show('当前页面没找到原位置');
+  await show('未找到原位置');
   await press('1', '.thread .num');
   await until(() => ui(function () {
     return this.querySelector('.target-card button.primary').disabled &&
       this.querySelector('.target-card .uncertain').textContent === '当前页面没找到原位置';
   }), '找不到的位置仍显示为可定位');
-  await press('重新选位置');
+  await press('‹ 本页批注');
+  const moveRefund = await until(() => ui(function () {
+    const row = [...this.querySelectorAll('.list li')].find(row => row.querySelector('.num').textContent === '1');
+    const button = row.querySelector('.thread-status button');
+    if (!button.getClientRects().length) return;
+    const box = button.getBoundingClientRect();
+    return [box.left + box.width / 2, box.top + box.height / 2];
+  }), '列表未提供重新选位置');
+  await page.mouse.click(...moveRefund);
   await page.locator('#case').click();
   await until(() => ui(function () {
-    return this.querySelector('.target-card h2').textContent === '创建售后工单' &&
-      this.querySelector('.timeline').textContent.includes('原位置：退款');
+    return this.querySelector('.target-card h2')?.textContent === '创建售后工单' &&
+      this.querySelector('.location-history')?.open === false &&
+      this.querySelectorAll('.conversation li').length === 3;
   }), '批注详情没有区分新旧位置');
+  await press('位置变更记录', 'summary');
+  await show('原位置：退款');
+  await show('移至：创建售后工单');
 
   source = original;
   await page.reload();
@@ -490,9 +641,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   const oldTab = await browser.newPage();
   const oldSession = await browser.newCDPSession(oldTab);
   await oldTab.goto(base + '/requirements');
-  await until(() => ui(function () {
-    return !this.querySelector('.launcher').hidden;
-  }, null, oldSession), '旧链接还没有显示批注入口');
+  await expectAnnotatedPage(oldSession);
   await page.bringToFront();
   await page.goto(base + '/rules');
   tool = await popup();
@@ -525,8 +674,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   const originalRoute = beforeEdit.routes.find(item => item.url === url);
   const destination = beforeEdit.projects.find(item => item.name === '订单迭代');
   await page.goto(url);
-  tool = await popup();
-  await tool.click('open');
+  await press('本页批注', '.launcher button');
   await show('当前 V1');
   tool = await popup();
   await tool.evaluate(() => document.querySelector('#settings summary').click());
@@ -574,6 +722,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await show('/orders');
   await show('当前 V1');
   await page.locator('#home').click();
+  await expectAnnotatedPage();
   await press('批注 1', '.pin');
   await show('费用审批原型');
   await show('入口上的确认规则。');
@@ -604,7 +753,8 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await saveActionComment('仅设置路由的规则。');
   await show('/settings');
   await show('当前 V1');
-  await page.locator('#hash-orders').click();
+  await page.goBack();
+  await expectAnnotatedPage();
   await press('批注 1', '.pin');
   await show('仅订单路由的规则。');
 
@@ -647,4 +797,35 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   assert.equal(byPath('/expenses/guide.html').versions[0].html, guide);
   assert.equal(byPath('/reconcile.html#/orders').threads[0].records[0].body, '仅订单路由的规则。');
   assert.equal(byPath('/reconcile.html#/settings').threads[0].records[0].body, '仅设置路由的规则。');
+
+  // Reload the unpacked extension just as a developer would after installing an update.
+  await press('回复内容', 'textarea');
+  await page.keyboard.insertText('还没发送的草稿');
+  const manager = await browser.newPage();
+  await manager.goto('chrome://extensions');
+  const restarted = browser.waitForEvent('serviceworker');
+  await manager.evaluate(async id => {
+    await chrome.developerPrivate.updateProfileConfiguration({ inDeveloperMode: true });
+    await chrome.developerPrivate.reload(id, { failQuietly: true });
+  }, new URL(popupUrl).host);
+  const updatedWorker = await restarted;
+  await until(() => updatedWorker.evaluate(async () =>
+    (await chrome.scripting.getRegisteredContentScripts()).some(script => script.matches.includes('http://127.0.0.1/*'))),
+  '重新加载扩展后未恢复已授权站点的批注入口');
+  await manager.close();
+  await press('橙色', '.pin-swatch');
+  await show('当前页面已和 DraftPins 断开');
+  await show('刷新前请先复制未发送的回复');
+  assert.deepEqual(await ui(function () {
+    return [this.querySelector('.pin-swatch[aria-pressed=true]').getAttribute('aria-label'),
+      this.querySelector('.reply-form textarea').value];
+  }), ['蓝色', '还没发送的草稿']);
+  await press('刷新原型页', '.pin-feedback button');
+  await expectAnnotatedPage();
+  await pinHasColor(1, '#1456f0');
+  await press('批注 1', '.pin');
+  await press('橙色', '.pin-swatch');
+  await pinHasColor(1, '#aa4a12');
+  await page.reload();
+  await pinHasColor(1, '#aa4a12');
 });
