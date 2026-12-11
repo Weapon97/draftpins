@@ -1,0 +1,245 @@
+import { blankPage, blankRegistry, inPrototype, observe, pageKey, pageUrl, personalProject, pinColors,
+  prototypeAt, scopesOverlap, sitePattern, snapshotKey, webAddress, workspaceFiles } from './model.js';
+
+const store = chrome.storage.local;
+let pending = Promise.resolve();
+chrome.runtime.onInstalled.addListener(() => {
+  void store.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
+});
+
+// Keep cross-tab version allocation and appends in a single write order.
+chrome.runtime.onMessage.addListener((message, sender, respond) => {
+  const job = pending.then(() => dispatch(message, sender));
+  pending = job.catch(() => {});
+  job.then(data => respond({ data }), error => respond({ error: error.message }));
+  return true;
+});
+
+async function registry() {
+  return (await store.get('registry')).registry ?? blankRegistry();
+}
+
+function pageLabels(route, index) {
+  const prototype = prototypeAt(index, route.url);
+  return {
+    title: route.title,
+    projectName: index.projects.find(p => p.id === route.projectId).name,
+    ...(prototype && { prototypeId: prototype.id, prototypeName: prototype.title })
+  };
+}
+
+async function getPage(route, index) {
+  const key = pageKey(route.id);
+  const page = (await store.get(key))[key];
+  return { ...page, ...pageLabels(route, index) };
+}
+
+function chooseProject(index, { projectId, projectName }) {
+  const existing = index.projects.find(item => item.id === projectId);
+  if (existing) return existing;
+  if (projectId && projectId !== personalProject.id) throw new Error('项目已不存在，请重新打开设置。');
+  const name = projectId === personalProject.id ? personalProject.name : projectName?.trim();
+  if (!name) throw new Error('请输入项目名称。');
+  const project = { id: projectId || crypto.randomUUID(), name };
+  index.projects.push(project);
+  return project;
+}
+
+async function savePage(page, extra = {}) {
+  const { title, projectName, prototypeId, prototypeName, ...record } = page;
+  await store.set({ [pageKey(record.id)]: record, ...extra });
+}
+
+async function enable(url) {
+  const match = sitePattern(url);
+  const scripts = await chrome.scripting.getRegisteredContentScripts();
+  if (!scripts.some(script => script.matches.includes(match))) {
+    await chrome.scripting.registerContentScripts([{
+      id: crypto.randomUUID(), matches: [match], js: workspaceFiles, runAt: 'document_idle'
+    }]);
+  }
+}
+
+async function addRoute(index, { url, title, projectId }) {
+  const id = crypto.randomUUID();
+  const route = { id, url, title, projectId };
+  index.routes.push(route);
+  await store.set({ registry: index, [pageKey(id)]: blankPage(id) });
+  return route;
+}
+
+function routeTitle(url, prototype) {
+  const address = new URL(url);
+  if (address.hash) return address.hash.replace(/^#!?/, '').slice(0, 100);
+  const scope = new URL(prototype.scope);
+  const relative = address.pathname.startsWith(scope.pathname) ? address.pathname.slice(scope.pathname.length) : '';
+  const title = relative ? `/${relative}` : address.pathname;
+  return (title + (address.search === scope.search ? '' : address.search)).slice(0, 100);
+}
+
+async function dispatch(message, sender) {
+  const index = await registry();
+  if (sender.url === chrome.runtime.getURL('popup.html')) {
+    return handlePopup(message, index);
+  }
+  if (!sender.tab || sender.frameId !== 0) throw new Error('无法确认当前页面。');
+  // The frame's original document URL may survive History API navigation.
+  const address = pageUrl(sender.tab.url, true);
+  const prototype = prototypeAt(index, address);
+  const url = pageUrl(address, Boolean(prototype));
+  if (!url || pageUrl(message.url, Boolean(prototype)) !== url) throw new Error('页面地址已切换，请重试。');
+  let route = index.routes.find(item => item.url === url);
+  if (message.type === 'page') {
+    if (!route && prototype) {
+      route = await addRoute(index, { url, title: routeTitle(url, prototype), projectId: prototype.projectId });
+    }
+    if (!route) return null;
+    const sourceUrl = prototype && inPrototype(prototype.scope, message.documentUrl)
+      ? pageUrl(message.documentUrl)
+      : pageUrl(url);
+    return { ...await getPage(route, index), sourceUrl, pinColors };
+  }
+  if (!route || route.id !== message.pageId) throw new Error('页面链接已变更，请重新打开 DraftPins。');
+  const page = await getPage(route, index);
+  if (message.type === 'set-pin-color') {
+    const thread = page.threads.find(item => item.id === message.threadId);
+    if (!thread) throw new Error('找不到这条批注。');
+    const color = pinColors.find(item => item.id === message.pinColor);
+    if (!color) throw new Error('请选择一种标注颜色。');
+    if (color === pinColors[0]) delete thread.pinColor;
+    else thread.pinColor = color.id;
+    await savePage(page);
+    return color.id;
+  }
+  if (message.type === 'observe') {
+    const { source } = message;
+    if (typeof source !== 'string' || !source.trim()) throw new Error('没有取得可保存的 HTML。');
+    const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(source));
+    const digest = Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
+    const result = observe(page, digest, new Date().toISOString());
+    if (result.transition) {
+      await savePage(page, result.isNew ? { [snapshotKey(page.id, result.version)]: source } : {});
+    }
+    return { ...result, page };
+  }
+  const version = page.versions.find(item => item.number === message.version);
+  if (!version) throw new Error('找不到这条操作对应的 HTML 版本。');
+  if (message.type === 'snapshot') {
+    const key = snapshotKey(page.id, version.number);
+    return (await store.get(key))[key];
+  }
+  if (message.type === 'record') {
+    const { kind, body, anchor, threadId } = message;
+    if (!['create', 'add', 'correct', 'verify', 'move'].includes(kind)) throw new Error('无法保存这条批注。');
+    if (kind !== 'move' && (typeof body !== 'string' || !body.trim() || body.length > 10000)) {
+      throw new Error('请输入 1–10000 字的批注。');
+    }
+    if (['create', 'move'].includes(kind) && !['element', 'quote'].includes(anchor?.kind)) {
+      throw new Error('请先选择页面上的位置。');
+    }
+    const at = new Date().toISOString();
+    const record = { kind, at, version: version.number };
+    if (kind !== 'move') record.body = body.trim();
+    if (anchor) record.anchor = anchor;
+    let thread;
+    if (kind === 'create') {
+      thread = { id: crypto.randomUUID(), number: page.threads.length + 1, records: [record] };
+      page.threads.push(thread);
+    } else {
+      thread = page.threads.find(item => item.id === threadId);
+      if (!thread) throw new Error('找不到这条批注。');
+      thread.records.push(record);
+    }
+    await savePage(page);
+    return { page, threadId: thread.id };
+  }
+  throw new Error('未知页面操作。');
+}
+
+async function handlePopup(message, index) {
+  if (message.type === 'export') {
+    const { registry: _, ...records } = await store.get(null);
+    return {
+      format: 'prototype-notes', schemaVersion: 1, exportedAt: new Date().toISOString(),
+      projects: index.projects,
+      ...(index.prototypes?.length && { prototypes: index.prototypes }),
+      pages: index.routes.map(route => {
+        const page = records[pageKey(route.id)];
+        return {
+          ...route, ...page,
+          versions: page.versions.map(item => ({ ...item, html: records[snapshotKey(page.id, item.number)] }))
+        };
+      })
+    };
+  }
+  const address = pageUrl(message.url, true);
+  const prototype = prototypeAt(index, address);
+  const url = pageUrl(address, Boolean(prototype));
+  const route = index.routes.find(item => item.url === url);
+  if (message.type === 'setup') return {
+    projects: index.projects,
+    routes: index.routes.filter(item => !prototypeAt(index, item.url)),
+    route: route ?? null,
+    prototype: prototype ?? null
+  };
+  if (!url) throw new Error('请打开一个 HTTP 或 HTTPS 网页。');
+  if (message.type === 'track-prototype') {
+    if (prototype) return;
+    const scope = webAddress(message.scope?.trim());
+    if (!scope || scope.hash || !inPrototype(scope.href, address)) {
+      throw new Error('范围必须在同一个网站，并包含当前页面。请去掉网址里的 # 和后面的内容。');
+    }
+    if (index.prototypes?.some(item => scopesOverlap(item.scope, scope.href))) {
+      throw new Error('这个范围和已启用的原型有重叠，请缩小范围。');
+    }
+    const title = message.title?.trim();
+    if (!title) throw new Error('请输入原型名称。');
+    const projectId = route?.projectId ?? chooseProject(index, message).id;
+    await enable(url);
+    index.prototypes ??= [];
+    index.prototypes.push({ id: crypto.randomUUID(), scope: scope.href, title, projectId });
+    // A single page at the exact entry keeps its existing id and snapshots.
+    const key = pageUrl(address, true);
+    if (!index.routes.some(item => item.url === key)) {
+      await addRoute(index, { url: key, title, projectId });
+    } else {
+      await store.set({ registry: index });
+    }
+    return;
+  }
+  if (message.type === 'update-page') {
+    if (!route || route.id !== message.pageId) throw new Error('当前页面的链接已变更，请重新打开设置。');
+    const title = message.title?.trim();
+    if (!title) throw new Error('请输入页面名称。');
+    route.title = title;
+    route.projectId = chooseProject(index, message).id;
+    await store.set({ registry: index });
+    return { route, ...pageLabels(route, index) };
+  }
+  if (message.type === 'track') {
+    if (route || prototype) return;
+    const title = message.title?.trim();
+    const previous = message.previousId ? index.routes.find(item => item.id === message.previousId) : null;
+    if (message.previousId && !previous) throw new Error('找不到选中的旧页面。');
+    if (previous && prototypeAt(index, previous.url)) throw new Error('原型范围内的页面不能单独更换链接。');
+    if (!previous && !title) throw new Error('请输入页面名称。');
+    const project = previous ? null : chooseProject(index, message);
+    await enable(url);
+    if (previous) {
+      const oldUrl = previous.url;
+      previous.url = url;
+      await store.set({ registry: index });
+      const tabs = await chrome.tabs.query({ url: sitePattern(oldUrl) });
+      for (const tab of tabs) {
+        if (pageUrl(tab.url) === oldUrl) {
+          void chrome.tabs.sendMessage(tab.id, { type: 'workspace:removed', url: oldUrl }).catch(() => {});
+        }
+      }
+    } else {
+      await addRoute(index, { url, title, projectId: project.id });
+    }
+    return;
+  }
+  if (message.type === 'enable' && (route || prototype)) return enable(url);
+  throw new Error('未知扩展操作。');
+}

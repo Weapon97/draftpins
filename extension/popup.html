@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>DraftPins</title>
+<link rel="stylesheet" href="popup.css">
+<header class="brand">
+  <img src="icons/draftpins-32.png" alt="" width="24" height="24">
+  <h1>DraftPins</h1>
+</header>
+<main>
+  <div class="page" id="page" hidden>
+    <span class="page-icon" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M7 3.5h7l4 4V19a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 6 19V5a1.5 1.5 0 0 1 1-1.5Z"/>
+        <path d="M14 3.5V8h4M9 12h6m-6 4h4"/>
+      </svg>
+    </span>
+    <div class="page-copy">
+      <p id="page-title" class="page-title"></p>
+      <p id="page-meta" class="page-meta"></p>
+    </div>
+    <span id="tracked" class="tag" hidden>已启用</span>
+  </div>
+
+  <form hidden id="setup">
+    <button class="primary" id="track" type="submit">写批注</button>
+    <button class="primary" id="open" type="button" hidden>查看本页批注</button>
+    <details id="settings">
+      <summary><span>页面设置</span><span class="summary-value" id="destination"></span></summary>
+      <div class="fields">
+        <label>页面名称<input id="title" maxlength="100" autocomplete="off"></label>
+        <label>保存到<select id="project"></select></label>
+        <label id="project-name-label" hidden>项目名称<input id="project-name" maxlength="100" autocomplete="off" placeholder="例如：订单改版"></label>
+        <button id="save" class="primary" type="submit" hidden>保存设置</button>
+      </div>
+    </details>
+  </form>
+
+  <details id="prototype-settings" hidden>
+    <summary>在整个原型里启用批注</summary>
+    <form id="prototype-form" class="fields">
+      <label>原型范围<input id="prototype-scope" type="url" required spellcheck="false" autocomplete="off" aria-describedby="scope-hint"></label>
+      <p id="scope-hint" class="hint"></p>
+      <button class="primary" id="track-prototype" type="submit">启用原型批注</button>
+    </form>
+  </details>
+  <div id="active-scope" class="scope-state" hidden>
+    <span>原型范围</span><span id="active-scope-url"></span>
+  </div>
+
+  <details id="replacement" hidden>
+    <summary>旧页面换了链接？</summary>
+    <form id="replace-form" class="fields">
+      <label>原来的页面<select id="previous" required><option value="" selected disabled>选择已有页面</option></select></label>
+      <p class="hint">把旧页面的批注和版本历史移到当前链接。旧链接不再显示批注入口。</p>
+      <button class="primary" id="replace" type="submit">改用当前链接</button>
+    </form>
+  </details>
+
+  <p id="status" role="status">正在读取页面…</p>
+</main>
+<footer><span>仅保存在本机</span><button id="export" type="button">导出备份</button></footer>
+<script type="module" src="popup.js"></script>
+</html>

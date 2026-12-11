@@ -1,0 +1,11 @@
+{
+  "name": "draftpins",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "icons": "node scripts/render-icons.js"
+  },
+  "devDependencies": { "playwright": "1.60.0" }
+}
