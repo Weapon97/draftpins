@@ -121,7 +121,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
       evaluate,
       async screenshot(output = popupPreview) {
         const clip = await evaluate(() => ({ x: 0, y: 0, width: document.body.offsetWidth, height: document.body.scrollHeight, scale: 1 }));
-        const { data } = await command('Page.captureScreenshot', { clip });
+        const { data } = await command('Page.captureScreenshot', { clip, captureBeyondViewport: true });
         await mkdir(new URL('.', output), { recursive: true });
         await writeFile(output, Buffer.from(data, 'base64'));
       },
@@ -209,9 +209,8 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   assert.deepEqual(await tool.evaluate(() => ({
     settingsOpen: document.querySelector('#settings').open,
     replacementHidden: document.querySelector('#replacement').hidden,
-    destination: document.querySelector('#destination').textContent
+    destination: document.querySelector('#project').selectedOptions[0].text
   })), { settingsOpen: false, replacementHidden: true, destination: '我的页面' });
-  await tool.screenshot();
   await tool.click('track');
   await show('点一下要批注的位置，或拖选一段文字');
   await page.locator('#refund').click();
@@ -771,6 +770,12 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   const { registry: beforeEdit } = await readStorage();
   const originalRoute = beforeEdit.routes.find(item => item.url === url);
   const destination = beforeEdit.projects.find(item => item.name === '订单迭代');
+  tool = await popup();
+  await tool.screenshot();
+  await tool.click('track');
+  await show('点一下要批注的位置，或拖选一段文字');
+  await page.keyboard.press('Escape');
+
   await page.goto(url);
   await press('本页批注 5', '.launcher button');
   await show('当前 V1');
@@ -805,6 +810,12 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await tool.evaluate(() => document.querySelector('#prototype-settings summary').click());
   assert.equal(await tool.evaluate(() => document.getElementById('prototype-scope').value), base + '/expenses/');
   await tool.screenshot(prototypePreview);
+  await tool.evaluate(() => document.querySelector('#adjust-scope summary').click());
+  await tool.type('prototype-scope', base + '/wrong/');
+  assert.equal(await tool.evaluate(() => document.querySelector('#track-prototype').disabled), true);
+  await tool.type('prototype-scope', base + '/expenses/');
+  assert.equal(await tool.evaluate(() => document.querySelector('#scope-example').textContent), new URL(base).host + '/expenses/');
+
   await tool.click('track-prototype');
   await until(async () => !(await cdp.send('Target.getTargets')).targetInfos.some(item => item.url === popupUrl),
     '启用原型后工具栏没有关闭');
@@ -834,7 +845,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await page.goto(base + '/expenses/guide.html');
   await show('写批注');
   tool = await popup();
-  assert.equal(await tool.evaluate(() => document.getElementById('tracked').textContent), '原型内');
+  assert.equal(await tool.evaluate(() => document.getElementById('scope-summary').textContent), '哪些页面已开启批注？');
   await tool.click('open');
   await show('当前 V1');
 

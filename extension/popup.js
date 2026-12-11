@@ -1,4 +1,4 @@
-import { pageUrl, personalProject, sitePattern, suggestScope, webAddress, workspaceFiles } from './model.js';
+import { inPrototype, pageUrl, personalProject, sitePattern, suggestScope, webAddress, workspaceFiles } from './model.js';
 
 const $ = id => document.getElementById(id);
 const status = $('status');
@@ -11,7 +11,6 @@ const replacement = $('replacement');
 const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
 const url = pageUrl(tab?.url, true);
 const address = url && new URL(url);
-const siteLabel = address ? address.host + (address.pathname === '/' ? '' : address.pathname) + address.search + address.hash : '';
 const defaultTitle = (tab?.title?.trim() || address?.hostname || '').slice(0, 100);
 let isTracked = false;
 let trackedPageId;
@@ -31,19 +30,14 @@ async function send(message) {
 function updatePageSettings() {
   const creatingProject = !project.value;
   $('project-name-label').hidden = !creatingProject;
-  const name = creatingProject ? $('project-name').value.trim() : project.selectedOptions[0]?.text;
-  if (!isTracked) {
-    $('destination').textContent = name || '新建项目';
-    showPage($('title').value.trim() || defaultTitle);
-  }
+  if (!isTracked) showPage($('title').value.trim() || defaultTitle);
 }
 
-function showPage(title, projectName) {
+function showPage(title) {
   $('page-title').textContent = title;
   $('page-title').title = title;
-  $('page-meta').textContent = projectName ? `${projectName} · ${siteLabel}` : siteLabel;
+  $('page-meta').textContent = address.host;
   $('page-meta').title = url;
-  if (projectName) $('destination').textContent = projectName;
 }
 
 async function openWorkspace(intent) {
@@ -75,11 +69,23 @@ async function launch(button, route = {}, action = isTracked ? 'enable' : 'track
 }
 
 function describeScope() {
-  const scope = webAddress(scopeInput.value);
-  const directory = scope && scope.pathname !== '/' && scope.pathname.endsWith('/');
-  const boundary = directory ? '包括这个目录下的页面。' : '只包括这个网址路径。';
-  $('scope-hint').textContent = boundary + (scope?.search ? '其他页面的网址也必须含有这些参数。' : '')
-    + '打开范围内的页面就能写批注，批注按页分开。';
+  const scope = webAddress(scopeInput.value.trim());
+  const valid = scope && !scope.hash && inPrototype(scope.href, url);
+  $('track-prototype').disabled = !valid;
+  $('scope-examples').hidden = !valid;
+  const example = $('scope-example'), hint = $('scope-hint');
+  if (!valid) {
+    $('scope-rule').textContent = '请输入同一网站的网址或上级目录，并包含当前页。';
+    example.textContent = hint.textContent = '';
+    return;
+  }
+  const directory = scope.pathname !== '/' && scope.pathname.endsWith('/');
+  $('scope-rule').textContent = directory ? '在这个目录下开启批注' : '在这个页面和它的菜单里开启批注';
+  example.textContent = scope.host + scope.pathname + scope.search;
+  $('included-url').textContent = directory ? scope.pathname + 'orders.html' + scope.search
+    : scope.pathname + scope.search + '#/orders';
+  $('excluded-url').textContent = scope.pathname === '/' ? '/other.html' : '/';
+  hint.textContent = (scope.search ? '网址须保留上面列出的参数。' : '') + '各页的批注分开保存。';
 }
 
 form.addEventListener('submit', event => {
@@ -87,7 +93,7 @@ form.addEventListener('submit', event => {
   const projectName = $('project-name').value.trim();
   if (!project.value && !projectName) {
     setting.open = true;
-    showStatus('请输入新项目的名称。', true);
+    showStatus('请输入新分组的名称。', true);
     $('project-name').focus();
     return;
   }
@@ -118,7 +124,7 @@ async function saveSettings(settings) {
     $('title').value = title;
     $('project-name').value = '';
     updatePageSettings();
-    showPage(title, projectName);
+    showPage(title);
     setting.open = false;
     showStatus('已保存页面设置');
     // A tab without a running content script reads the latest settings when the panel is opened.
@@ -129,7 +135,7 @@ async function saveSettings(settings) {
     showStatus(error.message, true);
   } finally {
     save.disabled = false;
-    save.textContent = '保存设置';
+    save.textContent = '保存';
     busy = false;
   }
 }
@@ -143,7 +149,7 @@ $('prototype-form').addEventListener('submit', event => {
   const projectName = $('project-name').value.trim();
   if (!isTracked && !project.value && !projectName) {
     setting.open = true;
-    showStatus('请输入新项目的名称。', true);
+    showStatus('请输入新分组的名称。', true);
     $('project-name').focus();
     return;
   }
@@ -159,6 +165,7 @@ for (const section of disclosures) {
   });
 }
 scopeInput.addEventListener('input', describeScope);
+$('track').addEventListener('click', () => { if (isTracked) launch($('track')); });
 $('open').addEventListener('click', () => launch($('open')));
 project.addEventListener('change', updatePageSettings);
 $('title').addEventListener('input', updatePageSettings);
@@ -190,11 +197,10 @@ try {
     const state = await send({ type: 'setup' });
     isTracked = Boolean(state.route || state.prototype);
     trackedPageId = state.route?.id;
-    const currentProject = state.projects.find(item => item.id === state.route?.projectId);
     $('page').hidden = false;
     $('tracked').hidden = !isTracked;
     $('open').hidden = !isTracked;
-    $('track').hidden = isTracked;
+    if (isTracked) $('track').type = 'button';
     $('save').hidden = !state.route;
     setting.hidden = isTracked && !state.route;
     form.hidden = false;
@@ -203,24 +209,19 @@ try {
     for (const item of state.projects) {
       if (item.id !== personalProject.id) project.add(new Option(item.name, item.id));
     }
-    project.add(new Option('新建项目…', ''));
-    prototypeSettings.hidden = Boolean(state.prototype);
+    project.add(new Option('新建分组…', ''));
+    prototypeSettings.hidden = false;
+    scopeInput.value = state.prototype?.scope ?? suggestScope(url);
+    describeScope();
     if (state.prototype) {
-      $('tracked').textContent = '原型内';
-      $('active-scope').hidden = false;
-      const scope = new URL(state.prototype.scope);
-      $('active-scope-url').textContent = scope.pathname + scope.search;
-      $('active-scope-url').title = scope.href;
-    } else {
-      scopeInput.value = suggestScope(url);
-      describeScope();
+      $('scope-summary').textContent = '哪些页面已开启批注？';
+      $('adjust-scope').hidden = $('track-prototype').hidden = true;
     }
     if (state.route) {
       project.value = state.route.projectId;
-      showPage(state.route.title, currentProject.name);
+      showPage(state.route.title);
     } else if (state.prototype) {
-      const owner = state.projects.find(item => item.id === state.prototype.projectId);
-      showPage(defaultTitle, owner.name);
+      showPage(defaultTitle);
     } else {
       for (const item of state.routes) {
         const owner = state.projects.find(entry => entry.id === item.projectId);

@@ -8,46 +8,45 @@
   <h1>DraftPins</h1>
 </header>
 <main>
-  <div class="page" id="page" hidden>
-    <span class="page-icon" aria-hidden="true">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M7 3.5h7l4 4V19a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 6 19V5a1.5 1.5 0 0 1 1-1.5Z"/>
-        <path d="M14 3.5V8h4M9 12h6m-6 4h4"/>
-      </svg>
-    </span>
-    <div class="page-copy">
-      <p id="page-title" class="page-title"></p>
-      <p id="page-meta" class="page-meta"></p>
+  <section id="page" class="page" hidden>
+    <h2 id="page-title" class="page-title"></h2>
+    <p class="page-meta"><span id="tracked" hidden>这页可以写批注</span><span id="page-meta"></span></p>
+    <div class="page-actions">
+      <button class="primary" id="track" type="submit" form="setup">写批注</button>
+      <button class="secondary" id="open" type="button" hidden>查看本页批注</button>
     </div>
-    <span id="tracked" class="tag" hidden>已启用</span>
-  </div>
+  </section>
 
+  <details id="prototype-settings" hidden>
+    <summary id="scope-summary">换到其他页面，也想直接写？</summary>
+    <form id="prototype-form" class="fields">
+      <div class="scope-preview">
+        <p id="scope-rule"></p>
+        <p class="example" id="scope-example"></p>
+        <dl id="scope-examples">
+          <dt>会开启，例如</dt><dd id="included-url"></dd>
+          <dt>不会开启，例如</dt><dd id="excluded-url"></dd>
+        </dl>
+        <p class="hint" id="scope-hint"></p>
+      </div>
+      <details id="adjust-scope">
+        <summary>调整网址范围</summary>
+        <label>要包含的网址或目录<input id="prototype-scope" type="url" required spellcheck="false" autocomplete="off"></label>
+      </details>
+      <button class="primary" id="track-prototype" type="submit">为这些页面开启批注</button>
+    </form>
+  </details>
   <form hidden id="setup">
-    <button class="primary" id="track" type="submit">写批注</button>
-    <button class="primary" id="open" type="button" hidden>查看本页批注</button>
     <details id="settings">
-      <summary><span>页面设置</span><span class="summary-value" id="destination"></span></summary>
+      <summary>改名或整理这页</summary>
       <div class="fields">
-        <label>页面名称<input id="title" maxlength="100" autocomplete="off"></label>
-        <label>保存到<select id="project"></select></label>
-        <label id="project-name-label" hidden>项目名称<input id="project-name" maxlength="100" autocomplete="off" placeholder="例如：订单改版"></label>
-        <button id="save" class="primary" type="submit" hidden>保存设置</button>
+        <label>这页在 DraftPins 里叫什么<input id="title" maxlength="100" autocomplete="off"></label>
+        <label>放进哪个分组<select id="project"></select></label>
+        <label id="project-name-label" hidden>新分组名称<input id="project-name" maxlength="100" autocomplete="off" placeholder="例如：订单改版"></label>
+        <button id="save" class="secondary" type="submit" hidden>保存</button>
       </div>
     </details>
   </form>
-
-  <details id="prototype-settings" hidden>
-    <summary>在整个原型里启用批注</summary>
-    <form id="prototype-form" class="fields">
-      <label>原型范围<input id="prototype-scope" type="url" required spellcheck="false" autocomplete="off" aria-describedby="scope-hint"></label>
-      <p id="scope-hint" class="hint"></p>
-      <button class="primary" id="track-prototype" type="submit">启用原型批注</button>
-    </form>
-  </details>
-  <div id="active-scope" class="scope-state" hidden>
-    <span>原型范围</span><span id="active-scope-url"></span>
-  </div>
-
   <details id="replacement" hidden>
     <summary>旧页面换了链接？</summary>
     <form id="replace-form" class="fields">
