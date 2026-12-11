@@ -39,7 +39,7 @@
   let writeButton, listButton, returnButton, pickHint, pickCancel;
   let panel = false, view = 'threads', threadId, pick, compose, historyView;
   let timelineOpen = false, revealing = false;
-  let modal = null, listedThreads = '';
+  let modal = null, modalIdentity = null, listedThreads = '';
   let matches = new Map(), pinsById = new Map(), rowStatus = new Map();
   const replyDrafts = new Map();
   let frame = 0, resolveNext = false, highlight;
@@ -150,7 +150,7 @@
     page = sourceUrl = version = transition = refreshing = undefined;
     panel = false;
     timelineOpen = revealing = false;
-    modal = null;
+    modal = modalIdentity = null;
     view = 'threads';
     threadId = pick = compose = historyView = highlight = undefined;
     matches.clear();
@@ -259,7 +259,10 @@
   }
 
   function threadsHere() {
-    return modal ? page.threads.filter(thread => inLayer(matches.get(thread.id)?.node)) : page.threads;
+    return modal ? page.threads.filter(thread => {
+      const match = matches.get(thread.id);
+      return match?.layer === modal || inLayer(match?.node);
+    }) : page.threads;
   }
 
   function layerListLabel() {
@@ -272,10 +275,16 @@
     if (!host.matches(':popover-open')) host.showPopover();
   }
 
+  function sameLayer(a, b) {
+    return a === b || Boolean(a && b && a.title === b.title && a.key === b.key && a.value === b.value);
+  }
+
   function syncLayer() {
     const next = activeModal();
-    if (next === modal) return false;
+    const identity = anchors.layerIdentity(next);
+    if (next === modal && sameLayer(identity, modalIdentity)) return false;
     modal = next;
+    modalIdentity = identity;
     panel = false;
     revealing = timelineOpen = false;
     view = 'threads';
@@ -323,6 +332,7 @@
     ui.append(pins, outline, drawer, banner, launcher, composer);
     shadow.append(ui);
     modal = activeModal();
+    modalIdentity = anchors.layerIdentity(modal);
     placeHost();
     const observer = new MutationObserver(() => schedule(true));
     observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true });
@@ -352,23 +362,43 @@
   }
 
   function resolveAll() {
-    const locations = page.threads.map(thread => [thread.id, placement(thread).anchor]);
-    const index = locations.some(([, anchor]) => anchor.kind === 'quote') ? anchors.textIndex() : null;
-    matches = new Map(locations.map(([id, anchor]) => [
-      id, anchor.kind === 'quote' ? anchors.quoteMatch(anchor, index) : anchors.elementMatch(anchor)
-    ]));
+    const duplicate = modal && [...document.querySelectorAll(anchors.modalBoundary)].some(node =>
+      node !== modal && sameLayer(modalIdentity, anchors.layerIdentity(node)));
+    const indices = new Map();
+    function find(anchor, layer) {
+      if (anchor.kind !== 'quote') return anchors.elementMatch(anchor, layer);
+      if (!indices.has(layer)) indices.set(layer, anchors.textIndex(layer));
+      return anchors.quoteMatch(anchor, indices.get(layer));
+    }
+    matches = new Map(page.threads.map(thread => {
+      const anchor = placement(thread).anchor;
+      if (anchor.layer) {
+        if (!sameLayer(anchor.layer, modalIdentity)) return [thread.id, { reason: 'closed', title: anchor.layer.title }];
+        if (duplicate) return [thread.id, { reason: 'ambiguous', layer: modal }];
+        return [thread.id, { ...find(anchor, modal), layer: modal }];
+      }
+      // Missing layer = older record. Keep its document-wide matching contract.
+      const match = find(anchor, anchor.layer);
+      if (modal && anchor.layer === undefined && match.reason === 'ambiguous' && find(anchor, modal).node) {
+        return [thread.id, { reason: 'confirmLayer', layer: modal }];
+      }
+      return [thread.id, match];
+    }));
     if (modal && !drawer.hidden && view === 'threads' && listedThreads !== threadListKey(threadsHere())) {
       content.replaceChildren();
       rowStatus.clear();
       renderThreads();
     }
     for (const [id, { label, group, move }] of rowStatus) {
-      const reason = matches.get(id)?.reason;
-      const message = (move ? listReasonText : reasonText)[reason] ?? '';
+      const match = matches.get(id);
+      const reason = match?.reason;
+      const message = reason === 'closed' ? (match.title ? `打开「${match.title}」后可定位` : '请打开原来的弹窗')
+        : reason === 'confirmLayer' ? '旧批注未记录弹窗，请确认位置'
+        : (move ? listReasonText : reasonText)[reason] ?? '';
       if (label.textContent !== message) label.textContent = message;
       group.hidden = !message;
       if (move) {
-        move.hidden = reason !== 'ambiguous' && reason !== 'missing';
+        move.hidden = !['ambiguous', 'missing', 'confirmLayer'].includes(reason);
         label.classList.toggle('uncertain', !move.hidden);
       }
     }
@@ -541,7 +571,8 @@
 
   function openThread(id) {
     if (syncLayer()) render();
-    if (!inLayer(matches.get(id)?.node)) return;
+    const match = matches.get(id);
+    if (modal && match?.layer !== modal && !inLayer(match?.node)) return;
     if (revealing && id === threadId) {
       returnToThread();
       return;
@@ -603,7 +634,7 @@
   function onHover(event) {
     if (!pick || pick.pointer || !outside(event) || !(event.target instanceof Element)) return;
     const anchor = inLayer(event.target) ? anchors.identify(event.target, modal) : null;
-    const target = anchor ? anchors.elementMatch(anchor) : null;
+    const target = anchor ? anchors.elementMatch(anchor, modal) : null;
     drawOutline(target?.rect?.() ?? null);
   }
 
@@ -639,7 +670,7 @@
       selection.removeAllRanges();
       return;
     }
-    const anchor = anchors.quoteFrom(selection);
+    const anchor = anchors.quoteFrom(selection, modal);
     if (!anchor) {
       pickHint.textContent = '请选择一段不超过 4000 字的网页文字';
       return;
@@ -669,7 +700,7 @@
       chooseQuote();
     } else {
       const anchor = anchors.identify(event.target, modal);
-      const target = anchor ? anchors.elementMatch(anchor) : null;
+      const target = anchor ? anchors.elementMatch(anchor, modal) : null;
       choose(anchor, target?.rect ?? (() => event.target.getBoundingClientRect()));
     }
   }
@@ -690,6 +721,7 @@
       return;
     }
     const { move } = pick;
+    anchor.layer = modalIdentity;
     pick = null;
     drawOutline(null);
     if (move) record('move', null, anchor);
@@ -709,7 +741,7 @@
       return;
     }
     const active = generation;
-    const savedIn = modal;
+    const savedIn = modalIdentity;
     const controls = form ? [...form.querySelectorAll('button,textarea')] : [];
     for (const control of controls) control.disabled = true;
     try {
@@ -717,7 +749,7 @@
       if (active !== generation) return;
       page = result.page;
       if (form && kind !== 'create') replyDrafts.delete(result.threadId);
-      if (syncLayer() || savedIn !== modal || (kind !== 'create' && !panel)) {
+      if (syncLayer() || savedIn !== modalIdentity || (kind !== 'create' && !panel)) {
         setIssue('');
         render();
         return;
@@ -737,7 +769,7 @@
       }
     } catch (error) {
       if (active !== generation) return;
-      if (syncLayer() || savedIn !== modal) {
+      if (syncLayer() || savedIn !== modalIdentity) {
         render();
         return;
       }

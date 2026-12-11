@@ -448,6 +448,41 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await press('关闭', '.drawer button');
   await page.locator('#under-sheet').evaluate(node => node.remove());
 
+  // The background and drawer deliberately have the very same header text and markup.
+  await page.evaluate(() => document.querySelector('main').append(document.querySelector('#scope-drawer table').cloneNode(true)));
+  await press('写批注', '.launcher button');
+  await page.locator('#scope-drawer th span').evaluate(node => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+  });
+  await page.keyboard.press('Enter');
+  await show('新批注');
+  await page.keyboard.insertText('只标在退款审核的表头。');
+  await press('保存批注');
+  await show('只标在退款审核的表头。');
+  await press('关闭', '.drawer button');
+  const sheetHTML = await page.locator('#scope-drawer').evaluate(node => node.outerHTML);
+  await page.locator('#scope-drawer').evaluate(node => node.remove());
+  await press('本页批注', '.launcher button');
+  await show('打开「退款审核」后可定位');
+  assert.deepEqual(await ui(function () {
+    return ['4','5'].map(n => this.querySelector(`.pin[aria-label="批注 ${n}"]`).hidden);
+  }), [true, true], '抽屉关闭时控件和文字批注都不能挂到底层同名表头');
+  await press('关闭', '.drawer button');
+  await page.evaluate(html => document.body.insertAdjacentHTML('beforeend', html), sheetHTML);
+  await pinHasColor(4, '#1456f0');
+  await pinHasColor(5, '#1456f0');
+  await press('批注 5', '.pin');
+  await show('只标在退款审核的表头。');
+  // A reused drawer shell (same DOM node and ID) can serve a different screen.
+  await page.locator('#scope-drawer h2').evaluate(node => { node.textContent = '房源管理'; });
+  await press('这里的批注', '.launcher button');
+  await show('这个弹窗还没有批注');
+  await page.locator('#scope-drawer h2').evaluate(node => { node.textContent = '退款审核'; });
+  await pinHasColor(5, '#1456f0');
+
   // A later layer in paint order wins even if it is earlier in DOM order.
   await page.evaluate(() => {
     const top = document.createElement('section');
@@ -472,10 +507,35 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await pinHasColor(1, '#16734c');
   await show('本页批注');
 
+  // Model an existing unscoped quote whose original surrounding text no longer matches.
+  await worker.evaluate(async url => {
+    const { registry } = await chrome.storage.local.get('registry');
+    const key = 'page:' + registry.routes.find(route => route.url === url).id;
+    const page = (await chrome.storage.local.get(key))[key];
+    const anchor = page.threads.find(thread => thread.number === 5).records[0].anchor;
+    delete anchor.layer;
+    anchor.prefix = '旧版表头';
+    await chrome.storage.local.set({ [key]: page });
+  }, url);
   await page.reload();
   await pinHasColor(1, '#16734c');
   await expectAnnotatedPage();
   await page.screenshot({ path: fileURLToPath(new URL('../test-results/revisit-preview.png', import.meta.url)) });
+  await page.evaluate(html => {
+    document.body.insertAdjacentHTML('beforeend', html);
+    document.querySelector('main').append(document.querySelector('#scope-drawer table').cloneNode(true));
+  }, sheetHTML);
+  await pinHasColor(4, '#1456f0');
+  await press('这里的批注', '.launcher button');
+  await show('旧批注未记录弹窗，请确认位置');
+  assert.ok(await ui(function () { return this.querySelector('.pin[aria-label="批注 5"]').hidden; }));
+  await press('重新选位置', '.thread-status button');
+  await page.locator('#scope-drawer th span').click();
+  await show('只标在退款审核的表头。');
+  await press('关闭', '.drawer button');
+  await pinHasColor(5, '#1456f0');
+  await page.locator('#scope-drawer').evaluate(node => node.remove());
+  await pinHasColor(1, '#16734c');
   await press('本页批注', '.launcher button');
   await show('已结算订单不能退款。');
   await press('关闭', '.drawer button');

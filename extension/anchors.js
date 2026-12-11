@@ -13,6 +13,26 @@
   ).slice(0, 180);
   const attribute = (key, value) => `[${key}=${CSS.escape(value)}]`;
   const visible = node => node.getClientRects().length > 0 && getComputedStyle(node).visibility === 'visible';
+  const modalBoundary = 'dialog:modal,dialog:not([open]),[aria-modal="true"]:is([role="dialog"],[role="alertdialog"])';
+  const unnamedLayers = new WeakMap();
+
+  function layerIdentity(layer) {
+    if (!layer) return null;
+    const labelledBy = (layer.getAttribute('aria-labelledby') || '').split(/\s+/)
+      .map(id => document.getElementById(id)?.textContent || '').join(' ').trim();
+    const heading = [...layer.querySelectorAll('h1,h2,h3,h4,h5,h6,[role="heading"]')]
+      .find(node => node.closest(modalBoundary) === layer);
+    const title = normalize(labelledBy || layer.getAttribute('aria-label') || heading?.textContent || layer.title || '');
+    const key = ['data-testid', 'data-test', 'data-qa', ...(!title ? ['id'] : [])].find(name => layer.getAttribute(name));
+    if (key || title) return { title, key: key ?? '', value: key ? layer.getAttribute(key) : '' };
+    // Without an identifying label or key, never substitute another anonymous dialog.
+    if (!unnamedLayers.has(layer)) unnamedLayers.set(layer, crypto.randomUUID());
+    return { title: '', key: 'instance', value: unnamedLayers.get(layer) };
+  }
+
+  function belongsTo(node, layer) {
+    return layer === undefined || node.closest(modalBoundary) === layer;
+  }
 
   function identify(target, layer) {
     const element = [controls, blocks, 'img,svg'].map(selector => target.closest(selector))
@@ -20,7 +40,7 @@
     if (!element || !element.matches('*:not(html,body)')) return null;
     const key = stable.find(name => element.getAttribute(name));
     let scope;
-    for (let parent = element.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
+    for (let parent = element.parentElement; parent && parent !== document.body && parent !== layer; parent = parent.parentElement) {
       const name = stable.slice(0, 4).find(item => parent.getAttribute(item));
       if (name) {
         scope = { key: name, value: parent.getAttribute(name) };
@@ -37,9 +57,12 @@
     };
   }
 
-  function elementMatch(anchor) {
+  function elementMatch(anchor, layer) {
     const selector = CSS.escape(anchor.tag) + (anchor.key ? attribute(anchor.key, anchor.value) : '');
-    const candidates = [...document.querySelectorAll(selector)].filter(element =>
+    const root = layer ?? document;
+    const elements = [...root.querySelectorAll(selector)];
+    if (layer?.matches(selector)) elements.push(layer);
+    const candidates = elements.filter(element => belongsTo(element, layer) &&
       element.getAttribute('role') === anchor.role && element.getAttribute('type') === anchor.type &&
       label(element) === anchor.text
     );
@@ -72,14 +95,15 @@
   }
 
   // Build a normalized text stream and keep an offset map back to the live text nodes.
-  function textIndex() {
-    const walker = document.createTreeWalker(document.body ?? document.documentElement, NodeFilter.SHOW_TEXT);
+  function textIndex(layer) {
+    const walker = document.createTreeWalker(layer ?? document.body ?? document.documentElement, NodeFilter.SHOW_TEXT);
     const nodes = [];
     const chunks = [];
     const eligibility = new Map();
     let priorBlock, offset = 0;
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       const parent = node.parentElement;
+      if (!belongsTo(parent, layer)) continue;
       if (!eligibility.has(parent)) eligibility.set(parent, !parent.closest(skip) && visible(parent));
       // display:contents has no box of its own but can still contribute text.
       if (!eligibility.get(parent) && (parent.closest(skip) || getComputedStyle(parent).display !== 'contents')) continue;
@@ -111,10 +135,10 @@
     return { text: tokens.join(''), map, nodes, raw };
   }
 
-  function quoteFrom(selection) {
+  function quoteFrom(selection, layer) {
     if (!selection || selection.isCollapsed || !selection.rangeCount) return null;
     const range = selection.getRangeAt(0);
-    const index = textIndex();
+    const index = textIndex(layer);
     const selected = index.nodes.filter(({ node }) => range.intersectsNode(node));
     if (!selected.length) return null;
     const first = selected[0];
@@ -158,5 +182,5 @@
     };
   }
 
-  globalThis.prototypeNotesAnchors = { identify, textIndex, quoteFrom, quoteMatch, elementMatch };
+  globalThis.prototypeNotesAnchors = { identify, textIndex, quoteFrom, quoteMatch, elementMatch, layerIdentity, modalBoundary };
 })();
