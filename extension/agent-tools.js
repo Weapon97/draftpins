@@ -10,14 +10,24 @@ function slice(items, offset = 0) {
   return { items: items.slice(offset, offset + batch), nextOffset: offset + batch < items.length ? offset + batch : null };
 }
 
-function summary(page, thread) {
+function summary(page, thread, full = false) {
   const anchor = thread.records.findLast(item => item.anchor).anchor;
   const messages = thread.records.filter(item => item.body);
   const first = latest(messages[0]);
+  const solutions = thread.solutions ?? [];
+  const text = value => full ? value : value.slice(0, 300);
+  // Keep the original closed-thread field for clients that read a single conclusion.
+  const resolution = thread.resolution && {
+    ...thread.resolution, body: text(solutions.map(item => item.body).join('\n')),
+    ...(solutions.length === 1 && { reply: solutions[0].reply })
+  };
   return {
     pageId: page.id, version: versionOf(page), number: thread.number, color: thread.pinColor ?? 'blue',
     location: (anchor.description || anchor.exact || '框选区域').slice(0, 180), dialog: anchor.layer?.title,
     body: first.body.slice(0, 300), author: author(first), writtenIn: first.version,
+    resolved: Boolean(thread.resolution),
+    status: thread.resolution ? 'resolved' : solutions.length ? 'partial' : 'open',
+    resolution, solutions: solutions.map(item => ({ ...item, body: text(item.body) })),
     replies: messages.length - 1, hasScreenshot: Boolean(thread.attachmentId)
   };
 }
@@ -29,7 +39,8 @@ function conversation(page, thread, offset) {
     const review = visit.review?.find(item => item.id === thread.id);
     return review ? [{ from: visit.from, to: visit.to, at: visit.at, reason: review.reason, confirmed: !!review.confirmed }] : [];
   });
-  return { ...summary(page, thread), reviews, nextOffset: result.nextOffset, messages: result.items.map(item => {
+  return { ...summary(page, thread, true), resolutionHistory: thread.resolutionHistory ?? [],
+    reviews, nextOffset: result.nextOffset, messages: result.items.map(item => {
     const current = latest(item);
     return { at: item.at, revision: item.edits?.length ?? 0, updatedAt: current.at, version: current.version,
       author: author(current), body: current.body, quote: item.quote };
@@ -108,8 +119,8 @@ export async function runTool(grant, name, args, index, { getPage, recordMessage
       for (const thread of page.threads) {
         const row = summary(page, thread);
         if (query) {
-          const hit = thread.records.filter(item => item.body).map(latest)
-            .find(item => item.body.toLowerCase().includes(query));
+          const hit = [...(thread.solutions ?? []), ...thread.records.map(latest), ...(thread.resolutionHistory ?? [])]
+            .find(item => item?.body?.toLowerCase().includes(query));
           if (!hit && !row.location.toLowerCase().includes(query)) continue;
           if (hit) row.match = hit.body.slice(0, 300);
         }

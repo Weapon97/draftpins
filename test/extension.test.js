@@ -163,7 +163,8 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
       shadow = visit(result.root);
     }
     if (!shadow) return undefined;
-    const { object } = await session.send('DOM.resolveNode', { nodeId: shadow.nodeId });
+    // Opening or closing a native dialog can move the host between these two CDP calls.
+    const { object } = await session.send('DOM.resolveNode', { backendNodeId: shadow.backendNodeId });
     try {
       const result = await session.send('Runtime.callFunctionOn', {
         objectId: object.objectId, functionDeclaration: String(callback), arguments: [{ value: arg }], returnByValue: true, awaitPromise: true
@@ -836,6 +837,48 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await page.evaluate(() => history.replaceState({}, '', '#退款'));
   await show('当前 V2');
 
+  await press('＋ 添加解决方案');
+  await page.keyboard.insertText('财务入账后，管理员也不能退款。');
+  await page.screenshot({ path: fileURLToPath(new URL('../test-results/resolution-form.png', import.meta.url)),
+    clip: await ui(function () { return this.querySelector('.drawer').getBoundingClientRect().toJSON(); }) });
+  await press('保存方案');
+  await show('部分解决 · 1 条方案');
+  await press('关闭', '.drawer button');
+  await pinHasColor(1, '#7547bd');
+  await press('本页批注 5', '.launcher button');
+  await press('部分解决', '.state-option');
+  await press('搜索批注、回复或位置', '.thread-search input');
+  await page.keyboard.insertText('管理员');
+  await show('找到 1 条批注');
+  await show('解决方案：财务入账后，管理员也不能退款。');
+  await press('全部', '.state-option');
+  await press('1', '.thread .num');
+  await show('部分解决 · 1 条方案');
+  await press('关闭', '.drawer button');
+  await press('批注 1', '.pin');
+  await press('＋ 添加解决方案');
+  await page.keyboard.press('Escape');
+  await press('设为解决方案', '.thread-card button');
+  await show('部分解决 · 2 条方案');
+  await show('已采纳');
+  await show('采纳回复');
+  assert.equal(await ui(function () { return this.querySelector('.resolution .note').innerText; }), '以财务入账时间为准。');
+  await page.screenshot({ path: fileURLToPath(new URL('../test-results/resolution-preview.png', import.meta.url)),
+    clip: await ui(function () { return this.querySelector('.thread-card').getBoundingClientRect().toJSON(); }) });
+  await press('设为解决方案', '.thread-card button');
+  await show('部分解决 · 3 条方案');
+  await press('撤销', '.solutions button');
+  await show('部分解决 · 2 条方案');
+  assert.deepEqual(await ui(function () {
+    return [...this.querySelectorAll('.solutions .note')].map(note => note.innerText);
+  }), ['以财务入账时间为准。', '财务入账后，管理员也不能退款。']);
+  await press('标记全部已解决');
+  await show('✓ 已解决');
+  await press('关闭', '.thread-card button');
+  await until(() => ui(function () {
+    return this.querySelector('.pin[aria-label="批注 1"]').hidden;
+  }), '已解决批注仍显示标记');
+
   source = fixture('订单原型', '<p>退款入口已调整。</p><button id="refund">申请退款</button><button id="case">创建售后工单</button>');
   await page.reload();
   await show('页面已更新：V2 → V3');
@@ -856,6 +899,13 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await show('待复查 · 1 条批注');
   await press('#1　已结算订单不能退款。', '.review-item button');
   await show('V2 中继续适用。');
+  await show('采纳回复');
+  await press('解决记录 · 1', 'summary');
+  await show('撤销方案');
+  await show('财务入账后，管理员也不能退款。');
+  await press('重新打开');
+  await show('部分解决 · 2 条方案');
+  await show('解决记录 · 2');
   await press('‹ 返回复查');
   await press('确认已复查');
   await show('已全部复查');
@@ -940,6 +990,18 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   const oldTab = await browser.newPage();
   const oldSession = await browser.newCDPSession(oldTab);
   await oldTab.goto(base + '/requirements');
+  await expectAnnotatedPage(oldSession);
+  await page.bringToFront();
+  await press('标记全部已解决');
+  await show('✓ 已解决');
+  assert.equal(await ui(function () { return this.querySelector('.resolution .note'); }), null);
+  await oldTab.bringToFront();
+  await until(() => ui(function () { return this.querySelector('.pin').hidden; }, null, oldSession),
+    '其他标签页没有隐藏已解决的标记');
+  await page.bringToFront();
+  await press('重新打开');
+  await show('解决记录 · 1');
+  await oldTab.bringToFront();
   await expectAnnotatedPage(oldSession);
   await page.bringToFront();
   await page.goto(base + '/rules');

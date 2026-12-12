@@ -52,11 +52,13 @@
   let modal = null, modalIdentity = null, listedThreads = '';
   let threadQuery = '', wideSearch = false, searchPreview, resultScroll = 0;
   let filterColor = '';
+  let filterStatus = 'all';
   let matches = new Map(), pinsById = new Map(), rowStatus = new Map();
   let preview, previewPin, reviewVisit, backToReview = false;
   const reviews = new Map();
   const replyDrafts = new Map();
   const replyQuotes = new Map();
+  const solutionDrafts = new Map();
   const inspection = globalThis.prototypeNotesInspection({
     anchors, activeModal, getHost: () => host, getUI: () => shadow?.querySelector('.ui')
   });
@@ -186,6 +188,7 @@
     generation++;
     threadQuery = '';
     filterColor = '';
+    filterStatus = 'all';
     wideSearch = false;
     searchPreview = null;
     resultScroll = 0;
@@ -201,6 +204,7 @@
     pinsById.clear();
     replyDrafts.clear();
     replyQuotes.clear();
+    solutionDrafts.clear();
     inspection.reset();
     reviews.clear();
     reviewVisit = undefined;
@@ -295,7 +299,7 @@
       else schedule(true);
       return;
     }
-    if (message.type === 'workspace:thread-deleted' || message.type === 'workspace:message-deleted') {
+    if (['workspace:thread-deleted', 'workspace:message-deleted', 'workspace:resolution-changed'].includes(message.type)) {
       const local = page?.id === message.pageId;
       if (!local && !(page?.prototypeId && wideSearch)) return;
       if (view === 'search-preview' && searchPreview.thread.id === message.threadId) view = 'threads';
@@ -393,6 +397,7 @@
     modalIdentity = identity;
     threadQuery = '';
     filterColor = '';
+    filterStatus = 'all';
     wideSearch = false;
     searchPreview = null;
     resultScroll = 0;
@@ -760,7 +765,9 @@
     for (const [id, pin] of pinsById) {
       const target = matches.get(id);
       const rect = !markersHidden && target?.node?.isConnected && inLayer(target.node) ? target.rect() : null;
-      const filtered = panel && view === 'threads' && filterColor && pin.dataset.color !== filterColor;
+      const filtered = panel && view === 'threads'
+        ? !matchesFilters(pin.thread) || (filterStatus === 'all' && Boolean(pin.thread.resolution))
+        : Boolean(pin.thread.resolution);
       pin.hidden = filtered || !rect || !rect.width || !rect.height || rect.bottom < 0 || rect.top > innerHeight ||
         rect.right < 0 || rect.left > innerWidth || Boolean(pick || compose);
       if (!pin.hidden) targets.push({ pin, rect, label: target.labelRect?.() });
@@ -850,7 +857,7 @@
   function navigableThreads(threads) {
     return threads.filter(thread => {
       const match = matches.get(thread.id);
-      return match?.node?.isConnected && inLayer(match.node);
+      return !thread.resolution && match?.node?.isConnected && inLayer(match.node);
     });
   }
 
@@ -1064,11 +1071,11 @@
   function onKey(event) {
     if (event.isComposing) return;
     if (event.key === 'Escape' && shadow.querySelector('.copy-options:popover-open')) return;
-    if (event.key === 'Escape' && (drag || !card.hidden || (!drawer.hidden && drawer.querySelector('.edit-form')))) {
+    if (event.key === 'Escape' && (drag || !card.hidden || (!drawer.hidden && drawer.querySelector('.edit-form,.resolution-form')))) {
       event.preventDefault();
       event.stopImmediatePropagation();
       if (drag) return cancelDrag();
-      const cancel = shadow.querySelector('.edit-form .cancel-edit');
+      const cancel = shadow.querySelector('.edit-form .cancel-edit,.resolution-form .cancel-edit');
       if (cancel) cancel.click();
       else closeDrawer();
       return;
@@ -1252,6 +1259,7 @@
     if (version) setIssue('');
     threadQuery = '';
     filterColor = '';
+    filterStatus = 'all';
     wideSearch = false;
     searchPreview = null;
     resultScroll = 0;
@@ -1445,8 +1453,9 @@
         pins.append(pin);
       }
       tint(pin, thread.pinColor);
+      pin.thread = thread;
       pin.dataset.color = markColor(thread.pinColor).id;
-      pin.previewText = latest(firstMessage(thread)).body;
+      pin.previewText = thread.resolution && thread.solutions?.[0]?.body || latest(firstMessage(thread)).body;
       pin.classList.toggle('area-pin', placement(thread).anchor.kind === 'area');
       pin.setAttribute('aria-current', String(panel && ['thread', 'card'].includes(view) && thread.id === threadId));
       next.set(thread.id, pin);
@@ -1470,6 +1479,11 @@
     return anchor.description;
   }
 
+  function solutionStatus(thread) {
+    if (thread.resolution) return 'resolved';
+    return thread.solutions?.length ? 'partial' : 'open';
+  }
+
   function threadButton(thread, today, historical = false) {
     const created = origin(thread);
     const item = button('', () => openThread(thread.id), 'thread');
@@ -1482,6 +1496,8 @@
     const place = historical ? listLocation(created.anchor) : listLocation(placement(thread).anchor, matches.get(thread.id)?.node);
     meta.append(el('span', 'thread-place', place), el('span', '', historical ? ' · ' : ` · ${versionLabel(displayed.version)} · `), when);
     if (displayed.agentId) meta.prepend(el('span', 'agent-label', 'Agent'));
+    if (!historical && thread.resolution) meta.prepend(el('span', 'solved-label', '✓ 已解决'));
+    else if (!historical && thread.solutions?.length) meta.prepend(el('span', 'partial-label', '部分解决'));
     text.append(el('strong', 'thread-body', displayed.body ?? '首条批注已删除'), meta);
     const badge = el('span', 'num', thread.number);
     badge.dataset.threadId = thread.id;
@@ -1515,6 +1531,23 @@
     const glass = el('span', 'search-glass');
     glass.setAttribute('aria-hidden', 'true');
     search.append(glass, field, clear);
+    const states = el('div', 'status-filter');
+    states.setAttribute('role', 'group');
+    states.setAttribute('aria-label', '按解决状态筛选');
+    const counts = { all: threads.length, open: 0, partial: 0, resolved: 0 };
+    for (const thread of threads) counts[solutionStatus(thread)]++;
+    for (const [id, label] of [['all', '全部'], ['open', '未解决'], ['partial', '部分解决'], ['resolved', '已解决']]) {
+      const option = button(label, () => {
+        filterStatus = id;
+        resultScroll = 0;
+        filter();
+        schedule();
+      }, 'state-option');
+      option.dataset.state = id;
+      option.setAttribute('aria-label', label);
+      option.append(el('span', '', counts[id]));
+      states.append(option);
+    }
     const colors = el('div', 'color-filter');
     colors.setAttribute('role', 'group');
     colors.setAttribute('aria-label', '按标注颜色筛选');
@@ -1573,6 +1606,10 @@
       threadQuery = field.value;
       const term = threadQuery.trim().toLowerCase();
       const filtering = Boolean(term || filterColor);
+      for (const option of states.children) {
+        option.setAttribute('aria-pressed', String(option.dataset.state === filterStatus));
+        option.lastChild.hidden = wideSearch && filtering;
+      }
       for (const option of colors.children) {
         option.setAttribute('aria-pressed', String(option.dataset.color === filterColor));
       }
@@ -1607,8 +1644,15 @@
       for (const { row, terms, replies, snippet, copy, thread } of entries) {
         const direct = byNumber ? thread.number === Number(byNumber[1]) : terms.some(value => value.includes(term));
         const reply = !direct && !byNumber && replies.find(record => record.body.toLowerCase().includes(term));
-        row.hidden = (!direct && !reply) || !matchesColor(thread);
-        if (reply) {
+        const solution = term && !byNumber && solutionsOf(thread).find(item => item.body.toLowerCase().includes(term));
+        row.hidden = (!direct && !reply && !solution) || !matchesFilters(thread);
+        if (solution || (thread.solutions?.length && !reply)) {
+          const entry = solution || thread.solutions.at(-1);
+          const label = thread.solutions?.includes(entry)
+            ? (thread.solutions.length > 1 ? thread.solutions.length + ' 条方案' : '解决方案') : '历史方案';
+          snippet.textContent = label + '：' + entry.body;
+          copy.append(snippet);
+        } else if (reply) {
           snippet.textContent = '回复：' + reply.body;
           copy.append(snippet);
         } else snippet.remove();
@@ -1616,24 +1660,34 @@
       }
       feedback.textContent = count ? `找到 ${count} 条批注` : filterColor
         ? '没找到匹配的批注，试试其他颜色。' : '没找到匹配的批注，试试其他关键词。';
+      if (!filtering && threads.length && !count) {
+        empty.hidden = false;
+        empty.textContent = '没有符合这个状态的批注。';
+      }
     }
     field.addEventListener('input', filter);
-    content.append(search, colors, scopes, feedback, empty, list, results);
+    content.append(search, states, colors, scopes, feedback, empty, list, results);
     filter();
   }
 
-  function matchesColor(thread) {
-    return !filterColor || markColor(thread.pinColor).id === filterColor;
+  function matchesFilters(thread) {
+    return (filterStatus === 'all' || solutionStatus(thread) === filterStatus) &&
+      (!filterColor || markColor(thread.pinColor).id === filterColor);
+  }
+
+  function solutionsOf(thread) {
+    return [...(thread.solutions ?? []), ...(thread.resolutionHistory ?? [])].filter(item => item.body);
   }
 
   function prototypeHits(pages, term) {
     const hits = [];
     for (const owner of pages) {
       for (const thread of owner.threads) {
-        if (!matchesColor(thread)) continue;
+        if (!matchesFilters(thread)) continue;
         const [first, ...replies] = messagesOf(thread).map(latest);
         const placed = placement(thread);
         const candidates = [[first, '批注', first.body],
+          ...solutionsOf(thread).map(item => [item, thread.solutions?.includes(item) ? '解决方案' : '历史方案', item.body]),
           ...replies.reverse().map(record => [record, '回复', record.body]),
           [placed, '位置', placed.anchor.description], [placed, '位置', placed.anchor.layer?.title]];
         const match = candidates.find(([, , value]) => value?.toLowerCase().includes(term));
@@ -1669,7 +1723,8 @@
     if (!term) title.textContent = text;
     else title.append((start ? '…' : '') + text.slice(start, offset), el('mark', '', text.slice(offset, offset + term.length)),
       text.slice(offset + term.length, offset + term.length + 80));
-    const context = term ? '匹配到' + kind : listLocation(placement(thread).anchor);
+    const state = thread.resolution ? '✓ 已解决 · ' : thread.solutions?.length ? '部分解决 · ' : '';
+    const context = state + (term ? '匹配到' + kind : listLocation(placement(thread).anchor));
     copy.append(title, el('span', 'result-path', resultPath(owner, thread)),
       el('span', 'meta', `${context} · ${versionLabel(record.version)}`));
     item.append(badge, copy);
@@ -1700,6 +1755,7 @@
       target.append(button('在页面上定位', () => { openThread(thread.id); locate(thread.id); }, 'action'));
     } else if (!needsLayer) target.append(el('p', 'meta', modal && !anchor.layer ? '关闭当前弹窗后可回到页面查找。' : '当前位置不可见。'));
     appendPhoto(target, thread, owner.id);
+    appendResolution(content, thread, true);
     content.append(target, conversation(thread, record => {
       const meta = el('div', 'meta');
       const when = el('time', '', clock(record.at));
@@ -2130,7 +2186,130 @@
     else {
       hidePreview();
       renderPins();
+      schedule(true);
     }
+  }
+
+  async function changeResolution(thread, trigger, action, options = {}) {
+    const active = generation;
+    trigger.disabled = true;
+    try {
+      const updated = await send('change-solutions', {
+        threadId: thread.id, version, revision: thread.solutionRevision ?? 0, action, ...options
+      });
+      if (active !== generation) return;
+      if (options.body) solutionDrafts.delete(thread.id);
+      setIssue('');
+      updateConversation(thread.id, updated);
+    } catch (error) {
+      if (active === generation) setIssue(error.message);
+      trigger.disabled = false;
+    }
+  }
+
+  function addSolutionButton(thread) {
+    const start = button('＋ 添加解决方案', () => {
+      const surface = start.closest('.thread-card, .drawer');
+      const form = el('form', 'form resolution-form');
+      const body = el('textarea');
+      body.placeholder = '写下一条已确认的规则或处理方式…';
+      body.setAttribute('aria-label', '解决方案');
+      body.required = true;
+      body.maxLength = 10000;
+      body.value = solutionDrafts.get(thread.id) ?? '';
+      const save = el('button', 'action primary', '保存方案');
+      save.type = 'submit';
+      save.disabled = !body.value.trim();
+      body.addEventListener('input', () => {
+        solutionDrafts.set(thread.id, body.value);
+        save.disabled = !body.value.trim();
+      });
+      const cancel = button('取消', () => {
+        solutionDrafts.delete(thread.id);
+        setIssue('');
+        render();
+        surface.querySelector('.resolve-button')?.focus({ preventScroll: true });
+      }, 'action cancel-edit');
+      const actions = el('div', 'actions');
+      actions.append(cancel, save);
+      form.append(el('strong', '', '添加解决方案'), body, actions);
+      form.addEventListener('submit', event => {
+        event.preventDefault();
+        if (!save.disabled) changeResolution(thread, save, 'add', { body: body.value });
+      });
+      surface.querySelector('.reply-form').replaceWith(form);
+      body.focus({ preventScroll: true });
+      schedule();
+    }, 'link resolve-button');
+    start.disabled = !version;
+    return start;
+  }
+
+  function appendResolution(parent, thread, readOnly = false) {
+    const { resolution, solutions = [], resolutionHistory = [] } = thread;
+    if (readOnly && !resolution && !solutions.length && !resolutionHistory.length) return;
+    const block = el('section', 'resolution');
+    block.dataset.state = solutionStatus(thread);
+    function stamp(item, label) {
+      const meta = el('div', 'meta');
+      const when = el('time', '', listTime(item.at, new Date()));
+      when.dateTime = item.at;
+      when.title = clock(item.at);
+      meta.append(label + versionLabel(item.version) + ' · ', when);
+      return meta;
+    }
+    if (resolution || solutions.length) {
+      const line = el('div', 'line');
+      const label = resolution ? '✓ 已解决' : '部分解决';
+      line.append(el('strong', resolution ? 'solved-label' : 'partial-label',
+        label + (solutions.length ? ' · ' + solutions.length + ' 条方案' : '')));
+      if (resolution && !readOnly) {
+        const reopen = button('重新打开', () => changeResolution(thread, reopen, 'reopen'), 'link reopen');
+        reopen.disabled = !version;
+        line.append(reopen);
+      }
+      block.append(line);
+      if (resolution) block.append(stamp(resolution, '全部解决 · '));
+    }
+    if (solutions.length) {
+      const list = el('ol', 'solutions');
+      for (const solution of [...solutions].reverse()) {
+        const entry = el('li');
+        const line = el('div', 'line');
+        line.append(stamp(solution, solution.reply ? '采纳回复（' + versionLabel(solution.reply.version) + '） · ' : '手写 · '));
+        if (!readOnly && !resolution) {
+          const withdraw = button('撤销', () => changeResolution(thread, withdraw, 'withdraw', {
+            solutionId: solution.id
+          }), 'link withdraw');
+          withdraw.title = '仅撤销这条方案，保留历史记录';
+          withdraw.disabled = !version;
+          line.append(withdraw);
+        }
+        entry.append(el('p', 'note', solution.body), line);
+        list.append(entry);
+      }
+      block.append(list);
+    }
+    if (!resolution && !readOnly) {
+      const actions = el('div', 'line solution-actions');
+      const finish = button('标记全部已解决', () => changeResolution(thread, finish, 'finish'), 'link finish');
+      finish.prepend(iconFor('M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM8 12l3 3 5-6'));
+      finish.disabled = !version;
+      actions.append(addSolutionButton(thread), finish);
+      block.append(actions);
+    }
+    if (resolutionHistory.length) {
+      const history = el('details', 'resolution-history');
+      history.append(el('summary', '', '解决记录 · ' + resolutionHistory.length));
+      for (const entry of [...resolutionHistory].reverse()) {
+        history.append(stamp(entry, entry.withdrawn ? '已添加 · ' : '全部解决 · '));
+        if (entry.body) history.append(el('p', 'note', entry.body));
+        history.append(entry.withdrawn ? stamp(entry.withdrawn, '撤销方案 · ') : stamp(entry.reopened, '重新打开 · '));
+      }
+      history.addEventListener('toggle', () => schedule());
+      block.append(history);
+    }
+    parent.append(block);
   }
 
   function messageDeletion(thread, item, row, meta, first, last) {
@@ -2163,8 +2342,10 @@
       }
     }, 'action danger');
     let question = '只删除这条回复？';
-    if (last) question = '这是最后一条，删除后标记和附图也会移除。';
+    if (last) question = thread.resolution || thread.solutions?.length || thread.resolutionHistory?.length
+      ? '这是最后一条，删除后解决记录、标记和附图也会移除。' : '这是最后一条，删除后标记和附图也会移除。';
     else if (first) question = (item.edits?.length ? '删除首条及其修改记录？' : '只删除首条？') + '回复、标记和附图会保留。';
+    if (!last && solutionsOf(thread).some(entry => entry.reply?.at === item.at)) question += '已采纳的解决方案会保留。';
     confirm.append(el('span', '', question), cancel, erase);
     meta.append(remove);
     row.append(confirm);
@@ -2207,8 +2388,20 @@
           schedule();
         }, 'quote-action');
         reply.disabled = !version;
-        meta.append(reply);
-        messageDeletion(thread, item, row, meta, item === entries[0], entries.length === 1);
+        const actions = el('span', 'message-actions');
+        if (!thread.resolution && item.kind !== 'create') {
+          const reply = { at: item.at, revision: item.edits?.length ?? 0 };
+          if (thread.solutions?.some(entry => entry.reply?.at === reply.at && entry.reply.revision === reply.revision)) {
+            actions.append(el('span', 'adopted', '已采纳'));
+          } else {
+            const adopt = button('设为解决方案', () => changeResolution(thread, adopt, 'add', { reply }), 'adopt');
+            adopt.disabled = !version;
+            actions.append(adopt);
+          }
+        }
+        actions.append(reply);
+        messageDeletion(thread, item, row, actions, item === entries[0], entries.length === 1);
+        meta.append(actions);
       }
       if (item.edits?.length) {
         const history = el('details', 'edit-history');
@@ -2290,7 +2483,9 @@
     tint(badge, thread.pinColor);
     title.prepend(badge);
     header.append(title, tools);
-    card.append(header, conversation(thread), editor((body, form) => record('add', body, null, form), thread.id), status);
+    card.append(header);
+    appendResolution(card, thread);
+    card.append(conversation(thread), editor((body, form) => record('add', body, null, form), thread.id), status);
     const match = matches.get(thread.id);
     const rect = match?.rect?.();
     if (rect) positionFloating(card, rect, pinsById.get(thread.id));
@@ -2300,6 +2495,7 @@
     page.threads = page.threads.filter(thread => thread.id !== id);
     replyDrafts.delete(id);
     replyQuotes.delete(id);
+    solutionDrafts.delete(id);
     for (const review of reviews.values()) {
       if (review.items) review.items = review.items.filter(item => item.id !== id);
     }
@@ -2351,7 +2547,7 @@
     const actionsRow = el('div', 'actions');
     actionsRow.append(cancel, erase);
     confirm.append(el('strong', '', '删除批注 #' + thread.number + '？'),
-      el('p', 'meta', '这条批注、回复和附图都会删除，无法撤销。'), actionsRow);
+      el('p', 'meta', '这条批注、回复、解决记录和附图都会删除，无法撤销。'), actionsRow);
     const tools = el('div', 'actions');
     tools.append(copyImageButton(thread), editButton(thread), remove);
     nav.append(button(backToReview ? '‹ 返回复查' : `‹ ${layerListLabel()}`, () => {
@@ -2362,6 +2558,7 @@
       render();
     }, 'link'), tools);
     content.append(nav, confirm);
+    appendResolution(content, thread);
 
     const current = placement(thread);
     const target = el('section', 'target-card');

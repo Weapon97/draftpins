@@ -2,6 +2,7 @@ import { blankPage, blankRegistry, inPrototype, observe, pageKey, pageUrl, perso
   prototypeAt, scopesOverlap, sitePattern, snapshotKey, webAddress, workspaceFiles } from './model.js';
 import { agentLink } from './agent-link.js';
 import { runTool } from './agent-tools.js';
+import { readThreads, updateSolutions } from './solutions.js';
 import { attachmentKey, captureRegion, maxImageBytes } from './capture.js';
 
 const store = chrome.storage.local;
@@ -58,7 +59,7 @@ function pageLabels(route, index) {
 async function getPage(route, index) {
   const key = pageKey(route.id);
   const page = (await store.get(key))[key];
-  return { ...page, ...pageLabels(route, index) };
+  return { ...page, threads: readThreads(page), ...pageLabels(route, index) };
 }
 
 function chooseProject(index, { projectId, projectName }) {
@@ -142,7 +143,7 @@ async function dispatch(message, sender) {
     const routes = index.routes.filter(item => inPrototype(prototype.scope, item.url));
     const pages = await store.get(routes.map(item => pageKey(item.id)));
     return routes.map(({ id, title, url, entryUrl }) => ({
-      id, title, url, entryUrl, threads: pages[pageKey(id)].threads
+      id, title, url, entryUrl, threads: readThreads(pages[pageKey(id)])
     }));
   }
   if (message.type === 'visit-result' || message.type === 'result-image') {
@@ -266,6 +267,18 @@ async function dispatch(message, sender) {
     const key = snapshotKey(page.id, version.number);
     return (await store.get(key))[key];
   }
+  if (message.type === 'change-solutions') {
+    const thread = page.threads.find(item => item.id === message.threadId);
+    if (!thread) throw new Error('这条批注已不存在。');
+    updateSolutions(thread, message);
+    await savePage(page);
+    for (const tab of await chrome.tabs.query({ url: sitePattern(url) })) {
+      if (tab.id !== sender.tab.id) void chrome.tabs.sendMessage(tab.id, {
+        type: 'workspace:resolution-changed', pageId: page.id, threadId: thread.id
+      }).catch(() => {});
+    }
+    return thread;
+  }
   if (message.type === 'record') return recordMessage(page, message);
   throw new Error('未知页面操作。');
 }
@@ -356,7 +369,7 @@ async function handlePopup(message, index) {
       pages: index.routes.map(route => {
         const page = records[pageKey(route.id)];
         return {
-          ...route, ...page,
+          ...route, ...page, threads: readThreads(page),
           versions: page.versions.map(item => ({ ...item, html: records[snapshotKey(page.id, item.number)] }))
         };
       })

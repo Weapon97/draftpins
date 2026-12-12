@@ -48,9 +48,9 @@ const write = {
 };
 tool('list_projects', '列出授权的分组和当前读写权限。', {});
 tool('list_pages', '列出已授权页面、页面 ID 和最近访问的版本号。允许查看页面时，current 为 true 表示正在展示的原型。', { offset });
-tool('list_comments', '列出一页的批注摘要、编号、位置与回复数。', { ...page, offset });
-tool('search_comments', '在授权范围搜索批注、回复和位置。', { pageId: page.pageId.optional(), query: z.string().trim().min(1).max(200), offset });
-tool('get_comment', '按对话顺序读批注和回复，含作者、版本、时间、引用和复查信息。', { ...comment, offset });
+tool('list_comments', '列出一页的批注摘要、编号、位置、回复数和解决状态。', { ...page, offset });
+tool('search_comments', '在授权范围搜索批注、回复、解决方案和位置。', { pageId: page.pageId.optional(), query: z.string().trim().min(1).max(200), offset });
+tool('get_comment', '读取批注、回复和复查信息。solutions 是用户采纳的各条方案；partial 表示还有问题未解决，resolutionHistory 仅供追溯。', { ...comment, offset });
 tool('get_versions', '获取页面版本和切换历史，不含 HTML 源码。', page);
 tool('get_screenshot', '读取已授权的批注原位置截图，不重新截屏。', comment);
 tool('inspect_page', '查看已授权的当前标签页：可见文字、控件状态和坐标，默认附实时截图。弹窗打开时只读该层。坐标以视口左上角为原点，单位为 CSS 像素。重新查看会替换旧 viewId。', {
