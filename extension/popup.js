@@ -281,7 +281,7 @@ for (const id of ['agent-json', 'agent-config']) {
       const { agentGrant } = await chrome.storage.local.get('agentGrant');
       if (!agentGrant) throw new Error('请重新授权。');
       const command = 'npx';
-      const args = ['-y', 'draftpins-mcp@0.2.0'];
+      const args = ['-y', '--prefer-online', 'draftpins-mcp@latest'];
       const env = { DRAFTPINS_KEY: agentGrant.key };
       const config = id === 'agent-json' ? JSON.stringify({ mcpServers: { draftpins: { command, args, env } } }, null, 2)
         : `[mcp_servers.draftpins]

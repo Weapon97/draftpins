@@ -61,7 +61,7 @@ test('DraftPins: stdio MCP 与真实插件的授权、双向批注和撤销', { 
   await popup.locator('#agent-connected').waitFor();
   await shot('agent-config');
   const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
-  const args = ['-y', pkg.name + '@' + pkg.version];
+  const args = ['-y', '--prefer-online', pkg.name + '@latest'];
   await popup.locator('#agent-config').click();
   await popup.getByText('已复制。请添加到', { exact: false }).waitFor();
   assert.ok(await popup.evaluate(async args => {

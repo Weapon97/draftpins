@@ -4,7 +4,7 @@
 
 ## 连接客户端
 
-需要 Node.js 22 或更新版本、支持 stdio 的 MCP 客户端，以及 DraftPins 0.2.0 或更新版本的浏览器扩展。升级时请重新加载扩展、刷新原型页，并把原有配置中的 `draftpins-mcp@0.1.0` 改成 `draftpins-mcp@0.2.0`，密钥不变。
+需要 Node.js 22 或更新版本、支持 stdio 的 MCP 客户端，以及 DraftPins 0.2.0 或更新版本的浏览器扩展。如果原配置固定了版本号，只需按下面的示例更新 `args`，保留原密钥并重启客户端。此后每次启动 MCP 时，`npx` 都会联网检查 npm 的 `latest` 版本。浏览器扩展仍需单独更新。
 
 1. 在已启用批注的原型页打开 **DraftPins → Agent 协作**。默认只读批注和版本。要让助手在原型上标注，勾选「允许查看当前页面」和「允许写批注和回复」，再点「授权并生成配置」。已授权的用户点「调整权限」。
 2. 将插件生成的配置添加到客户端的私人设置中。使用下面的 JSON 示例时，将占位符替换为插件配置中的密钥。不要把密钥发到聊天里或提交到代码库。
@@ -15,7 +15,7 @@
   "mcpServers": {
     "draftpins": {
       "command": "npx",
-      "args": ["-y", "draftpins-mcp@0.2.0"],
+      "args": ["-y", "--prefer-online", "draftpins-mcp@latest"],
       "env": { "DRAFTPINS_KEY": "<插件生成的密钥>" }
     }
   }

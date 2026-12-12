@@ -36,11 +36,17 @@ DraftPins 是一个本地优先的 Chrome 扩展，用来批注在线 HTML 原�
 
 <img src="docs/agent-thread.png" alt="Agent 在退款按钮旁提问，你和 Agent 在同一条批注中继续讨论" width="520">
 
-**从 0.1.0 升级**：在 `chrome://extensions` 重新加载扩展，刷新原型页。将客户端原配置中的 `draftpins-mcp@0.1.0` 改为 `draftpins-mcp@0.2.0`，保留原密钥并重启客户端。打开 **Agent 协作 → 调整权限**，按需勾选「允许查看当前页面」。升级不会自动开启此权限。
+**已经连接过？** 如果原配置写死了版本号，只需把 `[mcp_servers.draftpins]` 下的 `args` 换成下面这一行，保留原密钥并重启 Codex：
+
+```toml
+args = ["-y", "--prefer-online", "draftpins-mcp@latest"]
+```
+
+以后每次启动 MCP 时，`npx` 都会联网检查 npm 的 `latest` 版本。浏览器扩展仍需单独更新：在 `chrome://extensions` 重新加载 DraftPins，刷新原型页。要让 Agent 审阅页面，请在 **Agent 协作 → 调整权限** 中勾选「允许查看当前页面」。
 
 **首次连接 Codex**
 
-1. 确认本机已安装 Node.js 22 或更新版本。首次连接时，客户端会通过 `npx` 自动下载并启动 [draftpins-mcp@0.2.0](https://www.npmjs.com/package/draftpins-mcp/v/0.2.0)，无需手动安装 MCP、启动服务或关联项目文件夹。
+1. 确认本机已安装 Node.js 22 或更新版本。客户端会通过 `npx` 自动下载并启动 [draftpins-mcp](https://www.npmjs.com/package/draftpins-mcp)，无需手动安装 MCP、启动服务或关联项目文件夹。
 2. 如果之前装过扩展，先在 `chrome://extensions` 重新加载 DraftPins，再刷新原型页。在已开启批注的页面，点 **DraftPins → Agent 协作**。
 3. 默认仅允许读取当前页的批注和版本。要让 Agent 审阅并标注，勾选[「允许查看当前页面」和「允许写批注和回复」](docs/agent-setup.png)，再点「授权并生成配置」。若选择整个分组，之后移入该组的页面也会授权。
 4. 点[「复制 Codex 配置」](docs/agent-config.png)，将内容添加到本机 `~/.codex/config.toml`，重启 Codex。其他支持 stdio 的客户端可用「复制 JSON」，将 `mcpServers.draftpins` 合并到相应设置。**配置含私人密钥，请勿发到聊天、提交到仓库或分享给他人。**
