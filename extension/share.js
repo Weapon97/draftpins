@@ -1,12 +1,11 @@
 // Lay out the saved conversation, independent of panel size, scroll position and page styles.
-globalThis.prototypeNotesImage = async function ({ title, number, color, location, photo, messages }) {
+globalThis.prototypeNotesImage = async function ({ mode, title, number, color, location, photo, messages }) {
   const width = 520, pad = 28, inner = width - pad * 2;
   const ink = '#201f1e', muted = '#65625e', rule = '#e8e6e3';
   const family = 'system-ui, "PingFang SC", "Microsoft YaHei", sans-serif';
   const measure = new OffscreenCanvas(1, 1).getContext('2d');
   const segmenter = new Intl.Segmenter('zh', { granularity: 'grapheme' });
   const draw = [];
-  let y = 24;
 
   function box(x, top, w, h, radius, fill) {
     draw.push(ctx => {
@@ -25,31 +24,182 @@ globalThis.prototypeNotesImage = async function ({ title, number, color, locatio
     });
   }
 
-  function paragraph(value, size, lineHeight, weight, fill, inset = 0, limit = Infinity) {
-    const font = weight + ' ' + size + 'px ' + family;
+  function wrap(value, font, maxWidth, limit = Infinity) {
     measure.font = font;
-    let line = '', count = 0;
-    function flush() {
-      text(line, pad + inset, y + size, font, fill, inner - inset);
-      y += lineHeight;
-      line = '';
-      count++;
-    }
+    const lines = [];
+    let line = '';
     for (const { segment } of segmenter.segment(value)) {
-      if (segment.includes('\n') || measure.measureText(line + segment).width > inner - inset) {
-        if (count + 1 === limit) {
-          line += '…';
-          flush();
-          return;
-        }
-        flush();
+      if (segment.includes('\n') || measure.measureText(line + segment).width > maxWidth) {
+        if (lines.length + 1 === limit) return [...lines, line + '…'];
+        lines.push(line);
+        line = '';
         if (segment.includes('\n')) continue;
       }
       line += segment;
     }
-    flush();
+    return [...lines, line];
   }
 
+  function paragraph(value, size, lineHeight, weight, fill, inset = 0, limit = Infinity) {
+    const font = weight + ' ' + size + 'px ' + family;
+    for (const line of wrap(value, font, inner - inset, limit)) {
+      text(line, pad + inset, y + size, font, fill, inner - inset);
+      y += lineHeight;
+    }
+  }
+
+  function png(w, h, scale = 2) {
+    if (h > 30000) throw new Error('对话太长，无法放进一张图片。');
+    scale = Math.min(scale, Math.floor(30000 / h));
+    const canvas = new OffscreenCanvas(Math.ceil(w * scale), Math.ceil(h * scale));
+    const ctx = canvas.getContext('2d');
+    ctx.scale(scale, scale);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, Math.ceil(w), Math.ceil(h));
+    for (const paint of draw) paint(ctx);
+    return canvas.convertToBlob({ type: 'image/png' });
+  }
+
+  // Check the proposed strip, including the leader. Lossy WebP adds slight
+  // variations even to a flat background.
+  function clearStrip(x, y, width, height) {
+    const { width: w, height: h } = measure.canvas;
+    if (x >= w || y >= h) return true;
+    const pixels = measure.getImageData(x, y, Math.min(width, w - x), Math.min(height, h - y)).data;
+    for (let i = 4; i < pixels.length; i += 4) {
+      for (let c = 0; c < 3; c++) if (Math.abs(pixels[i + c] - pixels[c]) > 24) return false;
+    }
+    return true;
+  }
+
+  // A callout may extend beyond the crop, but must not cover adjacent controls.
+  function annotatedImage(image, bounds, message) {
+    const fit = Math.min(1, 620 / image.width, 600 / image.height);
+    const w = Math.max(1, Math.round(image.width * fit)), h = Math.max(1, Math.round(image.height * fit));
+    const font = '650 17px ' + family;
+    const lines = wrap(message.body, font, 286);
+    const bw = Math.ceil(lines.reduce((size, line) => Math.max(size, measure.measureText(line).width), 162)) + 36;
+    const bh = lines.length * 25 + 51;
+    const margin = 18, gap = 42;
+    const left = bounds ? bounds.left * w : 0, right = bounds ? bounds.right * w : w;
+    const top = bounds ? bounds.top * h : 0, bottom = bounds ? bounds.bottom * h : h;
+    const cx = (left + right) / 2, cy = (top + bottom) / 2;
+    const clamp = (value, min, max) => Math.max(min, Math.min(value, max));
+
+    let x = (w - bw) / 2, y = h + 20, direction;
+    if (bounds) {
+      measure.canvas.width = w;
+      measure.canvas.height = h;
+      measure.drawImage(image, 0, 0, w, h);
+      const sideY = clamp(cy - bh / 2, 0, h - bh);
+      const belowX = clamp(cx - bw / 2, 0, w - bw);
+      const sideFree = clearStrip(Math.ceil(right + 3), sideY, gap + bw, bh);
+      const belowFree = clearStrip(belowX, Math.ceil(bottom + 3), bw, gap + bh);
+      const preferSide = right + gap + bw <= w || h > w || w - right < gap || !belowFree;
+      if (sideFree && preferSide && bh <= h + gap) {
+        x = right + gap;
+        y = sideY;
+        direction = 'right';
+      } else if (belowFree) {
+        x = belowX;
+        y = bottom + gap;
+        direction = 'below';
+      } else {
+        x = belowX;
+      }
+    }
+    const dx = margin - Math.min(0, x);
+    const width = Math.max(w, x + bw) + dx + margin;
+    const height = Math.max(h, y + bh) + margin + 38;
+    draw.push(ctx => {
+      ctx.translate(dx, margin);
+      ctx.drawImage(image, 0, 0, w, h);
+      ctx.strokeStyle = color;
+      if (bounds) {
+        ctx.beginPath();
+        ctx.roundRect(left, top, right - left, bottom - top, 2);
+        ctx.fillStyle = color + '0c';
+        ctx.fill();
+        ctx.lineWidth = 2.8;
+        ctx.stroke();
+      }
+
+      // Draw a single silhouette so the tail has neither a seam nor its own shadow.
+      const side = direction === 'right';
+      const tip = side ? clamp(cy - y, 20, bh - 20) : clamp(cx - x, 20, bw - 20);
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      if (side) { ctx.moveTo(-gap, cy - y); ctx.lineTo(-10, tip); }
+      if (direction === 'below') { ctx.moveTo(cx - x, -gap); ctx.lineTo(tip, -10); }
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(13, 0);
+      if (direction === 'below') {
+        ctx.lineTo(tip - 9, 0); ctx.lineTo(tip, -12); ctx.lineTo(tip + 9, 0);
+      }
+      ctx.arcTo(bw, 0, bw, bh, 13);
+      ctx.arcTo(bw, bh, 0, bh, 13);
+      ctx.arcTo(0, bh, 0, 0, 13);
+      if (side) {
+        ctx.lineTo(0, tip + 9); ctx.lineTo(-12, tip); ctx.lineTo(0, tip - 9);
+      }
+      ctx.arcTo(0, 0, bw, 0, 13);
+      ctx.closePath();
+      ctx.shadowColor = '#15192429';
+      ctx.shadowBlur = 22;
+      ctx.shadowOffsetY = 6;
+      ctx.fillStyle = 'white';
+      ctx.fill();
+      ctx.shadowColor = 'transparent';
+      ctx.strokeStyle = '#dadbdd';
+      ctx.lineWidth = 0.8;
+      ctx.stroke();
+      ctx.font = font;
+      ctx.fillStyle = ink;
+      lines.forEach((line, i) => ctx.fillText(line, 18, 30 + i * 25));
+      ctx.font = '400 13px ' + family;
+      ctx.fillStyle = muted;
+      ctx.fillText(message.meta, 18, bh - 16);
+      ctx.restore();
+
+      // Older attachments only have a baked-in outline. Label the note itself
+      // rather than guessing a position from today's page.
+      ctx.font = '650 14px ' + family;
+      const pinWidth = Math.max(23, Math.ceil(ctx.measureText(number).width) + 12);
+      const px = clamp(bounds ? right : x, pinWidth / 2 - dx + 3, width - dx - pinWidth / 2 - 3);
+      const py = bounds ? top : y;
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.roundRect(px - pinWidth / 2, py - 12, pinWidth, 23, 7);
+      ctx.fill();
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'white';
+      ctx.fillText(number, px, py + 4);
+      ctx.font = '500 12px ' + family;
+      ctx.fillStyle = '#848486';
+      ctx.textAlign = 'left';
+      if (photo.caption) ctx.fillText(photo.caption, 0, height - margin - 13);
+      ctx.textAlign = 'right';
+      ctx.fillText('DraftPins', width - dx - margin, height - margin - 13);
+    });
+    return png(width, height);
+  }
+
+  let image;
+  if (photo) {
+    image = new Image();
+    image.src = photo.data;
+    await image.decode();
+    if (mode === 'photo') {
+      draw.push(ctx => ctx.drawImage(image, 0, 0));
+      return png(image.width, image.height, 1);
+    }
+    if (mode === 'current') return annotatedImage(image, photo.bounds, messages[0]);
+  }
+
+  let y = 24;
   const badge = '#' + number;
   measure.font = '650 14px ' + family;
   const badgeWidth = Math.ceil(measure.measureText(badge).width) + 18;
@@ -59,9 +209,6 @@ globalThis.prototypeNotesImage = async function ({ title, number, color, locatio
   y += 6;
   paragraph(location, 13, 20, 400, muted, 0, 2);
   if (photo) {
-    const image = new Image();
-    image.src = photo.data;
-    await image.decode();
     const fit = Math.min(inner / image.width, 420 / image.height);
     const w = image.width * fit, h = image.height * fit, top = y + 14;
     box(pad - 1, top - 1, inner + 2, h + 2, 10, rule);
@@ -93,14 +240,5 @@ globalThis.prototypeNotesImage = async function ({ title, number, color, locatio
     paragraph(message.meta, 12, 18, 400, muted);
   }
   text('DraftPins', width - pad - 62, y - 6, '600 12px ' + family, muted, 62);
-  const height = Math.ceil(y + 24);
-  if (height > 30000) throw new Error('对话太长，无法放进一张图片。');
-  const scale = Math.min(2, Math.floor(30000 / height));
-  const canvas = new OffscreenCanvas(width * scale, height * scale);
-  const ctx = canvas.getContext('2d');
-  ctx.scale(scale, scale);
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, width, height);
-  for (const paint of draw) paint(ctx);
-  return canvas.convertToBlob({ type: 'image/png' });
+  return png(width, Math.ceil(y + 24));
 };

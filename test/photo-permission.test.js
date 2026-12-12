@@ -46,7 +46,9 @@ test('已授权时新标签页可附图，关闭开关后撤回截图权限', { 
     return captureRegion(tab, { x: 0, y: 0, width: 140, height: 40, viewportWidth: 1280,
       viewportHeight: 720, targetX: 8, targetY: 12, targetWidth: 80, targetHeight: 20 });
   }, url);
-  assert.match(await capture(), /^data:image\/webp;base64,/);
+  const { data, bounds } = await capture();
+  assert.match(data, /^data:image\/webp;base64,/);
+  assert.deepEqual(bounds, { left: 7 / 140, top: 11 / 40, right: 89 / 140, bottom: 33 / 40 });
   await settings.evaluate(url => chrome.runtime.sendMessage({ type: 'track', url, title: 'Orders', projectId: 'personal' }), url);
   await settings.bringToFront();
   await toggle.click();

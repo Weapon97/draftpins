@@ -205,6 +205,18 @@ textarea{resize:vertical;min-height:72px;border-radius:14px}
 .thread-card{position:absolute;pointer-events:auto;display:flex;flex-direction:column;max-height:min(520px,calc(100dvh - 24px));overflow:auto;overscroll-behavior:contain}
 .card-header,.edit-form>.line{padding:9px 13px 8px 16px;border-bottom:1px solid var(--line)}
 .card-header .actions{gap:3px}
+.card-header strong{display:flex;align-items:center;gap:8px;white-space:nowrap}
+.card-header .num{color:white;background:var(--pin-color);height:23px;min-width:23px;font-size:13px}
+.copy-group{display:flex;align-items:center;background:var(--surface);border-radius:9px}
+.copy-group:has(:popover-open),.copy-group .icon-button:not(.primary):hover{background:var(--hover)}
+.copy-group .icon-button:nth-child(2){width:22px}
+.copy-group .icon-button:nth-child(2) svg{width:15px;height:15px}
+.copy-options{position:fixed;inset:auto;margin:0;padding:5px;width:min(202px,calc(100vw - 16px));max-height:calc(100dvh - 16px);border:1px solid var(--line);border-radius:14px;color:var(--ink);background:white;box-shadow:var(--shadow);pointer-events:auto}
+.copy-option{display:flex;align-items:center;gap:10px;border:0;background:none;width:100%;border-radius:9px;padding:9px 10px;font-weight:500}
+.copy-option:first-child{background:#f6f5f4}
+.copy-option:enabled:hover{background:var(--hover)}
+.copy-option svg{width:18px;height:18px}
+.copy-option>:last-child:not(:first-child){margin-left:auto;font-size:12px}
 .copy-result{background:var(--surface);color:var(--ink);font-size:13px;padding:7px 12px;text-align:center;border-radius:8px;margin:5px 8px;overflow-wrap:anywhere}
 .copy-result .link{text-decoration:underline}
 .thread-card strong,.area-composer strong,.edit-form strong{font-weight:650;font-size:16px}

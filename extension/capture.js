@@ -45,13 +45,20 @@ export async function captureRegion(tab, area) {
     ctx.strokeStyle = '#245ceb';
     ctx.lineWidth = 2;
     ctx.scale(canvas.width / width, canvas.height / visibleHeight);
-    ctx.strokeRect(area.targetX - x - 1, area.targetY - y - 1, area.targetWidth + 2, area.targetHeight + 2);
+    const left = area.targetX - x - 1, top = area.targetY - y - 1;
+    const w = area.targetWidth + 2, h = area.targetHeight + 2;
+    ctx.strokeRect(left, top, w, h);
+    // Keep the outline in the original crop's coordinate space, even after a pin moves.
+    const bounds = {
+      left: Math.max(0, left / width), top: Math.max(0, top / visibleHeight),
+      right: Math.min(1, (left + w) / width), bottom: Math.min(1, (top + h) / visibleHeight)
+    };
     for (const quality of [0.85, 0.72, 0.60]) {
       const image = await canvas.convertToBlob({ type: 'image/webp', quality });
       const prefix = 'data:image/webp;base64,';
       if (image.type !== 'image/webp' || prefix.length + 4 * Math.ceil(image.size / 3) > maxImageBytes) continue;
       const bytes = new Uint8Array(await image.arrayBuffer());
-      return prefix + btoa(String.fromCharCode(...bytes));
+      return { data: prefix + btoa(String.fromCharCode(...bytes)), bounds };
     }
     throw new Error('这张局部图超过 50 KB，未附图。');
   } finally {

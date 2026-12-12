@@ -202,9 +202,14 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
     await page.mouse.click(...coords);
   }
 
-  async function copyPng(name) {
+  const showCard = number => until(() => ui(function (n) {
+    return this.querySelector('.thread-card:not([hidden]) .card-header .num')?.textContent === String(n);
+  }, number), '未打开批注 #' + number);
+
+  async function copyPng(name, option) {
     await page.bringToFront();
-    await press('复制批注为图片');
+    if (option) await press('选择复制方式');
+    await press(option ?? '复制批注为图片');
     await show('图片已复制').catch(async error => {
       const state = await ui(function () {
         return [this.querySelector('.copy-result')?.textContent, this.querySelector('.ui').innerText,
@@ -221,7 +226,9 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
     });
     const png = Buffer.from(bytes);
     assert.equal(png.toString('ascii', 1, 4), 'PNG');
-    assert.equal(png.readUInt32BE(16), 1040);
+    assert.ok(png.readUInt32BE(16) > 0);
+    if (option === '仅复制截图') assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [480, 240]);
+    if (option === '复制整段对话') assert.equal(png.readUInt32BE(16), 1040);
     await writeFile(fileURLToPath(new URL('../test-results/' + name + '.png', import.meta.url)), png);
     await browser.clearPermissions();
     return png.readUInt32BE(20);
@@ -585,15 +592,15 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await show('只标在退款审核的表头。');
   await press('关闭', '.drawer button');
   await press('下一条批注', '.launcher button');
-  await show('批注 #3');
+  await showCard(3);
   await show('1 / 3');
   await press('回复内容', 'textarea');
   await page.keyboard.insertText('审核草稿');
   await press('上一条批注', '.launcher button');
-  await show('批注 #5');
+  await showCard(5);
   await show('3 / 3');
   await press('上一条批注', '.launcher button');
-  await show('批注 #4');
+  await showCard(4);
   await show('2 / 3');
   await page.screenshot({ path: fileURLToPath(new URL('../test-results/step-preview.png', import.meta.url)) });
   await page.locator('#scope-drawer').evaluate(sheet => {
@@ -601,12 +608,12 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
     sheet.querySelector('table').style.marginTop = '1000px';
   });
   await press('下一条批注', '.launcher button');
-  await show('批注 #5');
+  await showCard(5);
   assert.ok(await page.locator('#scope-drawer').evaluate(sheet =>
     sheet.scrollTop > 0 && sheet.querySelector('th').getBoundingClientRect().bottom <= innerHeight),
   '应滚动弹窗内部，让原本屏幕外的批注目标可见');
   await press('下一条批注', '.launcher button');
-  await show('批注 #3');
+  await showCard(3);
   assert.equal(await page.locator('#scope-drawer').evaluate(sheet => {
     sheet.style.removeProperty('overflow');
     sheet.querySelector('table').style.removeProperty('margin-top');
@@ -720,7 +727,9 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   }), [['V1', '已结算订单不能退款。', true, true], ['V1', '以财务入账时间为准。', true, true],
     ['V2', 'V2 中继续适用。', true, true]]);
   await page.screenshot({ path: preview });
-  await copyPng('share-order');
+  const orderHeight = await copyPng('share-order');
+  assert.ok(await copyPng('share-order-full', '复制整段对话') > orderHeight);
+  await copyPng('share-photo', '仅复制截图');
 
   await press('‹ 本页批注');
   assert.deepEqual(await ui(function () {
@@ -1107,6 +1116,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await show('请打开「公摊范围」弹窗');
   await press('看当时的位置 · V1', '.search-target summary');
   await until(() => ui(function () { return this.querySelector('.search-target img')?.naturalWidth > 0; }), '跨页面批注未载入其附图');
+  await copyPng('share-search');
   assert.equal(page.url(), base + '/reconcile.html#/orders');
   const destinationTab = browser.waitForEvent('page');
   await press('去所在页面');
@@ -1144,6 +1154,8 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   assert.deepEqual(prototype.threads[0].records.map(item => item.version), [1, 1, 2, 3]);
   assert.equal(prototype.threads[0].pinColor, 'purple');
   assert.equal(backup.attachments[prototype.threads[0].attachmentId], originalImage);
+  const outline = prototype.threads[0].attachmentBounds;
+  assert.ok(outline.left < outline.right && outline.top < outline.bottom);
   assert.equal(prototype.threads[0].records.some(r => r.attachmentId || r.image), false);
   assert.equal(prototype.threads[1].pinColor, undefined);
   assert.equal(prototype.threads[1].attachmentId, undefined);
@@ -1210,6 +1222,9 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   assert.ok(await ui(function () {
     return !this.querySelector('.location-photo') && this.querySelector('.conversation').textContent.includes('没有临时截图权限也能保存文字。');
   }));
+  await press('选择复制方式');
+  assert.ok(await ui(function () { return this.querySelector('.copy-options:popover-open button:disabled')?.textContent.includes('无截图'); }));
+  await page.keyboard.press('Escape');
   const textHeight = await copyPng('share-text');
   await browser.grantPermissions([], { origin: base });
   await press('复制批注为图片');
@@ -1228,10 +1243,17 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await show('删除后继续批注。');
   assert.equal(await ui(function () { return this.querySelector('.target-card .num').textContent; }), '3');
 
+  // Existing attachments predate stored outline coordinates.
+  await updatedWorker.evaluate(async key => {
+    const saved = (await chrome.storage.local.get(key))[key];
+    delete saved.threads[0].attachmentBounds;
+    await chrome.storage.local.set({ [key]: saved });
+  }, 'page:' + prototype.id);
   await page.goto(url);
   await press('本页批注 5', '.launcher button');
   await press('1', '.thread .num');
   await show('以财务入账时间为准。');
+  assert.ok(await copyPng('share-legacy') > 480);
   await press('删除整段对话');
   await page.screenshot({ path: fileURLToPath(new URL('../test-results/delete-preview.png', import.meta.url)),
     clip: await ui(function () { return this.querySelector('.drawer').getBoundingClientRect().toJSON(); }) });
@@ -1284,7 +1306,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
     clip: { x: 60, y: fees.y - 90, width: 880, height: 390 } });
   await shot('area-compose');
   await press('保存批注');
-  await show('批注 #1');
+  await showCard(1);
   await press('引用回复', '.thread-card button');
   await page.keyboard.insertText('空置房也计入。');
   await press('取消引用');
@@ -1293,8 +1315,14 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await press('发送');
   await show('空置房也计入。');
   await shot('area-thread');
+  await press('选择复制方式');
+  await show('复制整段对话');
+  await shot('copy-menu');
+  await page.keyboard.press('Escape');
+  assert.ok(await ui(function () { return !this.querySelector('.copy-options:popover-open') && !this.querySelector('.thread-card').hidden; }));
   await press(originalBody, '.conversation button.quote-text');
-  assert.ok(await copyPng('share-thread') > textHeight + 180);
+  await copyPng('share-area', '复制当前批注');
+  assert.ok(await copyPng('share-thread', '复制整段对话') > textHeight + 180);
   await press('编辑批注');
   await page.keyboard.press('ControlOrMeta+A');
   await page.keyboard.insertText(editedBody);
@@ -1373,7 +1401,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await page.keyboard.insertText('只在公摊明细内显示。');
   await press('附上截图', '.capture-option');
   await press('保存批注');
-  await show('批注 #2');
+  await showCard(2);
   await page.keyboard.press('Escape');
   await pinHasColor(2, '#1456f0');
   await dialog.evaluate(node => node.scrollTop = 410);
@@ -1463,7 +1491,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
     return [this.querySelector('.composer textarea').value, this.querySelector('.composer input').checked];
   }), ['只针对这个楼栋。', false]);
   await press('保存批注');
-  await show('批注 #3');
+  await showCard(3);
   const state = await updatedWorker.evaluate(() => chrome.storage.local.get(null));
   const route = state.registry.routes.find(item => item.url.endsWith('/expenses/guide.html'));
   const [area, , tree] = state['page:' + route.id].threads;
@@ -1497,6 +1525,8 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   assert.equal(kept.id, area.id);
   assert.equal(kept.number, area.number);
   assert.deepEqual(kept.records[0].anchor, area.records[0].anchor);
+  assert.deepEqual(kept.attachmentBounds, area.attachmentBounds);
+  await copyPng('share-moved');
   assert.equal(kept.records[0].body, undefined);
   assert.equal(kept.records[0].edits, undefined);
   assert.deepEqual(kept.records.slice(1), area.records.slice(1));

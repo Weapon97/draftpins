@@ -304,6 +304,12 @@ async function dispatch(message, sender) {
         throw new Error('截图格式或大小不正确。');
       }
       thread.attachmentId = crypto.randomUUID();
+      if (message.attachmentBounds) {
+        const { left, top, right, bottom } = message.attachmentBounds;
+        if (![left, top, right, bottom].every(n => Number.isFinite(n) && n >= 0 && n <= 1) ||
+            left >= right || top >= bottom) throw new Error('截图标注范围不正确。');
+        thread.attachmentBounds = { left, top, right, bottom };
+      }
       attachments[attachmentKey(thread.attachmentId)] = data;
     }
     await savePage(page, attachments);

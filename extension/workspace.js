@@ -1030,6 +1030,7 @@
 
   function onKey(event) {
     if (event.isComposing) return;
+    if (event.key === 'Escape' && shadow.querySelector('.copy-options:popover-open')) return;
     if (event.key === 'Escape' && (drag || !card.hidden || (!drawer.hidden && drawer.querySelector('.edit-form')))) {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -1112,12 +1113,12 @@
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       const area = captureArea(draft);
       if (!area || draft !== compose) throw new Error('当前位置不可见，未附图。');
-      const data = await send('capture-region', { area });
+      const image = await send('capture-region', { area });
       const after = captureArea(draft);
       if (draft !== compose || !after || Object.keys(area).some(key => area[key] !== after[key])) {
         throw new Error('截图时位置发生变化，未附图。');
       }
-      return data;
+      return image;
     } finally {
       ui.classList.remove('capturing');
     }
@@ -1143,7 +1144,8 @@
         }
         if (active !== generation || compose !== draft) return;
       }
-      const result = await send('record', { kind, body, anchor, threadId, version, image,
+      const result = await send('record', { kind, body, anchor, threadId, version,
+        image: image?.data, attachmentBounds: image?.bounds,
         quote: kind === 'add' ? replyQuotes.get(threadId) : undefined,
         ...(editing && { at: editing.at, revision: editing.edits?.length ?? 0 }) });
       if (active !== generation) return;
@@ -1952,34 +1954,79 @@
     return send(targetId ? 'result-image' : 'location-image', { targetId, threadId: thread.id });
   }
 
-  async function threadImage(thread, owner) {
-    const messages = messagesOf(thread).map(item => {
+  function imageTime(iso) {
+    const date = new Date(iso);
+    const day = date.toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit',
+      year: date.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' });
+    return day + ' ' + shortTime.format(date);
+  }
+
+  async function threadImage(thread, owner, mode) {
+    const first = firstMessage(thread);
+    const entries = mode === 'thread' ? messagesOf(thread) : [first];
+    const messages = entries.map(item => {
       const current = latest(item);
       return {
         body: current.body,
-        meta: versionLabel(current.version) + '  ·  ' + clock(current.at),
-        quote: item.quote && (quotedMessage(thread, item.quote)?.body ?? '引用的消息已删除')
+        meta: versionLabel(current.version) + '  ·  ' + (mode === 'current' ? imageTime(current.at) : clock(current.at)),
+        quote: mode === 'thread' && item.quote && (quotedMessage(thread, item.quote)?.body ?? '引用的消息已删除')
       };
     });
     return globalThis.prototypeNotesImage({
-      title: resultPath(owner ?? page, thread), number: thread.number, color: markColor(thread.pinColor).value,
+      mode, title: resultPath(owner ?? page, thread), number: thread.number, color: markColor(thread.pinColor).value,
       location: listLocation(placement(thread).anchor), messages,
       photo: thread.attachmentId && {
         data: await readPhoto(thread, owner?.id),
-        caption: '原位置截图  ·  ' + versionLabel(origin(thread).version)
+        bounds: thread.attachmentBounds,
+        caption: mode === 'thread' || latest(first).version !== origin(thread).version || placement(thread) !== origin(thread)
+          ? '原位置截图  ·  ' + versionLabel(origin(thread).version) : ''
       }
     });
   }
 
   function copyImageButton(thread, owner) {
-    const copy = iconButton('复制批注为图片', 'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM3 17l5-5 4 4 5-6 4 5M10 8a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0', async () => {
+    const picture = 'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM3 17l5-5 4 4 5-6 4 5M10 8a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0';
+    const group = el('div', 'copy-group');
+    const copy = iconButton('复制批注为图片', picture, () => exportImage('current'));
+    copy.title = '复制当前批注为图片';
+    const more = iconButton('选择复制方式', 'M6 9l6 6 6-6', positionMenu);
+    const menu = el('div', 'copy-options');
+    menu.popover = 'auto';
+    more.popoverTargetElement = menu;
+    for (const [mode, label, icon] of [
+      ['current', '复制当前批注', 'M8 18H6a4 4 0 0 1-4-4V8a4 4 0 0 1 4-4h12a4 4 0 0 1 4 4v6a4 4 0 0 1-4 4h-6l-5 4z'],
+      ['thread', '复制整段对话', 'M6 15 3 18v-4a3 3 0 0 1-2-3V6a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v1M11 9h9a3 3 0 0 1 3 3v4a3 3 0 0 1-3 3v3l-4-3h-5a3 3 0 0 1-3-3v-4a3 3 0 0 1 3-3Z'],
+      ['photo', '仅复制截图', picture]
+    ]) {
+      const item = button(label, () => exportImage(mode), 'copy-option');
+      item.prepend(iconFor(icon));
+      if (mode === 'current') item.append(iconFor('M5 12l5 5L20 7'));
+      if (mode === 'photo' && !thread.attachmentId) {
+        item.disabled = true;
+        item.append(el('span', '', '无截图'));
+      }
+      menu.append(item);
+    }
+    group.append(copy, more, menu);
+    return group;
+
+    function positionMenu() {
+      const rect = more.getBoundingClientRect();
+      menu.style.left = Math.max(8, Math.min(innerWidth - 210, rect.right - 180)) + 'px';
+      const above = innerHeight - rect.bottom < 148 && rect.top > innerHeight - rect.bottom;
+      menu.style.top = above ? 'auto' : rect.bottom + 6 + 'px';
+      menu.style.bottom = above ? innerHeight - rect.top + 6 + 'px' : 'auto';
+    }
+
+    async function exportImage(mode) {
+      if (menu.matches(':popover-open')) menu.hidePopover();
       const header = copy.closest('.line');
       header.parentElement.querySelector('.copy-result')?.remove();
       const feedback = el('div', 'copy-result', '正在生成图片…');
       feedback.setAttribute('role', 'status');
       header.after(feedback);
-      copy.disabled = true;
-      const png = threadImage(thread, owner);
+      more.disabled = copy.disabled = true;
+      const png = threadImage(thread, owner, mode);
       try {
         // Start the write within the click, before waiting for the saved attachment.
         await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
@@ -2000,10 +2047,9 @@
           feedback.textContent = '图片生成失败：' + error.message;
         }
       } finally {
-        copy.disabled = false;
+        more.disabled = copy.disabled = false;
       }
-    });
-    return copy;
+    }
   }
 
   function appendPhoto(target, thread, targetId) {
@@ -2202,7 +2248,11 @@
     tools.append(copyImageButton(thread), editButton(thread),
       iconButton('在侧栏打开', 'M3 5h18v14H3zM15 5v14', () => openThread(thread.id)),
       closeButton(closeDrawer));
-    header.append(el('strong', '', '批注 #' + thread.number), tools);
+    const title = el('strong', '', '批注');
+    const badge = el('span', 'num', thread.number);
+    tint(badge, thread.pinColor);
+    title.prepend(badge);
+    header.append(title, tools);
     card.append(header, conversation(thread), editor((body, form) => record('add', body, null, form), thread.id), status);
     const match = matches.get(thread.id);
     const rect = match?.rect?.();
