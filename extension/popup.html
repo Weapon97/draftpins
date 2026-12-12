@@ -71,13 +71,24 @@
         <p id="agent-access"></p>
         <details id="agent-install">
           <summary>连接 AI 客户端</summary>
-          <p class="hint">把配置粘贴到客户端设置并重启。首次连接时会自动下载 DraftPins MCP，需要 Node.js 22 或更新版本。</p>
-          <p class="hint">配置含私人密钥，请勿分享。</p>
-          <div class="agent-buttons">
-            <button id="agent-config" class="secondary">复制 Codex 配置</button>
-            <button id="agent-json" class="secondary">复制 JSON</button>
+          <div class="agent-config-row">
+            <select id="agent-client" aria-label="AI 客户端" aria-describedby="agent-destination">
+              <option value="codex">Codex</option>
+              <option value="cursor">Cursor</option>
+              <option value="claude">Claude Code</option>
+              <option value="copilot">VS Code · Copilot</option>
+              <option value="json">其他（通用 JSON）</option>
+            </select>
+            <button id="agent-config" class="primary" type="button">复制配置</button>
           </div>
+          <p class="hint" id="agent-destination"></p>
+          <details id="agent-merge" hidden>
+            <summary>已有配置？合并后复制</summary>
+            <p class="hint">把原文件全文粘贴到下方。插件只在本机更新 draftpins，将合并结果复制到剪贴板，不保存原文。</p>
+            <input id="agent-paste" aria-label="粘贴原配置并复制合并结果" placeholder="在这里粘贴原配置" autocomplete="off" readonly>
+          </details>
           <p class="hint" id="agent-feedback" role="status"></p>
+          <p class="hint">需 Node.js 22+。配置含密钥，请勿分享。</p>
         </details>
         <div class="agent-buttons">
           <button id="agent-retry">重新连接</button>

@@ -12,9 +12,14 @@
 
 **请优先复制插件生成的配置**，里面已填好密钥。下方示例仅供对照，`~` 表示你的用户主目录。不要把密钥发到聊天里或提交到代码库。
 
+使用 JSON 的客户端，选好名称后按文件内容操作：
+
+- **新文件**：点「复制新配置」，整段粘贴并保存。
+- **已有配置**：复制原文件全文，在插件里展开「已有配置？合并后复制」，粘贴到输入框。看到「已合并并复制」后，将剪贴板里的完整配置粘贴回原文件并保存。插件只在本机处理标准 JSON，更新 `mcpServers.draftpins`，保留其他设置。
+
 ### Codex
 
-点「复制 Codex 配置」，粘贴到 [Codex 用户配置](https://developers.openai.com/codex/mcp/) `~/.codex/config.toml`。如果已经配过 DraftPins，替换对应的两段即可，不要重复添加。
+选「Codex」，点「复制配置」，粘贴到 [Codex 用户配置](https://developers.openai.com/codex/mcp/) `~/.codex/config.toml` 末尾。如果已经配过 DraftPins，替换对应的两段即可，不要重复添加。
 
 ```toml
 [mcp_servers.draftpins]
@@ -27,7 +32,7 @@ DRAFTPINS_KEY = "<插件生成的密钥>"
 
 ### Cursor
 
-点「复制 JSON」，打开或新建 [Cursor 全局配置](https://cursor.com/docs/context/mcp) `~/.cursor/mcp.json`。新文件可以整段粘贴；已有 `mcpServers` 时，只把 `"draftpins": { … }` 加到其他服务旁边，用逗号分隔。保存后在 Cursor 的 MCP 设置里确认 `draftpins` 已启用。
+选「Cursor」，打开或新建 [Cursor 全局配置](https://cursor.com/docs/context/mcp) `~/.cursor/mcp.json`。保存后在 Cursor 的 MCP 设置里确认 `draftpins` 已启用。
 
 ```json
 {
@@ -43,15 +48,15 @@ DRAFTPINS_KEY = "<插件生成的密钥>"
 
 ### Claude Code
 
-点「复制 JSON」。格式与 [Cursor 示例](#cursor)相同，文件位置不同：
+选「Claude Code」。格式与 [Cursor 示例](#cursor)相同，文件位置不同：
 
 1. 退出 Claude Code，打开[用户配置](https://code.claude.com/docs/en/mcp) `~/.claude.json`，不是 `~/.claude/settings.json`。
-2. 如果文件里没有顶层 `mcpServers`，把复制内容中的 `"mcpServers": { … }` 加到最外层对象里。已有这个字段时，只合并里面的 `"draftpins": { … }`。**保留其他设置，不要覆盖整个文件。**
+2. 文件有内容时，用「已有配置？合并后复制」，再把合并结果粘贴回去。不要用「复制新配置」覆盖已有设置。
 3. 重新启动 Claude Code，输入 `/mcp`，查看 `draftpins` 的连接状态。这份配置对当前用户的所有项目生效。
 
 ### VS Code
 
-使用 GitHub Copilot 时，点「复制 JSON」，合并到 [Copilot 全局配置](https://code.visualstudio.com/docs/agents/reference/mcp-configuration) `~/.copilot/mcp-config.json`。如果设置过 `COPILOT_HOME`，改用该目录下的 `mcp-config.json`。在 `draftpins` 下补上 `type` 和 `tools`，与 `command` 同级：
+选「VS Code · Copilot」，插件会自动填好 `type` 和 `tools`。保存到 [Copilot 全局配置](https://code.visualstudio.com/docs/agents/reference/mcp-configuration) `~/.copilot/mcp-config.json`。如果设置过 `COPILOT_HOME`，改用该目录下的 `mcp-config.json`。
 
 ```json
 {

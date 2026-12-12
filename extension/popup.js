@@ -275,26 +275,90 @@ $('agent-form').addEventListener('submit', async event => {
 });
 $('agent-retry').addEventListener('click', () => agentAction('agent-reconnect'));
 $('agent-disable').addEventListener('click', () => agentAction('agent-disable'));
-for (const id of ['agent-json', 'agent-config']) {
-  $(id).addEventListener('click', async () => {
-    try {
-      const { agentGrant } = await chrome.storage.local.get('agentGrant');
-      if (!agentGrant) throw new Error('请重新授权。');
-      const command = 'npx';
-      const args = ['-y', '--prefer-online', 'draftpins-mcp@latest'];
-      const env = { DRAFTPINS_KEY: agentGrant.key };
-      const config = id === 'agent-json' ? JSON.stringify({ mcpServers: { draftpins: { command, args, env } } }, null, 2)
-        : `[mcp_servers.draftpins]
+const agentClient = $('agent-client');
+const destinations = {
+  codex: '添加到 ~/.codex/config.toml，再重启 Codex。已有 DraftPins 时替换原来的两段。',
+  cursor: '保存到 ~/.cursor/mcp.json，再在 Cursor 的 MCP 设置里启用 DraftPins。',
+  claude: '退出 Claude Code 后保存到 ~/.claude.json。重启后输入 /mcp 查看状态。',
+  copilot: '保存到 ~/.copilot/mcp-config.json。在命令面板运行 MCP: List Servers 启动。',
+  json: '适用于使用 mcpServers 的客户端。保存到客户端的个人 MCP 设置后重启。'
+};
+function showAgentClient() {
+  feedback.textContent = '';
+  $('agent-destination').textContent = destinations[agentClient.value];
+  $('agent-config').textContent = agentClient.value === 'codex' ? '复制配置' : '复制新配置';
+  $('agent-merge').hidden = agentClient.value === 'codex';
+  $('agent-merge').open = false;
+}
+// Switching to the editor to copy an existing file closes the browser popup.
+const lastClient = localStorage.getItem('agentClient');
+if (Object.hasOwn(destinations, lastClient)) agentClient.value = lastClient;
+agentClient.addEventListener('change', () => {
+  localStorage.setItem('agentClient', agentClient.value);
+  showAgentClient();
+});
+showAgentClient();
+
+function agentConfig(client, key, original) {
+  const command = 'npx';
+  const args = ['-y', '--prefer-online', 'draftpins-mcp@latest'];
+  const env = { DRAFTPINS_KEY: key };
+  if (client === 'codex') return `[mcp_servers.draftpins]
 command = "${command}"
 args = ${JSON.stringify(args)}
 
 [mcp_servers.draftpins.env]
-DRAFTPINS_KEY = "${agentGrant.key}"`;
-      await navigator.clipboard.writeText(config);
-      feedback.textContent = '已复制。' + (id === 'agent-json' ? '请粘贴到 MCP 客户端设置。' : '请添加到 ~/.codex/config.toml。');
-    } catch (error) { feedback.textContent = '无法复制：' + error.message; }
-  });
+DRAFTPINS_KEY = "${key}"`;
+
+  let config = {};
+  if (original !== undefined) {
+    // Never echo parse errors: they may include a fragment of another server's key.
+    try {
+      config = JSON.parse(original, (_, value) => {
+        if (typeof value === 'number' && (!Number.isFinite(value) ||
+            (Number.isInteger(value) && !Number.isSafeInteger(value)))) {
+          throw new RangeError();
+        }
+        return value;
+      });
+    } catch (error) {
+      if (error instanceof RangeError) throw new Error('配置包含无法安全保留的数字或层级过深，请手动合并。');
+      throw new Error('无法合并。请粘贴完整的标准 JSON，不含注释或尾逗号。');
+    }
+    const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+    if (!isObject(config) || ('mcpServers' in config && !isObject(config.mcpServers))) {
+      throw new Error('无法合并。配置和 mcpServers 都应是 JSON 对象。');
+    }
+  }
+  config.mcpServers ??= {};
+  config.mcpServers.draftpins = client === 'copilot'
+    ? { type: 'stdio', command, args, env, tools: ['*'] }
+    : { command, args, env };
+  return JSON.stringify(config, null, 2);
 }
+
+async function copyAgentConfig(original) {
+  const client = agentClient.value;
+  feedback.textContent = '';
+  feedback.classList.remove('error');
+  try {
+    const { agentGrant } = await chrome.storage.local.get('agentGrant');
+    if (!agentGrant) throw new Error('请重新授权。');
+    const config = agentConfig(client, agentGrant.key, original);
+    await navigator.clipboard.writeText(config);
+    if (original !== undefined) feedback.textContent = '已合并并复制，粘贴回原文件后保存。';
+    else if (client === 'codex') feedback.textContent = '已复制 Codex 配置。';
+    else feedback.textContent = '已复制。仅新文件可直接粘贴，已有配置请先合并。';
+  } catch (error) {
+    feedback.classList.add('error');
+    feedback.textContent = error.message;
+  }
+}
+$('agent-config').addEventListener('click', () => copyAgentConfig());
+$('agent-paste').addEventListener('paste', event => {
+  event.preventDefault();
+  void copyAgentConfig(event.clipboardData.getData('text/plain'));
+});
 
 $('export').addEventListener('click', async () => {
   $('export').disabled = true;

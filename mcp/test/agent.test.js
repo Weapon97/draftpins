@@ -59,22 +59,59 @@ test('DraftPins: stdio MCP 与真实插件的授权、双向批注和撤销', { 
   await shot('agent-setup');
   await popup.locator('#agent-save').click();
   await popup.locator('#agent-connected').waitFor();
-  await shot('agent-config');
   const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
   const args = ['-y', '--prefer-online', pkg.name + '@latest'];
-  await popup.locator('#agent-config').click();
-  await popup.getByText('已复制。请添加到', { exact: false }).waitFor();
-  assert.ok(await popup.evaluate(async args => {
-    const toml = await navigator.clipboard.readText();
-    return toml.includes('command = "npx"') && toml.includes('args = ' + JSON.stringify(args));
-  }, args));
-  await popup.locator('#agent-json').click();
-  await popup.getByText('已复制。请粘贴到', { exact: false }).waitFor();
-  assert.ok(await popup.evaluate(async args => {
-    const { draftpins } = JSON.parse(await navigator.clipboard.readText()).mcpServers;
-    return draftpins.command === 'npx' && JSON.stringify(draftpins.args) === JSON.stringify(args);
-  }, args));
   const grant = await worker.evaluate(async () => (await chrome.storage.local.get('agentGrant')).agentGrant);
+  const selector = popup.locator('#agent-client');
+  const clipboard = () => popup.evaluate(() => navigator.clipboard.readText());
+  assert.equal(await selector.inputValue(), 'codex');
+  assert.ok(await popup.locator('#agent-merge').isHidden());
+  await popup.locator('#agent-config').click();
+  await popup.getByText('已复制 Codex 配置。').waitFor();
+  const toml = await clipboard();
+  assert.ok(toml.includes('command = "npx"') && toml.includes('args = ' + JSON.stringify(args)));
+  assert.ok(toml.includes('DRAFTPINS_KEY = "' + grant.key + '"'));
+  const serverConfig = { command: 'npx', args, env: { DRAFTPINS_KEY: grant.key } };
+  for (const [id, destination] of [['cursor', '.cursor/mcp.json'], ['copilot', '.copilot/mcp-config.json'],
+    ['json', 'mcpServers'], ['claude', '.claude.json']]) {
+    await selector.selectOption(id);
+    assert.ok((await popup.locator('#agent-destination').innerText()).includes(destination));
+    assert.equal(await popup.locator('#agent-feedback').textContent(), '');
+    await popup.locator('#agent-config').click();
+    await popup.getByText('已复制。仅新文件', { exact: false }).waitFor();
+    const draftpins = id === 'copilot' ? { ...serverConfig, type: 'stdio', tools: ['*'] } : serverConfig;
+    assert.deepEqual(JSON.parse(await clipboard()), { mcpServers: { draftpins } });
+  }
+  await page.bringToFront();
+  await popup.reload();
+  await popup.locator('#tracked').waitFor();
+  await popup.bringToFront();
+  await popup.locator('#agent > summary').click();
+  await selector.waitFor();
+  assert.equal(await selector.inputValue(), 'claude');
+  await shot('agent-config');
+  await popup.locator('#agent-merge > summary').click();
+  await shot('agent-merge');
+  const paste = async text => {
+    await popup.evaluate(text => navigator.clipboard.writeText(text), text);
+    await popup.locator('#agent-paste').press('ControlOrMeta+v');
+  };
+  const existing = { theme: 'dark', mcpServers: { local: { command: 'local' }, draftpins: { command: 'old' } } };
+  await paste(JSON.stringify(existing));
+  await popup.getByText('已合并并复制', { exact: false }).waitFor();
+  assert.deepEqual(JSON.parse(await clipboard()), { ...existing, mcpServers: { ...existing.mcpServers, draftpins: serverConfig } });
+  assert.equal(await popup.locator('#agent-paste').inputValue(), '');
+  const invalid = '{"key":"private-value",}';
+  await paste(invalid);
+  await popup.getByText('无法合并', { exact: false }).waitFor();
+  assert.equal(await clipboard(), invalid);
+  assert.ok(!(await popup.locator('body').innerText()).includes('private-value'));
+  await paste('{"theme":"light"}');
+  await popup.getByText('已合并并复制', { exact: false }).waitFor();
+  assert.deepEqual(JSON.parse(await clipboard()), { theme: 'light', mcpServers: { draftpins: serverConfig } });
+  await paste('{"mcpServers":[]}');
+  await popup.getByText('配置和 mcpServers', { exact: false }).waitFor();
+  assert.equal(await clipboard(), '{"mcpServers":[]}');
   assert.ok(!JSON.stringify(await request({ type: 'export' })).includes(grant.key));
 
   async function start(key) {

@@ -58,18 +58,23 @@ DraftPins 是一个本地优先的 Chrome 扩展，用来批注在线 HTML 原�
 
 1. 在已开启批注的原型页，点 **DraftPins → Agent 协作**。建议先选「仅当前页」。选整个分组时，之后移入该组的页面也会授权。
 2. 只想搜历史批注、查版本？保持默认即可。想让 Agent 审阅并标注？同时勾选[「允许查看当前页面」和「允许写批注和回复」](docs/agent-setup.png)。读取已有附图需要另外勾选。
-3. 点「授权并生成配置」，展开[「连接 AI 客户端」](docs/agent-config.png)，按下表选择复制按钮。**配置里有私人密钥，请贴到本机用户设置，不要贴到聊天框或提交到仓库。**
+3. 点「授权并生成配置」，展开[「连接 AI 客户端」](docs/agent-config.png)，选你正在用的客户端。插件会记住你的选择，自动填好启动参数和密钥。**配置含私人密钥，不要贴到聊天框或提交到仓库。**
 
-### 选一个客户端
+### 把配置放到哪里？
 
-| 客户端 | 在插件里点 | 配置放在哪里 |
+| 客户端 | 用户配置文件 | 操作 |
 | --- | --- | --- |
-| [Codex](mcp/README.md#codex) | 复制 Codex 配置 | 加到 `~/.codex/config.toml`。已有 DraftPins 时替换原来的两段配置。 |
-| [Cursor](mcp/README.md#cursor) | 复制 JSON | 打开或新建 `~/.cursor/mcp.json`。新文件可整段粘贴。 |
-| [Claude Code](mcp/README.md#claude-code) | 复制 JSON | 合并到 `~/.claude.json` 顶层的 `mcpServers`，保留文件中其他设置。启动后输入 `/mcp` 查看状态。 |
-| [VS Code · GitHub Copilot](mcp/README.md#vs-code) | 复制 JSON | 使用 Copilot 全局配置 `~/.copilot/mcp-config.json`，按示例补上 `type` 和 `tools`。 |
+| [Codex](mcp/README.md#codex) | `~/.codex/config.toml` | 点「复制配置」，追加到文件末尾。已配过 DraftPins 时替换原来的两段。 |
+| [Cursor](mcp/README.md#cursor) | `~/.cursor/mcp.json` | 保存后在 Cursor 的 MCP 设置里启用 DraftPins。 |
+| [Claude Code](mcp/README.md#claude-code) | `~/.claude.json` | 先退出 Claude Code 再保存。重启后输入 `/mcp` 查看状态。 |
+| [VS Code · Copilot](mcp/README.md#vs-code) | `~/.copilot/mcp-config.json` | 保存后在命令面板运行 `MCP: List Servers` 启动 DraftPins。 |
 
-表中的 `~` 代表你的用户主目录。使用 JSON 时，如果已有 `mcpServers`，只把 `"draftpins": { … }` 加到其他服务旁边，用逗号分隔。[查看完整 TOML 和 JSON 示例](mcp/README.md#连接客户端)。
+`~` 代表你的用户主目录。对于后三种客户端，不用自己改 JSON：
+
+- **文件为空或不存在**：点「复制新配置」，整段粘贴并保存。
+- **文件已有内容**：复制原文件全文，展开插件里的[「已有配置？合并后复制」](docs/agent-merge.png)，粘贴到输入框。看到「已合并并复制」后，回到原文件，全选、粘贴、保存。插件只在本机处理标准 JSON，更新 `mcpServers.draftpins`，保留其他服务和设置。
+
+其他使用 `mcpServers` 的客户端，选「其他（通用 JSON）」。[查看完整 TOML 和 JSON 示例](mcp/README.md#连接客户端)。
 
 ### 确认连上了
 
