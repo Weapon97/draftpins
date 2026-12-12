@@ -31,12 +31,11 @@ globalThis.prototypeNotesInspection = ({ anchors, activeModal, getHost, getUI })
   }
 
   function visibleBox(node, rect, bounds) {
+    if (!rect) return null;
     const box = clip(rect, bounds);
     if (!box || node.closest('[inert],[aria-hidden=true],[hidden]') ||
         !node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return null;
-    const top = document.elementsFromPoint(box.x + box.width / 2, box.y + box.height / 2)
-      .find(item => item !== getHost());
-    return top && (node.contains(top) || top.contains(node)) ? box : null;
+    return anchors.visibleAt(node, box.x + box.width / 2, box.y + box.height / 2, getHost()) ? box : null;
   }
 
   function state(node) {

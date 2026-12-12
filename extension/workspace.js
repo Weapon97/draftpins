@@ -697,8 +697,12 @@
       [left + 1, bottom - 1], [right - 1, bottom - 1]
     ];
     for (const [x, y] of points) {
+      let front;
       for (const element of document.elementsFromPoint(x, y)) {
         if (element === host || (modal && !modal.contains(element))) continue;
+        // Cells moving behind a frozen column must not displace its pins.
+        front ??= element;
+        if (!element.contains(front)) continue;
         if (!boxesByElement.has(element)) {
           const boxes = element.matches(pageControls) ? [...element.getClientRects()] : [];
           for (const node of element.childNodes) {
@@ -714,13 +718,17 @@
     return false;
   }
 
-  function pinTip(box, target, direction) {
+  function pinTip(box, target, direction, node) {
     const horizontal = direction === 'left' || direction === 'right';
     const inset = 0.5 + pinCorner + pinTipHalfWidth;
     const start = horizontal ? Math.max(box.top + inset, target.top) : Math.max(box.left + inset, target.left);
     const end = horizontal ? Math.min(box.bottom - inset, target.bottom) : Math.min(box.right - inset, target.right);
     if (end < start) return null;
     const center = (start + end) / 2;
+    // A partially covered label can still take a pin on an exposed edge.
+    const x = horizontal ? (direction === 'right' ? target.left + 0.5 : target.right - 0.5) : center;
+    const y = horizontal ? center : (direction === 'down' ? target.top + 0.5 : target.bottom - 0.5);
+    if (!anchors.visibleAt(node, x, y, host)) return null;
     const offset = center - (horizontal ? box.top : box.left);
     // Reserve the tip's footprint as well as the numbered body.
     const reach = pinTipDepth + 1;
@@ -733,7 +741,7 @@
     return { offset, direction, bounds };
   }
 
-  function placePin(rect, width, height, occupied, boxesByElement, range, layerBounds, area) {
+  function placePin(node, rect, width, height, occupied, boxesByElement, range, layerBounds, area) {
     const inset = 4;
     const maxLeft = innerWidth - width - inset, maxTop = innerHeight - height - inset;
     const alignLeft = Math.max(inset, Math.min(maxLeft, rect.left));
@@ -758,7 +766,7 @@
       for (const [direction, x, y] of positions) {
         if (x < inset || y < inset || x > maxLeft || y > maxTop) continue;
         const box = { left: x, top: y, right: x + width, bottom: y + height };
-        const tip = pinTip(box, rect, direction);
+        const tip = pinTip(box, rect, direction, node);
         if (!tip || [box, tip.bounds].some(part =>
           (layerBounds && (part.left < layerBounds.left || part.right > layerBounds.right ||
             part.top < layerBounds.top || part.bottom > layerBounds.bottom)) ||
@@ -787,17 +795,31 @@
     ].filter(Boolean).join(' ');
   }
 
+  function visibleTarget(match) {
+    if (!match?.node?.isConnected || !inLayer(match.node)) return null;
+    const box = match.rect();
+    const rect = box && viewportRect(box);
+    if (!rect) return null;
+    const text = match.labelRect?.();
+    let label;
+    if (text?.width && text.height) {
+      label = viewportRect(text, rect);
+      if (!label) return null;
+    }
+    const edge = label ?? rect;
+    if (!anchors.visibleAt(match.node, edge.left + edge.width / 2, edge.top + edge.height / 2, host)) return null;
+    return { node: match.node, rect, label };
+  }
+
   function positionPins() {
     const targets = [];
     for (const [id, pin] of pinsById) {
-      const target = matches.get(id);
-      const rect = !markersHidden && target?.node?.isConnected && inLayer(target.node) ? target.rect() : null;
       const filtered = panel && view === 'threads'
         ? !matchesFilters(pin.thread) || (filterStatus === 'all' && Boolean(pin.thread.resolution))
         : Boolean(pin.thread.resolution);
-      pin.hidden = filtered || !rect || !rect.width || !rect.height || rect.bottom < 0 || rect.top > innerHeight ||
-        rect.right < 0 || rect.left > innerWidth || Boolean(pick || compose);
-      if (!pin.hidden) targets.push({ pin, rect, label: target.labelRect?.() });
+      const target = !markersHidden && !filtered && !pick && !compose && visibleTarget(matches.get(id));
+      pin.hidden = !target;
+      if (target) targets.push({ pin, ...target });
     }
     if (targets.length) {
       const occupied = [drawer, launcher, banner].filter(surface => !surface.hidden)
@@ -805,12 +827,10 @@
       const boxesByElement = new Map();
       const range = document.createRange();
       const layerBounds = modal?.getBoundingClientRect();
-      const positions = targets.map(({ pin, rect, label }) => {
+      const positions = targets.map(({ pin, node, rect, label }) => {
         const { width, height } = pin.getBoundingClientRect();
-        const fit = edge => placePin(edge, width, height, occupied, boxesByElement, range, layerBounds, pin.classList.contains('area-pin'));
-        const useLabel = label && label.width > 0 && label.height > 0 && label.left >= rect.left &&
-          label.right <= rect.right && label.top >= rect.top && label.bottom <= rect.bottom;
-        const placement = (useLabel ? fit(label) : null) ?? fit(rect);
+        const fit = edge => placePin(node, edge, width, height, occupied, boxesByElement, range, layerBounds, pin.classList.contains('area-pin'));
+        const placement = (label && fit(label)) ?? fit(rect);
         if (placement) occupied.push(placement.box, placement.tip.bounds);
         return { pin, placement };
       });
@@ -828,9 +848,8 @@
     if (compose) {
       positionComposer();
     } else if (!pick && highlight) {
-      const match = matches.get(highlight);
       const thread = page.threads.find(item => item.id === highlight);
-      const rect = match?.node?.isConnected ? match.rect() : null;
+      const rect = visibleTarget(matches.get(highlight))?.rect;
       drawOutline(rect, thread?.pinColor);
       if (!card.hidden && rect) positionFloating(card, rect, pinsById.get(highlight));
     }
@@ -1003,7 +1022,7 @@
       pickHint.textContent = '只能在当前弹窗里框选';
       return;
     }
-    const rect = compose && resizeRect(compose.rect());
+    const rect = compose && viewportRect(compose.rect());
     drag = { id: event.pointerId, layer, clientX, clientY,
       x: rect ? (corner.includes('w') ? rect.right : rect.left) : clientX,
       y: rect ? (corner.includes('n') ? rect.bottom : rect.top) : clientY };
@@ -1135,7 +1154,7 @@
       const anchor = anchors.identify(event.target, modal);
       const target = anchor ? anchors.elementMatch(anchor, modal) : null;
       const clicked = event.target;
-      choose(anchor, target?.rect ?? (() => clicked.getBoundingClientRect()));
+      choose(anchor, target?.fullRect ?? (() => clicked.getBoundingClientRect()));
     }
   }
 
@@ -1196,7 +1215,7 @@
     }
     if (match.reveal) match.reveal();
     else match.node.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
-    openComposer({ anchor: placement(thread).anchor, rect: match.fullRect ?? match.rect, move: true, adjusting: true });
+    openComposer({ anchor: placement(thread).anchor, rect: match.fullRect, move: true, adjusting: true });
   }
 
   function captureArea(draft) {
@@ -2032,19 +2051,18 @@
     surface.style.top = y + 'px';
   }
 
-  function resizeRect(rect) {
-    const layer = modal?.getBoundingClientRect();
-    const left = Math.max(0, layer?.left ?? 0, rect.left);
-    const top = Math.max(0, layer?.top ?? 0, rect.top);
-    const right = Math.min(innerWidth, layer?.right ?? innerWidth, rect.right);
-    const bottom = Math.min(innerHeight, layer?.bottom ?? innerHeight, rect.bottom);
+  function viewportRect(rect, bounds = modal?.getBoundingClientRect()) {
+    const left = Math.max(0, bounds?.left ?? 0, rect.left);
+    const top = Math.max(0, bounds?.top ?? 0, rect.top);
+    const right = Math.min(innerWidth, bounds?.right ?? innerWidth, rect.right);
+    const bottom = Math.min(innerHeight, bounds?.bottom ?? innerHeight, rect.bottom);
     return right > left && bottom > top ? new DOMRect(left, top, right - left, bottom - top) : null;
   }
 
   function positionComposer() {
     const rect = compose.rect();
     const resizable = compose.anchor.kind !== 'quote';
-    const selection = resizable ? resizeRect(rect) : rect;
+    const selection = resizable ? viewportRect(rect) : rect;
     drawOutline(selection, null, resizable);
     if (compose.move || compose.link || compose.anchor.kind === 'area' ||
         (resizable && rect.bottom + composer.offsetHeight + 20 > innerHeight && rect.top < composer.offsetHeight + 20)) {
@@ -2669,8 +2687,7 @@
     appendLocations(card, thread);
     appendResolution(card, thread);
     card.append(conversation(thread), editor((body, form) => record('add', body, null, form), thread.id), status);
-    const match = matches.get(thread.id);
-    const rect = match?.rect?.();
+    const rect = visibleTarget(matches.get(thread.id))?.rect;
     if (rect) positionFloating(card, rect, pinsById.get(thread.id));
   }
 

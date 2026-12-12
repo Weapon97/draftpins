@@ -626,6 +626,40 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   assert.equal(await ui(function () { return this.querySelector('.thread-card textarea').value; }), '审核草稿');
   await page.keyboard.press('Escape');
   const sheetHTML = await page.locator('#scope-drawer').evaluate(node => node.outerHTML);
+
+  // The same header carries an element pin and a text pin. Its coordinates
+  // remain inside the dialog even after it leaves the table's scrollport.
+  await page.locator('#scope-drawer table').evaluate(table => {
+    const viewport = document.createElement('div');
+    viewport.className = 'table-viewport';
+    viewport.style.cssText = 'margin-left:160px;width:340px;overflow:auto';
+    table.before(viewport);
+    viewport.append(table);
+    table.style.cssText = 'width:800px;table-layout:fixed;border-spacing:0;text-align:left';
+    table.querySelector('th div').style.width = '110px';
+    table.querySelector('tr').insertAdjacentHTML('afterbegin',
+      '<th style="width:120px;position:sticky;left:0;background:white;z-index:1">固定列</th>');
+  });
+  const tableViewport = page.locator('.table-viewport');
+  const headerHidden = hidden => ui(function (hidden) {
+    return ['4', '5'].every(n => this.querySelector(`.pin[aria-label="批注 ${n}"]`).hidden === hidden) &&
+      this.querySelector('.focus-mark').hidden === hidden;
+  }, hidden);
+  await pinHasColor(4, '#1456f0');
+  await pinHasColor(5, '#1456f0');
+  await press('批注 5', '.pin');
+  await showCard(5);
+  await tableViewport.evaluate(node => node.scrollLeft = 240);
+  await until(() => headerHidden(true), '控件、划词标记和高亮不应跟着表头滚到表格外');
+  await tableViewport.evaluate(node => node.scrollLeft = 0);
+  await until(() => headerHidden(false), '滚回原处后标记和高亮应自动恢复');
+  await tableViewport.evaluate(node => node.scrollLeft = 120);
+  await until(() => headerHidden(true), '被固定列遮住的表头不应显示标记和高亮');
+  await press('上一条批注', '.launcher button');
+  await showCard(4);
+  await until(() => headerHidden(false), '切换批注应把表头滚回可见位置');
+  await page.keyboard.press('Escape');
+
   await page.locator('#scope-drawer').evaluate(node => node.remove());
   await press('本页批注 5', '.launcher button');
   await show('打开「退款审核」后可定位');

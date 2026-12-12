@@ -34,6 +34,13 @@
     return layer === undefined || node.closest(modalBoundary) === layer;
   }
 
+  // Frozen columns and sticky headers can cover content inside a scrollport.
+  // Ignore our own overlay, but not a sibling painted over the target.
+  function visibleAt(node, x, y, host) {
+    const top = document.elementsFromPoint(x, y).find(item => item !== host);
+    return top && (node.contains(top) || top.contains(node));
+  }
+
   function identify(target, layer) {
     const element = [controls, blocks, 'img,svg'].map(selector => target.closest(selector))
       .find(node => node && (!layer || layer.contains(node)));
@@ -74,7 +81,7 @@
     if (matches.length !== 1) return { reason: matches.length > 1 ? 'ambiguous' : 'missing' };
     const node = matches[0];
     if (!visible(node)) return { reason: 'hidden' };
-    const match = { node, rect: () => node.getBoundingClientRect() };
+    const match = clippedMatch(node, layer, () => node.getBoundingClientRect(), false);
     // A cell can be much wider than its label. Keep the cell as the stored
     // target, but offer the actual lettering as an edge for the numbered pin.
     if (node.closest('td,th,[role="columnheader"],[role="rowheader"],[role="cell"],[role="gridcell"]')) {
@@ -132,7 +139,7 @@
         for (let i = 0; i < match[0].length; i++) map.push(match.index + i);
       }
     }
-    return { text: tokens.join(''), map, nodes, raw };
+    return { text: tokens.join(''), map, nodes, raw, layer };
   }
 
   function quoteFrom(selection, layer) {
@@ -171,15 +178,11 @@
     const from = nodes.find(item => item.start <= start && start < item.end);
     const to = nodes.find(item => item.start <= end && end < item.end);
     if (!(from && to)) return { reason: 'missing' };
-    return {
-      node: from.node.parentElement,
-      rect: () => {
-        const range = document.createRange();
-        range.setStart(from.node, start - from.start);
-        range.setEnd(to.node, end - to.start + 1);
-        return range.getClientRects()[0] ?? range.getBoundingClientRect();
-      }
-    };
+    const range = document.createRange();
+    range.setStart(from.node, start - from.start);
+    range.setEnd(to.node, end - to.start + 1);
+    return clippedMatch(from.node.parentElement, index.layer,
+      () => range.getClientRects()[0] ?? range.getBoundingClientRect(), true);
   }
 
   // A marquee can span unrelated cells. Measure it against their smallest
@@ -227,6 +230,38 @@
       width: box.width, height: box.height };
   }
 
+  // Keep the full target for editing and navigation. Only its visible part can
+  // carry a pin. A node clips its own text and regions, not its own border box.
+  function clippedMatch(node, layer, fullRect, content) {
+    const clips = [];
+    for (let parent = node; parent && parent !== document.documentElement; parent = parent.parentElement) {
+      const style = getComputedStyle(parent);
+      if (parent !== node || content || parent === layer) {
+        const x = parent === layer || style.overflowX !== 'visible';
+        const y = parent === layer || style.overflowY !== 'visible';
+        if (x || y) clips.push({ parent, x, y });
+      }
+      if (parent === layer || style.position === 'fixed') break;
+    }
+    function rect() {
+      let { left, top, right, bottom } = fullRect();
+      for (const { parent, x, y } of clips) {
+        const box = parent.getBoundingClientRect();
+        if (x) {
+          left = Math.max(left, box.left);
+          right = Math.min(right, box.right);
+        }
+        if (y) {
+          top = Math.max(top, box.top);
+          bottom = Math.min(bottom, box.bottom);
+        }
+        if (right <= left || bottom <= top) return null;
+      }
+      return new DOMRect(left, top, right - left, bottom - top);
+    }
+    return { node, rect, fullRect, clips };
+  }
+
   function areaMatch(anchor, layer) {
     const root = layer ?? document.documentElement;
     const nodes = anchor.selector ? [...root.querySelectorAll(anchor.selector)].filter(item => belongsTo(item, layer)) : [root];
@@ -238,31 +273,12 @@
       return new DOMRect(base.left + anchor.x * base.width, base.top + anchor.y * base.height,
         anchor.width * base.width, anchor.height * base.height);
     };
-    // A region within a scrolling table or drawer must not float over its header
-    // once the selected rows have scrolled out of the container.
-    const clips = [];
-    for (let parent = node; parent && parent !== document.documentElement; parent = parent.parentElement) {
-      const style = getComputedStyle(parent);
-      if (style.overflowX !== 'visible' || style.overflowY !== 'visible' || parent === layer) clips.push(parent);
-      if (parent === layer || style.position === 'fixed') break;
-    }
-    function visibleRect() {
-      let { left, top, right, bottom } = rect();
-      for (const parent of clips) {
-        const box = parent.getBoundingClientRect();
-        left = Math.max(left, box.left);
-        top = Math.max(top, box.top);
-        right = Math.min(right, box.right);
-        bottom = Math.min(bottom, box.bottom);
-      }
-      if (right <= left || bottom <= top) return null;
-      return new DOMRect(left, top, right - left, bottom - top);
-    }
+    const match = clippedMatch(node, layer, rect, true);
     function reveal() {
       if (node !== document.documentElement && node !== document.body) {
         node.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
       }
-      for (const parent of clips) {
+      for (const { parent } of match.clips) {
         const box = parent.getBoundingClientRect(), target = rect();
         parent.scrollBy({ behavior: 'instant',
           left: (target.left + target.right - box.left - box.right) / 2,
@@ -274,9 +290,9 @@
           left: (target.left + target.right - innerWidth) / 2 });
       }
     }
-    return { node, rect: visibleRect, reveal, fullRect: rect };
+    return { ...match, reveal };
   }
 
-  globalThis.prototypeNotesAnchors = { label, identify, textIndex, quoteFrom, quoteMatch, elementMatch,
+  globalThis.prototypeNotesAnchors = { label, identify, textIndex, quoteFrom, quoteMatch, elementMatch, visibleAt,
     areaFrom, areaMatch, layerIdentity, modalBoundary };
 })();
