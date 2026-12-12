@@ -86,7 +86,7 @@ function describeScope() {
   $('included-url').textContent = directory ? scope.pathname + 'orders.html' + scope.search
     : scope.pathname + scope.search + '#/orders';
   $('excluded-url').textContent = scope.pathname === '/' ? '/other.html' : '/';
-  hint.textContent = (scope.search ? '网址须保留上面列出的参数。' : '') + '各页的批注分开保存。';
+  hint.textContent = (scope.search ? '网址须保留上面列出的参数。' : '') + '原型内统一编号，批注可关联到其他页面。';
 }
 
 form.addEventListener('submit', event => {

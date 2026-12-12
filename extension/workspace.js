@@ -28,11 +28,15 @@
         month: 'numeric', day: 'numeric' });
     return `${day} ${shortTime.format(date)}`;
   }
-  const origin = thread => thread.records[0];
+  const positions = thread => thread.positions ?? thread.records.filter(record => record.anchor);
+  const origin = thread => positions(thread)[0];
+  const linked = thread => thread.locations?.length > 1;
+  const chainPath = 'M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.8 1.8M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.8-1.8';
+  let linking, linkBar, linkHint, pickLink;
   const firstMessage = thread => thread.records.find(item => item.body);
   const messagesOf = thread => thread.records.filter(item => item.body);
   const latest = item => item.edits?.at(-1) ?? item;
-  const placement = thread => thread.records.findLast(record => record.anchor);
+  const placement = thread => positions(thread).at(-1);
   const svgNS = 'http://www.w3.org/2000/svg';
   const pinCorner = 6, pinTipHalfWidth = 2.5, pinTipDepth = 4;
   const modalSelector = 'dialog:modal,[role="dialog"][aria-modal="true"],[role="alertdialog"][aria-modal="true"]';
@@ -99,6 +103,12 @@
     item.setAttribute('aria-label', label);
     item.append(iconFor(path));
     return item;
+  }
+
+  function chainIcon() {
+    const icon = iconFor(chainPath);
+    icon.classList.add('chain');
+    return icon;
   }
 
   function toolbarButton(text, path, onClick, primary = false) {
@@ -192,6 +202,7 @@
     wideSearch = false;
     searchPreview = null;
     resultScroll = 0;
+    linking = null;
     page = sourceUrl = version = transition = refreshing = undefined;
     markersHidden = false;
     panel = false;
@@ -213,6 +224,7 @@
     hidePreview();
     setIssue('');
     if (!host) return;
+    launcher.querySelector('.jump-hint')?.remove();
     pins.replaceChildren();
     composer.replaceChildren();
     card.replaceChildren();
@@ -238,12 +250,13 @@
       if (page) resetPage();
       return false;
     }
-    const { sourceUrl: source, pinColors: colors, ...saved } = resolved;
+    const { sourceUrl: source, pinColors: colors, linking: pending, jump, ...saved } = resolved;
     if (page && page.id !== saved.id) {
       resetPage();
       active = generation;
     }
     page = saved;
+    linking = pending;
     sourceUrl = source;
     pinColors = colors;
     url = pageAddress(Boolean(saved.prototypeId));
@@ -259,6 +272,7 @@
     }
     render();
     if (!version && !issue) await refresh();
+    if (active === generation && jump && !intent) jumpToLocation(jump);
     if (active === generation && intent === 'write') writeComment();
     return active === generation;
   }
@@ -282,6 +296,10 @@
   }
 
   chrome.runtime.onMessage.addListener((message, _sender, respond) => {
+    if (message.type === 'workspace:jump' && message.pageId === page?.id) {
+      jumpToLocation(message);
+      return;
+    }
     if (message.type === 'workspace:agent-target') {
       if (page?.id === message.pageId && message.url === pageAddress(Boolean(page.prototypeId))) {
         inspection.handle(message, refreshing ? null : version).then(respond, error => respond({ error: error.message }));
@@ -299,7 +317,7 @@
       else schedule(true);
       return;
     }
-    if (['workspace:thread-deleted', 'workspace:message-deleted', 'workspace:resolution-changed'].includes(message.type)) {
+    if (['workspace:thread-deleted', 'workspace:thread-changed'].includes(message.type)) {
       const local = page?.id === message.pageId;
       if (!local && !(page?.prototypeId && wideSearch)) return;
       if (view === 'search-preview' && searchPreview.thread.id === message.threadId) view = 'threads';
@@ -308,7 +326,12 @@
         const active = generation;
         send('page', { documentUrl }).then(saved => {
           if (generation !== active || saved?.id !== message.pageId) return;
-          updateConversation(message.threadId, saved.threads.find(item => item.id === message.threadId));
+          linking = saved.linking;
+          const next = saved.threads.find(item => item.id === message.threadId);
+          if (next && !page.threads.some(item => item.id === next.id)) {
+            page.threads = saved.threads;
+            render();
+          } else updateConversation(message.threadId, next);
         }).catch(error => { if (generation === active) setIssue(error.message); });
       }
       else if (view === 'threads') render();
@@ -486,7 +509,11 @@
       showSurfaces();
     });
     picker.append(pickHint, areaButton, pickCancel);
-    launcher.append(grip, writeButton, previousButton, listButton, nextButton, reviewButton, eyeButton, returnButton, picker);
+    linkBar = el('div', 'pick link-bar');
+    linkHint = el('span');
+    pickLink = button('选择位置', () => startPick(), 'launcher-action primary');
+    linkBar.append(iconFor(chainPath), linkHint, pickLink, button('取消', cancelLink, 'launcher-action'));
+    launcher.append(grip, writeButton, previousButton, listButton, nextButton, reviewButton, eyeButton, returnButton, picker, linkBar);
     composer = el('section', 'composer');
     composer.setAttribute('aria-label', '新批注');
     status = el('div', 'status');
@@ -834,6 +861,30 @@
     }
   }
 
+  function jumpToLocation(target) {
+    if (target.pageId !== page.id) {
+      launcher.querySelector('.jump-hint')?.remove();
+      const hint = el('div', 'pick jump-hint');
+      const dismiss = button('取消', async () => {
+        await send('cancel-jump');
+        hint.remove();
+        placeToolbar();
+      }, 'launcher-action');
+      hint.append(el('span', '', '请从菜单进入「' + target.title + '」查看关联批注'), dismiss);
+      launcher.prepend(hint);
+      placeToolbar();
+      return;
+    }
+    if (pick || compose || !page.threads.some(thread => thread.id === target.threadId)) return;
+    syncLayer();
+    resolveAll();
+    const match = matches.get(target.threadId);
+    if (match?.node && inLayer(match.node)) {
+      revealMatch(match, 'instant');
+      openThread(target.threadId, true);
+    } else openThread(target.threadId);
+  }
+
   function openThread(id, floating = false) {
     if (syncLayer()) render();
     const match = matches.get(id);
@@ -894,13 +945,33 @@
     drawer.querySelector('.tabs [aria-pressed=true]')?.focus({ preventScroll: true });
   }
 
+  async function beginLink(thread) {
+    const active = generation;
+    try {
+      const pending = await send('start-link', { threadId: thread.id });
+      if (active !== generation) return;
+      linking = pending;
+      closeDrawer();
+    } catch (error) { setIssue(error.message); }
+  }
+
+  async function cancelLink() {
+    const active = generation;
+    try {
+      await send('cancel-link');
+      if (active !== generation) return;
+      linking = null;
+      render();
+    } catch (error) { linkHint.textContent = error.message; }
+  }
+
   function startPick(move = false) {
     if (!version) return;
     if (syncLayer() && move) {
       render();
       return;
     }
-    pick = { move };
+    pick = { move, link: !move && linking };
     window.getSelection()?.removeAllRanges();
     updatePickHint();
     highlight = null;
@@ -917,9 +988,9 @@
   }
 
   function updatePickHint() {
-    pickHint.textContent = pick.area ? (modal ? '在弹窗内拖出一个框' : '拖动鼠标框选要批注的区域')
+    pickHint.textContent = (pick.link ? '#' + pick.link.number + ' · ' : '') + (pick.area ? (modal ? '在弹窗内拖出一个框' : '拖动鼠标框选要批注的区域')
       : modal ? '点弹窗内的位置，或拖选文字'
-      : pick.move ? '点一下新位置，或拖选一段文字' : '点一下要批注的位置，或拖选一段文字';
+      : pick.move ? '点一下新位置，或拖选一段文字' : '点一下要批注的位置，或拖选一段文字');
     areaButton.setAttribute('aria-pressed', String(Boolean(pick.area)));
   }
 
@@ -973,7 +1044,7 @@
     }
     if (!compose) return choose(anchor, target.fullRect);
     anchor.layer = modalIdentity;
-    const converting = !compose.move && compose.anchor.kind !== 'area';
+    const converting = !compose.move && !compose.link && compose.anchor.kind !== 'area';
     Object.assign(compose, { anchor, rect: target.fullRect, captureRect: target.fullRect });
     if (converting) {
       // Keep the live form (including text, undo stack and screenshot preference).
@@ -1070,6 +1141,11 @@
 
   function onKey(event) {
     if (event.isComposing) return;
+    if (linking && !panel && !pick && !compose && event.key === 'Escape') {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return cancelLink();
+    }
     if (event.key === 'Escape' && shadow.querySelector('.copy-options:popover-open')) return;
     if (event.key === 'Escape' && (drag || !card.hidden || (!drawer.hidden && drawer.querySelector('.edit-form,.resolution-form')))) {
       event.preventDefault();
@@ -1095,12 +1171,12 @@
       pickHint.textContent = '这里无法添加批注，试试附近的按钮或文字';
       return;
     }
-    const { move } = pick;
+    const { move, link } = pick;
     anchor.layer = modalIdentity;
     pick = null;
     drawOutline(null);
     if (move && anchor.kind !== 'area') return record('move', null, anchor);
-    openComposer({ anchor, rect, captureRect, move });
+    openComposer({ anchor, rect, captureRect, move, link });
   }
 
   function openComposer(draft) {
@@ -1109,7 +1185,7 @@
     renderComposer();
     render();
     positionComposer();
-    composer.querySelector(draft.move ? '.close' : 'textarea').focus({ preventScroll: true });
+    composer.querySelector(draft.move || draft.link ? '.close' : 'textarea').focus({ preventScroll: true });
   }
 
   function adjustArea(thread) {
@@ -1175,32 +1251,33 @@
     for (const control of controls) control.disabled = true;
     try {
       let image, imageIssue = '';
-      if (kind === 'create' && form.querySelector('[name="with-image"]').checked) {
+      if ((kind === 'create' || kind === 'link') && form.querySelector('[name="with-image"]').checked) {
         const draft = compose;
         try {
           image = await captureDraft(draft);
         } catch (error) {
-          imageIssue = '文字批注已保存。' + error.message;
+          imageIssue = (kind === 'link' ? '已关联，' : '文字批注已保存。') + error.message;
         }
         if (active !== generation || compose !== draft) return;
       }
-      const result = await send('record', { kind, body, anchor, threadId, version,
+      const result = await send('record', { kind, body, anchor, threadId: kind === 'link' ? compose.link.threadId : threadId, version,
         image: image?.data, attachmentBounds: image?.bounds,
         quote: kind === 'add' ? replyQuotes.get(threadId) : undefined,
         ...(editing && { at: editing.at, revision: editing.edits?.length ?? 0 }) });
       if (active !== generation) return;
       page = result.page;
+      if (kind === 'link') linking = null;
       if (kind === 'add') {
         replyDrafts.delete(result.threadId);
         replyQuotes.delete(result.threadId);
       }
-      if (syncLayer() || savedIn !== modalIdentity || (kind !== 'create' && (!panel || threadId !== result.threadId))) {
+      if (syncLayer() || savedIn !== modalIdentity || (!['create', 'link'].includes(kind) && (!panel || threadId !== result.threadId))) {
         setIssue('');
         render();
         return;
       }
       clearCompose();
-      const floating = kind === 'create' ? anchor.kind === 'area' : view === 'card';
+      const floating = kind === 'link' || (kind === 'create' ? anchor.kind === 'area' : view === 'card');
       view = floating ? 'card' : 'thread';
       threadId = result.threadId;
       if (kind !== 'add') timelineOpen = false;
@@ -1276,7 +1353,7 @@
   }
 
   function updateToolbar(here) {
-    const normal = !pick && !revealing;
+    const normal = !pick && !revealing && !linking;
     const targets = navigableThreads(here);
     const index = card.hidden ? -1 : targets.findIndex(thread => thread.id === threadId);
     const browsing = index >= 0 && targets.length > 1;
@@ -1299,8 +1376,15 @@
     card.hidden = !panel || view !== 'card' || Boolean(pick || compose || revealing);
     drawer.hidden = !panel || view === 'card' || Boolean(pick || compose || revealing);
     launcher.hidden = Boolean(compose || (panel && view !== 'card' && !revealing && !pick));
-    writeButton.hidden = listButton.hidden = eyeButton.hidden = Boolean(pick || revealing);
-    grip.hidden = Boolean(pick || revealing);
+    linkBar.hidden = !linking || Boolean(pick || revealing);
+    if (linking) {
+      const here = page.threads.some(item => item.id === linking.threadId);
+      linkHint.textContent = '关联 #' + linking.number + (here ? ' · 请在此标签页切换到其他页面' : ' · ' + linking.body);
+      pickLink.hidden = here;
+      pickLink.disabled = !version;
+    }
+    writeButton.hidden = listButton.hidden = eyeButton.hidden = Boolean(pick || revealing || linking);
+    grip.hidden = Boolean(pick || revealing || linking);
     eyeButton.title = markersHidden ? '显示数字标记' : '隐藏数字标记';
     eyeButton.setAttribute('aria-label', eyeButton.title);
     eyeButton.querySelector('path').setAttribute('d', markersHidden ? eyeOffPath : eyePath);
@@ -1429,14 +1513,14 @@
     const next = new Map();
     const sorted = [...page.threads].sort((a, b) => a.number - b.number);
     for (const thread of sorted) {
-      const pin = pinsById.get(thread.id) ?? button(String(thread.number), () => openThread(thread.id, true), 'pin');
+      const pin = pinsById.get(thread.id) ?? button('', () => openThread(thread.id, true), 'pin');
       if (!pinsById.has(thread.id)) {
         pin.hidden = true;
         pin.setAttribute('aria-label', `批注 ${thread.number}`);
         const shape = document.createElementNS(svgNS, 'svg');
         shape.setAttribute('aria-hidden', 'true');
         shape.append(document.createElementNS(svgNS, 'path'));
-        pin.prepend(shape);
+        pin.append(shape, el('span'));
         const showPreview = () => {
           if (pick || compose || (panel && ['card', 'thread'].includes(view) && threadId === thread.id)) return;
           hidePreview();
@@ -1454,8 +1538,14 @@
       }
       tint(pin, thread.pinColor);
       pin.thread = thread;
+      const marker = pin.querySelector('.chain');
+      if (linked(thread) && !marker) pin.append(chainIcon());
+      else if (!linked(thread)) marker?.remove();
+      pin.setAttribute('aria-label', '批注 ' + thread.number);
+      pin.querySelector('span').textContent = thread.number;
       pin.dataset.color = markColor(thread.pinColor).id;
-      pin.previewText = thread.resolution && thread.solutions?.[0]?.body || latest(firstMessage(thread)).body;
+      pin.previewText = (thread.resolution && thread.solutions?.[0]?.body || latest(firstMessage(thread)).body) +
+        (linked(thread) ? '\n关联 ' + thread.locations.length + ' 个页面' : '');
       pin.classList.toggle('area-pin', placement(thread).anchor.kind === 'area');
       pin.setAttribute('aria-current', String(panel && ['thread', 'card'].includes(view) && thread.id === threadId));
       next.set(thread.id, pin);
@@ -1489,12 +1579,14 @@
     const item = button('', () => openThread(thread.id), 'thread');
     const text = el('span', 'thread-copy');
     const meta = el('span', 'meta thread-meta');
-    const displayed = historical ? created : latest(firstMessage(thread));
+    const displayed = historical ? { ...created, body: thread.records[0].body, agentId: thread.records[0].agentId }
+      : latest(firstMessage(thread));
     const when = el('time', '', listTime(displayed.at, today));
     when.dateTime = displayed.at;
     when.title = clock(displayed.at);
     const place = historical ? listLocation(created.anchor) : listLocation(placement(thread).anchor, matches.get(thread.id)?.node);
-    meta.append(el('span', 'thread-place', place), el('span', '', historical ? ' · ' : ` · ${versionLabel(displayed.version)} · `), when);
+    meta.append(el('span', 'thread-place', place), el('span', '', historical ? ' · ' : ` · ${recordVersion(displayed, thread)} · `), when);
+    if (linked(thread)) meta.prepend(chainIcon());
     if (displayed.agentId) meta.prepend(el('span', 'agent-label', 'Agent'));
     if (!historical && thread.resolution) meta.prepend(el('span', 'solved-label', '✓ 已解决'));
     else if (!historical && thread.solutions?.length) meta.prepend(el('span', 'partial-label', '部分解决'));
@@ -1680,7 +1772,8 @@
   }
 
   function prototypeHits(pages, term) {
-    const hits = [];
+    const hits = new Map();
+    const byNumber = /^#(\d+)$/.exec(term);
     for (const owner of pages) {
       for (const thread of owner.threads) {
         if (!matchesFilters(thread)) continue;
@@ -1690,14 +1783,15 @@
           ...solutionsOf(thread).map(item => [item, thread.solutions?.includes(item) ? '解决方案' : '历史方案', item.body]),
           ...replies.reverse().map(record => [record, '回复', record.body]),
           [placed, '位置', placed.anchor.description], [placed, '位置', placed.anchor.layer?.title]];
-        const match = candidates.find(([, , value]) => value?.toLowerCase().includes(term));
-        if (match) {
+        const match = byNumber ? Number(byNumber[1]) === thread.number && candidates[0]
+          : candidates.find(([, , value]) => value?.toLowerCase().includes(term));
+        if (match && (!hits.has(thread.id) || owner.id === page.id)) {
           const [record, kind, text] = match;
-          hits.push({ owner, thread, record, kind, text });
+          hits.set(thread.id, { owner, thread, record, kind, text });
         }
       }
     }
-    return hits.sort((a, b) => b.record.at.localeCompare(a.record.at));
+    return [...hits.values()].sort((a, b) => b.record.at.localeCompare(a.record.at));
   }
 
   function resultPath(owner, thread) {
@@ -1720,13 +1814,14 @@
     const copy = el('span', 'thread-copy');
     const title = el('strong', 'thread-body');
     const offset = text.toLowerCase().indexOf(term), start = Math.max(0, offset - 14);
-    if (!term) title.textContent = text;
+    if (!term || offset < 0) title.textContent = text;
     else title.append((start ? '…' : '') + text.slice(start, offset), el('mark', '', text.slice(offset, offset + term.length)),
       text.slice(offset + term.length, offset + term.length + 80));
     const state = thread.resolution ? '✓ 已解决 · ' : thread.solutions?.length ? '部分解决 · ' : '';
-    const context = state + (term ? '匹配到' + kind : listLocation(placement(thread).anchor));
+    const context = state + (linked(thread) ? '关联 ' + thread.locations.length + ' 个页面 · ' : '') +
+      (term && offset >= 0 ? '匹配到' + kind : listLocation(placement(thread).anchor));
     copy.append(title, el('span', 'result-path', resultPath(owner, thread)),
-      el('span', 'meta', `${context} · ${versionLabel(record.version)}`));
+      el('span', 'meta', `${context} · ${recordVersion(record, thread, owner.id)}`));
     item.append(badge, copy);
     row.append(item);
     return row;
@@ -1755,12 +1850,13 @@
       target.append(button('在页面上定位', () => { openThread(thread.id); locate(thread.id); }, 'action'));
     } else if (!needsLayer) target.append(el('p', 'meta', modal && !anchor.layer ? '关闭当前弹窗后可回到页面查找。' : '当前位置不可见。'));
     appendPhoto(target, thread, owner.id);
+    if (linked(thread)) appendLocations(target, thread, true);
     appendResolution(content, thread, true);
     content.append(target, conversation(thread, record => {
       const meta = el('div', 'meta');
       const when = el('time', '', clock(record.at));
       when.dateTime = record.at;
-      meta.append(versionLabel(record.version) + ' · ', when);
+      meta.append(recordVersion(record, thread, owner.id) + ' · ', when);
       return meta;
     }));
   }
@@ -1853,8 +1949,26 @@
     const feedback = el('p', 'meta uncertain compose-status');
     feedback.setAttribute('role', 'alert');
     feedback.hidden = true;
-    const area = compose.move || compose.anchor.kind === 'area';
+    const area = compose.move || compose.link || compose.anchor.kind === 'area';
     composer.classList.toggle('area-composer', area);
+    if (compose.link) {
+      const header = el('div', 'line');
+      const title = el('strong', 'actions', '关联批注 #' + compose.link.number);
+      title.prepend(chainIcon());
+      header.append(title, closeButton(cancelCompose));
+      const photo = el('label', 'capture-option');
+      const check = el('input');
+      check.type = 'checkbox';
+      check.name = 'with-image';
+      check.checked = true;
+      photo.append(check, '附上截图');
+      const controls = el('div', 'actions');
+      controls.append(photo, button('取消', cancelCompose),
+        button('确认关联', () => record('link', null, compose.anchor, composer), 'action primary'));
+      composer.replaceChildren(header, el('p', 'quote compact', compose.link.body),
+        el('p', 'meta', page.title + ' · ' + versionLabel(version) + ' · 共享对话和解决状态'), controls, feedback);
+      return;
+    }
     if (compose.move) {
       const controls = el('div', 'actions');
       const save = button('保存范围', () => record('move', null, compose.anchor, composer), 'action primary');
@@ -1932,7 +2046,7 @@
     const resizable = compose.anchor.kind !== 'quote';
     const selection = resizable ? resizeRect(rect) : rect;
     drawOutline(selection, null, resizable);
-    if (compose.move || compose.anchor.kind === 'area' ||
+    if (compose.move || compose.link || compose.anchor.kind === 'area' ||
         (resizable && rect.bottom + composer.offsetHeight + 20 > innerHeight && rect.top < composer.offsetHeight + 20)) {
       positionFloating(composer, selection ?? rect);
       return;
@@ -2058,7 +2172,7 @@
       const current = latest(item);
       return {
         body: current.body,
-        meta: (current.agentId ? 'Agent · ' : '') + versionLabel(current.version) + '  ·  ' + (mode === 'current' ? imageTime(current.at) : clock(current.at)),
+        meta: (current.agentId ? 'Agent · ' : '') + recordVersion(current, thread, owner?.id) + '  ·  ' + (mode === 'current' ? imageTime(current.at) : clock(current.at)),
         quote: mode === 'thread' && item.quote && (quotedMessage(thread, item.quote)?.body ?? '引用的消息已删除')
       };
     });
@@ -2168,12 +2282,18 @@
     target.append(details);
   }
 
-  function recordMeta(item) {
+  function recordVersion(item, thread, ownerId = page.id) {
+    if (!item.pageId || item.pageId === ownerId) return versionLabel(item.version);
+    const source = thread?.locations?.find(place => place.pageId === item.pageId);
+    return (source?.title || '其他页面') + ' ' + versionLabel(item.version);
+  }
+
+  function recordMeta(item, thread) {
     const meta = el('div', 'meta actions');
     const when = el('time', '', listTime(item.at, new Date()));
     when.dateTime = item.at;
     when.title = clock(item.at);
-    meta.append(versionLink(item.version), '·', when);
+    meta.append(item.pageId && item.pageId !== page.id ? recordVersion(item, thread) : versionLink(item.version), '·', when);
     return meta;
   }
 
@@ -2255,7 +2375,7 @@
       const when = el('time', '', listTime(item.at, new Date()));
       when.dateTime = item.at;
       when.title = clock(item.at);
-      meta.append(label + versionLabel(item.version) + ' · ', when);
+      meta.append(label + recordVersion(item, thread) + ' · ', when);
       return meta;
     }
     if (resolution || solutions.length) {
@@ -2330,7 +2450,7 @@
       erase.disabled = cancel.disabled = true;
       try {
         const updated = await send('delete-message', {
-          threadId: thread.id, at: item.at, revision: item.edits?.length ?? 0, last
+          threadId: thread.id, at: item.at, revision: item.edits?.length ?? 0, last, locationCount: thread.locations?.length ?? 1
         });
         if (active !== generation) return;
         const surface = row.closest('.thread-card, .drawer');
@@ -2345,6 +2465,7 @@
     if (last) question = thread.resolution || thread.solutions?.length || thread.resolutionHistory?.length
       ? '这是最后一条，删除后解决记录、标记和附图也会移除。' : '这是最后一条，删除后标记和附图也会移除。';
     else if (first) question = (item.edits?.length ? '删除首条及其修改记录？' : '只删除首条？') + '回复、标记和附图会保留。';
+    if (last && linked(thread)) question = '删除最后一条消息将同时删除 ' + thread.locations.length + ' 个页面的标记、附图和解决记录。';
     if (!last && solutionsOf(thread).some(entry => entry.reply?.at === item.at)) question += '已采纳的解决方案会保留。';
     confirm.append(el('span', '', question), cancel, erase);
     meta.append(remove);
@@ -2358,7 +2479,7 @@
     const messageNodes = new Map();
     for (const item of entries) {
       const row = el('li');
-      const meta = metadata(latest(item));
+      const meta = metadata(latest(item), thread);
       if (latest(item).agentId) meta.prepend(el('span', 'agent-label', 'Agent'));
       if (item.kind === 'correct' || item.kind === 'verify') meta.prepend(item.kind === 'correct' ? '更正' : '核对');
       if (item.quote) {
@@ -2409,7 +2530,7 @@
         for (const revision of [item, ...item.edits]) {
           const previous = el('p', 'note', revision.body);
           if (revision !== latest(item)) messageNodes.set(revision, previous);
-          const revisionMeta = metadata(revision);
+          const revisionMeta = metadata(revision, thread);
           if (revision.agentId) revisionMeta.prepend(el('span', 'agent-label', 'Agent'));
           history.append(revisionMeta, previous);
         }
@@ -2468,6 +2589,67 @@
     return edit;
   }
 
+  function appendLocations(parent, thread, readOnly = false) {
+    if (!page.prototypeId) return;
+    const section = el('section', 'linked-pages');
+    const header = el('div', 'line');
+    if (linked(thread)) {
+      const label = el('span', 'actions', '关联 ' + thread.locations.length + ' 个页面');
+      label.prepend(chainIcon());
+      header.append(label);
+    }
+    if (!readOnly) {
+      const link = button('关联其他页面', () => beginLink(thread), 'link add-location');
+      if (!linked(thread)) link.prepend(chainIcon());
+      else link.prepend('＋ ');
+      link.setAttribute('aria-label', '关联其他页面');
+      header.append(link);
+    }
+    section.append(header);
+    if (linked(thread)) {
+      const list = el('div', 'locations');
+      for (const place of thread.locations) {
+        const here = place.pageId === page.id;
+        const row = el('div', 'line location-row');
+        const name = [place.title, place.layer, place.description].filter(Boolean).join(' › ');
+        const target = here ? el('span', '', name) : button(name, async () => {
+          try {
+            await send('visit-result', { targetId: place.pageId, threadId: thread.id });
+          } catch (error) { setIssue(error.message); }
+        }, 'link');
+        target.classList.add('location-name');
+        target.title = name + ' · ' + versionLabel(place.version);
+        row.append(target);
+        if (!here) row.append(el('span', 'meta', '↗'));
+        else if (readOnly) row.append(el('span', 'meta', '当前'));
+        else {
+          const detach = button('取消关联', () => {
+            confirm.hidden = false;
+            detach.hidden = true;
+          }, 'delete-link');
+          const confirm = el('div', 'detach-confirm');
+          confirm.hidden = true;
+          const keep = button('取消', () => { confirm.hidden = true; detach.hidden = false; }, 'link');
+          const remove = button('确认取消关联', async () => {
+            const active = generation;
+            remove.disabled = true;
+            try {
+              await send('unlink', { threadId: thread.id });
+              if (active === generation) forgetThread(thread.id);
+            } catch (error) { setIssue(error.message); remove.disabled = false; }
+          }, 'link');
+          confirm.append(el('p', 'meta', '仅移除本页标记和附图。其他页面的对话会保留。'), keep, remove);
+          row.append(el('span', 'meta', '当前'), detach);
+          list.append(row, confirm);
+          continue;
+        }
+        list.append(row);
+      }
+      section.append(list);
+    }
+    parent.append(section);
+  }
+
   function renderCard() {
     const thread = page.threads.find(item => item.id === threadId);
     const header = el('div', 'line card-header');
@@ -2484,6 +2666,7 @@
     title.prepend(badge);
     header.append(title, tools);
     card.append(header);
+    appendLocations(card, thread);
     appendResolution(card, thread);
     card.append(conversation(thread), editor((body, form) => record('add', body, null, form), thread.id), status);
     const match = matches.get(thread.id);
@@ -2533,7 +2716,7 @@
       const active = generation;
       erase.disabled = cancel.disabled = true;
       try {
-        await send('delete-thread', { threadId: thread.id });
+        await send('delete-thread', { threadId: thread.id, locationCount: thread.locations?.length ?? 1 });
         if (active === generation) {
           setIssue('');
           forgetThread(thread.id);
@@ -2547,7 +2730,8 @@
     const actionsRow = el('div', 'actions');
     actionsRow.append(cancel, erase);
     confirm.append(el('strong', '', '删除批注 #' + thread.number + '？'),
-      el('p', 'meta', '这条批注、回复、解决记录和附图都会删除，无法撤销。'), actionsRow);
+      el('p', 'meta', linked(thread) ? '将从 ' + thread.locations.length + ' 个页面删除这条批注、回复、解决记录和附图，无法撤销。'
+        : '这条批注、回复、解决记录和附图都会删除，无法撤销。'), actionsRow);
     const tools = el('div', 'actions');
     tools.append(copyImageButton(thread), editButton(thread), remove);
     nav.append(button(backToReview ? '‹ 返回复查' : `‹ ${layerListLabel()}`, () => {
@@ -2558,6 +2742,7 @@
       render();
     }, 'link'), tools);
     content.append(nav, confirm);
+    appendLocations(content, thread);
     appendResolution(content, thread);
 
     const current = placement(thread);
@@ -2593,7 +2778,7 @@
       history.open = timelineOpen;
       history.addEventListener('toggle', () => { if (history.isConnected) timelineOpen = history.open; });
       const entries = el('ol', 'timeline');
-      for (const item of thread.records.filter(record => record.anchor)) {
+      for (const item of positions(thread)) {
         const row = el('li');
         row.append(recordMeta(item), el('p', 'note',
           `${item === origin(thread) ? '原位置' : '移至'}：${item.anchor.description}`));

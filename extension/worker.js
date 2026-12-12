@@ -2,7 +2,9 @@ import { blankPage, blankRegistry, inPrototype, observe, pageKey, pageUrl, perso
   prototypeAt, scopesOverlap, sitePattern, snapshotKey, webAddress, workspaceFiles } from './model.js';
 import { agentLink } from './agent-link.js';
 import { runTool } from './agent-tools.js';
-import { readThreads, updateSolutions } from './solutions.js';
+import { describePosition, discussion, discussionKey, expandPage, linkThread, numberPrototype,
+  removePosition, storedPage } from './linked-threads.js';
+import { updateSolutions } from './solutions.js';
 import { attachmentKey, captureRegion, maxImageBytes } from './capture.js';
 
 const store = chrome.storage.local;
@@ -23,8 +25,11 @@ function enqueue(work) {
   return job;
 }
 
-const manageAgent = agentLink(enqueue, async (grant, name, args) =>
-  runTool(grant, name, args, await registry(), { getPage, recordMessage, locationImage }));
+const manageAgent = agentLink(enqueue, async (grant, name, args) => {
+  const index = await registry();
+  return runTool(grant, name, args, index, { getPage, locationImage,
+    recordMessage: (page, message, agentId) => recordMessage(page, message, index, null, agentId) });
+});
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   const job = enqueue(() => dispatch(message, sender));
@@ -33,7 +38,11 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
 });
 
 async function registry() {
-  return (await store.get('registry')).registry ?? blankRegistry();
+  const index = (await store.get('registry')).registry ?? blankRegistry();
+  for (const prototype of index.prototypes ?? []) {
+    if (prototype.lastThreadNumber === undefined) await numberPrototype(index, prototype, store);
+  }
+  return index;
 }
 
 function trackedSites(index) {
@@ -59,7 +68,8 @@ function pageLabels(route, index) {
 async function getPage(route, index) {
   const key = pageKey(route.id);
   const page = (await store.get(key))[key];
-  return { ...page, threads: readThreads(page), ...pageLabels(route, index) };
+  const keys = page.threads.filter(thread => thread.positions).map(thread => discussionKey(thread.id));
+  return { ...expandPage(page, keys.length ? await store.get(keys) : {}, index), ...pageLabels(route, index) };
 }
 
 function chooseProject(index, { projectId, projectName }) {
@@ -74,8 +84,55 @@ function chooseProject(index, { projectId, projectName }) {
 }
 
 async function savePage(page, extra = {}) {
-  const { title, projectName, prototypeId, prototypeName, ...record } = page;
-  await store.set({ [pageKey(record.id)]: record, ...extra });
+  await store.set({ [pageKey(page.id)]: storedPage(page), ...extra });
+}
+
+function affectedPages(page, thread) {
+  return thread.locations?.map(item => item.pageId) ?? [page.id];
+}
+
+async function notify(index, pageIds, threadId, except, removed = []) {
+  const routes = index.routes.filter(route => pageIds.includes(route.id));
+  const tabs = await chrome.tabs.query({ url: sitePattern(routes[0].url) });
+  for (const tab of tabs) {
+    if (tab.id === except) continue;
+    const route = routes.find(route => pageUrl(tab.url, !!prototypeAt(index, route.url)) === route.url);
+    if (route) void chrome.tabs.sendMessage(tab.id, {
+      type: removed.includes(route.id) ? 'workspace:thread-deleted' : 'workspace:thread-changed',
+      pageId: route.id, threadId
+    }).catch(() => {});
+  }
+}
+
+async function saveThread(index, page, thread, except, extra = {}) {
+  if (thread.positions) extra[discussionKey(thread.id)] = discussion(thread);
+  await savePage(page, extra);
+  // The Agent already delivers its update directly to the page being edited.
+  const ids = affectedPages(page, thread).filter(id => except !== null || id !== page.id);
+  if (ids.length) await notify(index, ids, thread.id, except);
+}
+
+const linkKey = tabId => 'link:' + tabId;
+const jumpKey = tabId => 'jump:' + tabId;
+chrome.tabs.onRemoved.addListener(tabId => chrome.storage.session.remove([linkKey(tabId), jumpKey(tabId)]));
+
+async function pendingLink(tabId, prototype, index) {
+  const key = linkKey(tabId);
+  const link = (await chrome.storage.session.get(key))[key];
+  if (!link || link.prototypeId !== prototype?.id) return null;
+  const route = index.routes.find(route => route.id === link.sourceId && inPrototype(prototype.scope, route.url));
+  const source = route && await getPage(route, index);
+  const thread = source?.threads.find(item => item.id === link.threadId);
+  if (!thread) {
+    await chrome.storage.session.remove(key);
+    return null;
+  }
+  return { source, thread };
+}
+
+function linkLabel(thread) {
+  const first = thread.records.find(item => item.body);
+  return { threadId: thread.id, number: thread.number, body: (first.edits?.at(-1) ?? first).body.slice(0, 120) };
 }
 
 async function enableSite(match) {
@@ -135,15 +192,22 @@ async function dispatch(message, sender) {
       await store.set({ registry: index });
     }
     if (!route) return null;
-    return { ...await getPage(route, index), sourceUrl, pinColors };
+    const pending = prototype && await pendingLink(sender.tab.id, prototype, index);
+    const key = jumpKey(sender.tab.id);
+    const jump = prototype && (await chrome.storage.session.get(key))[key];
+    if (jump?.pageId === route.id) await chrome.storage.session.remove(key);
+    return { ...await getPage(route, index), sourceUrl, pinColors, jump: jump?.prototypeId === prototype?.id ? jump : null,
+      linking: pending ? linkLabel(pending.thread) : null };
   }
   if (!route || route.id !== message.pageId) throw new Error('页面链接已变更，请重新打开 DraftPins。');
   if (message.type === 'prototype-threads') {
     if (!prototype) throw new Error('当前页没有启用整个原型。');
     const routes = index.routes.filter(item => inPrototype(prototype.scope, item.url));
     const pages = await store.get(routes.map(item => pageKey(item.id)));
+    const keys = Object.values(pages).flatMap(page => page.threads.filter(t => t.positions).map(t => discussionKey(t.id)));
+    const shared = keys.length ? await store.get([...new Set(keys)]) : {};
     return routes.map(({ id, title, url, entryUrl }) => ({
-      id, title, url, entryUrl, threads: readThreads(pages[pageKey(id)])
+      id, title, url, entryUrl, threads: expandPage(pages[pageKey(id)], shared, index).threads
     }));
   }
   if (message.type === 'visit-result' || message.type === 'result-image') {
@@ -152,12 +216,38 @@ async function dispatch(message, sender) {
     if (message.type === 'result-image') return locationImage(await getPage(target, index), message.threadId);
     const tabs = await chrome.tabs.query({ url: sitePattern(target.url), windowId: sender.tab.windowId });
     const open = tabs.find(tab => pageUrl(tab.url, true) === target.url);
-    if (open) await chrome.tabs.update(open.id, { active: true });
-    else await chrome.tabs.create({ url: target.entryUrl || target.url, windowId: sender.tab.windowId });
+    const tab = open ? await chrome.tabs.update(open.id, { active: true })
+      : await chrome.tabs.create({ url: target.entryUrl || target.url, windowId: sender.tab.windowId });
+    if (message.threadId) {
+      const jump = { prototypeId: prototype.id, pageId: target.id, title: target.title, threadId: message.threadId };
+      if (open) void chrome.tabs.sendMessage(tab.id, { type: 'workspace:jump', ...jump }).catch(() => {});
+      else await chrome.storage.session.set({ [jumpKey(tab.id)]: jump });
+    }
     return;
   }
   if (message.type === 'capture-region') return captureRegion(sender.tab, message.area);
   const page = await getPage(route, index);
+  if (message.type === 'cancel-jump') return chrome.storage.session.remove(jumpKey(sender.tab.id));
+  if (message.type === 'start-link' || message.type === 'cancel-link') {
+    if (!prototype) throw new Error('请先在整个原型里启用批注。');
+    const key = linkKey(sender.tab.id);
+    if (message.type === 'cancel-link') return chrome.storage.session.remove(key);
+    const thread = page.threads.find(item => item.id === message.threadId);
+    if (!thread) throw new Error('这条批注已不存在。');
+    await chrome.storage.session.set({ [key]: { prototypeId: prototype.id, sourceId: page.id, threadId: thread.id } });
+    return linkLabel(thread);
+  }
+  if (message.type === 'unlink') {
+    const thread = page.threads.find(item => item.id === message.threadId);
+    if (!prototype || !(thread?.locations?.length > 1)) throw new Error('请至少保留一个批注位置。');
+    const ids = affectedPages(page, thread);
+    thread.locations = thread.locations.filter(item => item.pageId !== page.id);
+    removePosition(page, thread.id);
+    await savePage(page, { [discussionKey(thread.id)]: discussion(thread) });
+    if (thread.attachmentId) await store.remove(attachmentKey(thread.attachmentId));
+    await notify(index, ids, thread.id, sender.tab.id, [page.id]);
+    return;
+  }
   if (message.type === 'toolbar-position') {
     const point = message.position;
     if (point === null) delete page.toolbarPosition;
@@ -220,22 +310,24 @@ async function dispatch(message, sender) {
         thread.records.splice(thread.records.indexOf(item), 1);
       }
     }
-    if (removeThread) {
-      page.lastThreadNumber = Math.max(page.lastThreadNumber ?? 0, page.threads.at(-1).number);
-      page.threads.splice(position, 1);
-      for (const visit of page.visits) {
-        if (visit.review) visit.review = visit.review.filter(item => item.id !== thread.id);
-      }
+    if (!removeThread) {
+      await saveThread(index, page, thread, sender.tab.id);
+      return thread;
     }
-    await savePage(page);
-    if (removeThread && thread.attachmentId) await store.remove(attachmentKey(thread.attachmentId));
-    for (const tab of await chrome.tabs.query({ url: sitePattern(url) })) {
-      if (tab.id !== sender.tab.id) void chrome.tabs.sendMessage(tab.id, {
-        type: removeThread ? 'workspace:thread-deleted' : 'workspace:message-deleted',
-        pageId: page.id, threadId: thread.id
-      }).catch(() => {});
+    const ids = affectedPages(page, thread);
+    if (ids.length !== message.locationCount) throw new Error('关联页面已变化，请重新确认删除。');
+    const updates = await store.get(ids.map(pageKey));
+    const remove = thread.positions ? [discussionKey(thread.id)] : [];
+    for (const saved of Object.values(updates)) {
+      const local = saved.threads.find(item => item.id === thread.id);
+      if (local.attachmentId) remove.push(attachmentKey(local.attachmentId));
+      if (!prototype) saved.lastThreadNumber = Math.max(saved.lastThreadNumber ?? 0, local.number);
+      removePosition(saved, thread.id);
     }
-    return removeThread ? null : thread;
+    await store.set(updates);
+    if (remove.length) await store.remove(remove);
+    await notify(index, ids, thread.id, sender.tab.id, ids);
+    return null;
   }
   if (message.type === 'location-image') return locationImage(page, message.threadId);
   if (message.type === 'set-pin-color') {
@@ -245,7 +337,7 @@ async function dispatch(message, sender) {
     if (!color) throw new Error('请选择一种标注颜色。');
     if (color === pinColors[0]) delete thread.pinColor;
     else thread.pinColor = color.id;
-    await savePage(page);
+    await saveThread(index, page, thread, sender.tab.id);
     return color.id;
   }
   if (message.type === 'observe') {
@@ -270,38 +362,43 @@ async function dispatch(message, sender) {
   if (message.type === 'change-solutions') {
     const thread = page.threads.find(item => item.id === message.threadId);
     if (!thread) throw new Error('这条批注已不存在。');
-    updateSolutions(thread, message);
-    await savePage(page);
-    for (const tab of await chrome.tabs.query({ url: sitePattern(url) })) {
-      if (tab.id !== sender.tab.id) void chrome.tabs.sendMessage(tab.id, {
-        type: 'workspace:resolution-changed', pageId: page.id, threadId: thread.id
-      }).catch(() => {});
-    }
+    updateSolutions(thread, { ...message, pageId: page.id });
+    await saveThread(index, page, thread, sender.tab.id);
     return thread;
   }
-  if (message.type === 'record') return recordMessage(page, message);
+  if (message.type === 'record') return recordMessage(page, message, index, sender.tab.id);
   throw new Error('未知页面操作。');
 }
 
-async function recordMessage(page, message, agentId) {
+async function recordMessage(page, message, index, tabId, agentId) {
+  const prototype = index.prototypes?.find(item => item.id === page.prototypeId);
+  const extra = {};
   const { kind, body, anchor, threadId } = message;
-  if (!['create', 'add', 'correct', 'verify', 'move', 'edit'].includes(kind)) throw new Error('无法保存这条批注。');
-  if (kind !== 'move' && (typeof body !== 'string' || !body.trim() || body.length > 10000)) {
+  if (!['create', 'add', 'correct', 'verify', 'move', 'edit', 'link'].includes(kind)) throw new Error('无法保存这条批注。');
+  if (kind !== 'move' && kind !== 'link' && (typeof body !== 'string' || !body.trim() || body.length > 10000)) {
     throw new Error('请输入 1–10000 字的批注。');
   }
-  if (['create', 'move'].includes(kind) && !['element', 'quote', 'area'].includes(anchor?.kind)) {
+  if (['create', 'move', 'link'].includes(kind) && !['element', 'quote', 'area'].includes(anchor?.kind)) {
     throw new Error('请先选择页面上的位置。');
   }
   const at = new Date().toISOString();
-  const record = { kind, at, version: message.version };
+  const record = { kind, at, version: message.version, pageId: page.id };
   if (agentId) record.agentId = agentId;
-  if (kind !== 'move') record.body = body.trim();
+  if (kind !== 'move' && kind !== 'link') record.body = body.trim();
   if (anchor) record.anchor = anchor;
   let thread;
   if (kind === 'create') {
-    const number = Math.max(page.lastThreadNumber ?? 0, page.threads.at(-1)?.number ?? 0) + 1;
+    const number = prototype ? ++prototype.lastThreadNumber :
+      Math.max(page.lastThreadNumber ?? 0, page.threads.at(-1)?.number ?? 0) + 1;
+    if (prototype) extra.registry = index;
     thread = { id: crypto.randomUUID(), number, records: [record] };
     page.threads.push(thread);
+  } else if (kind === 'link') {
+    const pending = prototype && await pendingLink(tabId, prototype, index);
+    if (!pending || pending.thread.id !== threadId) throw new Error('关联已结束，请从原批注重新开始。');
+    if (page.threads.some(item => item.id === threadId)) throw new Error('本页已有这条批注，可直接重新选位置。');
+    thread = linkThread(pending.source, page, pending.thread, record);
+    extra[pageKey(pending.source.id)] = storedPage(pending.source);
   } else {
     thread = page.threads.find(item => item.id === threadId);
     if (!thread) throw new Error('找不到这条批注。');
@@ -313,7 +410,10 @@ async function recordMessage(page, message, agentId) {
       if (agentId && (first.edits?.at(-1) ?? first).agentId !== agentId) {
         throw new Error('只能修改自己写下、未经他人改写的首条批注。');
       }
-      (first.edits ??= []).push({ at, version: message.version, body: record.body, ...(agentId && { agentId }) });
+      (first.edits ??= []).push({ at, pageId: page.id, version: message.version, body: record.body, ...(agentId && { agentId }) });
+    } else if (kind === 'move' && thread.positions) {
+      thread.positions.push(record);
+      Object.assign(thread.locations.find(item => item.pageId === page.id), describePosition(page, record));
     } else {
       if (kind === 'add' && message.quote) {
         const { at, revision } = message.quote;
@@ -327,8 +427,7 @@ async function recordMessage(page, message, agentId) {
       thread.records.push(record);
     }
   }
-  const attachments = {};
-  if (kind === 'create' && message.image) {
+  if ((kind === 'create' || kind === 'link') && message.image) {
     const prefix = 'data:image/webp;base64,';
     const data = message.image;
     if (typeof data !== 'string' || !data.startsWith(prefix) ||
@@ -342,9 +441,10 @@ async function recordMessage(page, message, agentId) {
           left >= right || top >= bottom) throw new Error('截图标注范围不正确。');
       thread.attachmentBounds = { left, top, right, bottom };
     }
-    attachments[attachmentKey(thread.attachmentId)] = data;
+    extra[attachmentKey(thread.attachmentId)] = data;
   }
-  await savePage(page, attachments);
+  await saveThread(index, page, thread, tabId, extra);
+  if (kind === 'link') await chrome.storage.session.remove(linkKey(tabId));
   return { page, threadId: thread.id };
 }
 
@@ -369,7 +469,7 @@ async function handlePopup(message, index) {
       pages: index.routes.map(route => {
         const page = records[pageKey(route.id)];
         return {
-          ...route, ...page, threads: readThreads(page),
+          ...route, ...expandPage(page, records, index),
           versions: page.versions.map(item => ({ ...item, html: records[snapshotKey(page.id, item.number)] }))
         };
       })

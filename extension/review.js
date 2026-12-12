@@ -56,7 +56,7 @@
   globalThis.prototypeNotesReview = (before, after, threads, visit) => {
     const left = snapshot(before), right = snapshot(after), items = [];
     for (const thread of threads) {
-      const placed = thread.records.findLast(record => record.anchor && record.at <= visit.at);
+      const placed = (thread.positions ?? thread.records).findLast(record => record.anchor && record.at <= visit.at);
       if (!placed) continue;
       const previous = evidence(left, placed.anchor), next = evidence(right, placed.anchor);
       if (!previous || next === null || previous === next) continue;

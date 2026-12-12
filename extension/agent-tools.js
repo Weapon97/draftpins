@@ -11,7 +11,7 @@ function slice(items, offset = 0) {
 }
 
 function summary(page, thread, full = false) {
-  const anchor = thread.records.findLast(item => item.anchor).anchor;
+  const anchor = (thread.positions ?? thread.records).findLast(item => item.anchor).anchor;
   const messages = thread.records.filter(item => item.body);
   const first = latest(messages[0]);
   const solutions = thread.solutions ?? [];
@@ -23,6 +23,7 @@ function summary(page, thread, full = false) {
   };
   return {
     pageId: page.id, version: versionOf(page), number: thread.number, color: thread.pinColor ?? 'blue',
+    locations: thread.locations,
     location: (anchor.description || anchor.exact || '框选区域').slice(0, 180), dialog: anchor.layer?.title,
     body: first.body.slice(0, 300), author: author(first), writtenIn: first.version,
     resolved: Boolean(thread.resolution),
@@ -42,7 +43,7 @@ function conversation(page, thread, offset) {
   return { ...summary(page, thread, true), resolutionHistory: thread.resolutionHistory ?? [],
     reviews, nextOffset: result.nextOffset, messages: result.items.map(item => {
     const current = latest(item);
-    return { at: item.at, revision: item.edits?.length ?? 0, updatedAt: current.at, version: current.version,
+    return { at: item.at, pageId: current.pageId, revision: item.edits?.length ?? 0, updatedAt: current.at, version: current.version,
       author: author(current), body: current.body, quote: item.quote };
   }) };
 }
@@ -108,22 +109,43 @@ export async function runTool(grant, name, args, index, { getPage, recordMessage
     }));
     return result;
   }
+  const allowed = new Set(routes.map(route => route.id));
+  function visible(result) {
+    if (!result.locations) return result;
+    result.locations = result.locations.filter(location => allowed.has(location.pageId));
+    // The conversation is shared, but a grant for one location doesn't grant
+    // access to other page identities, titles, anchors or attachments.
+    function stamp(item) {
+      if (!item || !item.pageId || allowed.has(item.pageId)) return item;
+      const { pageId, ...rest } = item;
+      return rest;
+    }
+    result.resolution = stamp(result.resolution);
+    result.solutions = result.solutions.map(stamp);
+    if (result.messages) result.messages = result.messages.map(stamp);
+    if (result.resolutionHistory) result.resolutionHistory = result.resolutionHistory.map(entry => ({
+      ...stamp(entry), reopened: stamp(entry.reopened), withdrawn: stamp(entry.withdrawn)
+    }));
+    return result;
+  }
   const route = routes.find(item => item.id === args.pageId);
   if (!route && !(name === 'search_comments' && !args.pageId)) throw new Error('页面不存在或未授权。');
   if (name === 'list_comments' || name === 'search_comments') {
     const query = args.query?.toLowerCase();
-    const rows = [];
+    const rows = [], seen = new Set();
     const offset = args.offset ?? 0;
     for (const source of route ? [route] : routes) {
       const page = await getPage(source, index);
       for (const thread of page.threads) {
-        const row = summary(page, thread);
+        if (seen.has(thread.id)) continue;
+        const row = visible(summary(page, thread));
         if (query) {
           const hit = [...(thread.solutions ?? []), ...thread.records.map(latest), ...(thread.resolutionHistory ?? [])]
             .find(item => item?.body?.toLowerCase().includes(query));
-          if (!hit && !row.location.toLowerCase().includes(query)) continue;
+          if (!hit && !row.location.toLowerCase().includes(query) && query !== '#' + thread.number) continue;
           if (hit) row.match = hit.body.slice(0, 300);
         }
+        seen.add(thread.id);
         rows.push(row);
         if (rows.length > offset + batch) return slice(rows, offset);
       }
@@ -144,11 +166,11 @@ export async function runTool(grant, name, args, index, { getPage, recordMessage
   const creating = ['create_comment', 'create_text_comment', 'create_area_comment'].includes(name);
   const thread = page.threads.find(item => item.number === args.number);
   if (!creating && !thread) throw new Error('找不到这条批注。');
-  if (name === 'get_comment') return conversation(page, thread, args.offset);
+  if (name === 'get_comment') return visible(conversation(page, thread, args.offset));
   if (name === 'get_screenshot') {
     if (!grant.photos) throw new Error('请在插件的 Agent 协作中单独允许读取截图。');
     const data = await locationImage(page, thread.id);
-    return { data: data.split(',')[1], version: thread.records[0].version };
+    return { data: data.split(',')[1], version: (thread.positions ?? thread.records)[0].version };
   }
   if (!grant.write) throw new Error('当前仅允许读取。请在 Agent 协作中允许写入。');
   if (!version || args.version !== version) throw new Error('页面版本已变化或尚未读取，请重新确认版本。');
@@ -171,5 +193,5 @@ export async function runTool(grant, name, args, index, { getPage, recordMessage
       type: 'workspace:agent-change', pageId: page.id, thread: updated
     }, { frameId: 0 }).catch(() => {});
   }
-  return summary(page, updated);
+  return visible(summary(page, updated));
 }

@@ -22,11 +22,11 @@ function snapshotReply(thread, { at, revision }) {
 }
 
 // Called by the workspace, never by the Agent's message tools.
-export function updateSolutions(thread, { action, version, revision, body, reply, solutionId }) {
+export function updateSolutions(thread, { action, version, pageId, revision, body, reply, solutionId }) {
   if (revision !== (thread.solutionRevision ?? 0)) {
     throw new Error('其他标签页已更新解决方案，请重新查看这条批注。');
   }
-  const stamp = { at: new Date().toISOString(), version };
+  const stamp = { at: new Date().toISOString(), version, pageId };
   const solutions = thread.solutions ??= [];
   if (action === 'reopen') {
     if (!thread.resolution) throw new Error('这条批注尚未全部解决。');

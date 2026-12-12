@@ -131,6 +131,9 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
       evaluate,
       async screenshot(output = popupPreview) {
         const clip = await evaluate(() => ({ x: 0, y: 0, width: document.body.offsetWidth, height: document.body.scrollHeight, scale: 1 }));
+        if (output === prototypePreview) {
+          clip.height = await evaluate(() => Math.ceil(document.querySelector('#track-prototype').getBoundingClientRect().bottom) + 12);
+        }
         const { data } = await command('Page.captureScreenshot', { clip, captureBeyondViewport: true });
         await mkdir(new URL('.', output), { recursive: true });
         await writeFile(output, Buffer.from(data, 'base64'));
@@ -1172,7 +1175,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   assert.equal(await ui(function () { return this.querySelector('.prototype-results .result-path').textContent; }), '/settings › 公摊范围');
   await page.screenshot({ path: fileURLToPath(new URL('../test-results/prototype-search.png', import.meta.url)),
     clip: await ui(function () { return this.querySelector('.drawer').getBoundingClientRect().toJSON(); }) });
-  await press('1', '.prototype-results .num');
+  await press('2', '.prototype-results .num');
   await show('仅设置路由的规则。');
   await show('公摊比例按建筑面积算。');
   await show('请打开「公摊范围」弹窗');
@@ -1291,10 +1294,10 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await browser.grantPermissions([], { origin: base });
   await press('复制批注为图片');
   await press('下载 PNG');
-  await until(async () => (await readdir(downloads)).includes('DraftPins-2.png'), '未能下载批注图片');
+  await until(async () => (await readdir(downloads)).includes('DraftPins-3.png'), '未能下载批注图片');
   await browser.clearPermissions();
   await press('删除整段对话');
-  await show('删除批注 #2？');
+  await show('删除批注 #3？');
   await press('取消', '.delete-confirm button');
   assert.ok(await ui(function () { return this.querySelector('.delete-confirm').hidden; }));
   await press('删除整段对话');
@@ -1303,7 +1306,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await press('＋ 写批注', '.pick-entry');
   await saveActionComment('删除后继续批注。');
   await show('删除后继续批注。');
-  assert.equal(await ui(function () { return this.querySelector('.target-card .num').textContent; }), '3');
+  assert.equal(await ui(function () { return this.querySelector('.target-card .num').textContent; }), '4');
 
   // Existing attachments predate stored outline coordinates.
   await updatedWorker.evaluate(async key => {
@@ -1365,10 +1368,10 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   }
   await resize('se', fees.x + fees.width - 2, fees.y + fees.height - 2);
   const shot = name => page.screenshot({ path: fileURLToPath(new URL('../test-results/' + name + '.png', import.meta.url)),
-    clip: { x: 60, y: fees.y - 90, width: 880, height: 390 } });
+    clip: { x: 60, y: fees.y - 90, width: 880, height: 440 } });
   await shot('area-compose');
   await press('保存批注');
-  await showCard(1);
+  await showCard(3);
   await press('引用回复', '.thread-card button');
   await page.keyboard.insertText('空置房也计入。');
   await press('取消引用');
@@ -1395,9 +1398,9 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await show(originalBody);
   await page.keyboard.press('Escape');
   await page.reload();
-  await pinHasColor(1, '#1456f0');
+  await pinHasColor(3, '#1456f0');
   await page.locator('#fees').evaluate(table => { table.style.marginTop = '85px'; });
-  await press('批注 1', '.pin');
+  await press('批注 3', '.pin');
   await show(editedBody);
   await until(() => ui(function () {
     const area = this.querySelector('.focus-mark').getBoundingClientRect();
@@ -1463,21 +1466,21 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await page.keyboard.insertText('只在公摊明细内显示。');
   await press('附上截图', '.capture-option');
   await press('保存批注');
-  await showCard(2);
+  await showCard(4);
   await page.keyboard.press('Escape');
-  await pinHasColor(2, '#1456f0');
+  await pinHasColor(4, '#1456f0');
   await dialog.evaluate(node => node.scrollTop = 410);
   await until(() => ui(function () { return !this.querySelector('.pin:not([hidden])'); }), '滚出弹窗的区域不应保留标记');
   await press('这里的批注 1', '.launcher button');
-  await press('2', '.thread .num');
+  await press('4', '.thread .num');
   await press('在页面上定位');
-  await pinHasColor(2, '#1456f0');
+  await pinHasColor(4, '#1456f0');
   await dialog.evaluate(node => node.close());
-  await pinHasColor(1, '#1456f0');
-  assert.ok(await ui(function () { return this.querySelector('.pin[aria-label="批注 2"]').hidden; }));
+  await pinHasColor(3, '#1456f0');
+  assert.ok(await ui(function () { return this.querySelector('.pin[aria-label="批注 4"]').hidden; }));
 
   // An old reply can be removed independently, even after a reload and a later edit.
-  await press('批注 1', '.pin');
+  await press('批注 3', '.pin');
   await press('引用回复', '.thread-card button');
   await press('在侧栏打开');
   assert.equal(await ui(function () { return this.querySelector('.quote-draft span').textContent; }), editedBody);
@@ -1486,7 +1489,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await press('发送');
   await show('以最新面积为准。');
   await page.keyboard.press('Escape');
-  await press('批注 1', '.pin');
+  await press('批注 3', '.pin');
   await press('删除回复', '.thread-card button');
   await show('只删除这条回复？');
   await press('取消', '.reply-confirm button');
@@ -1496,7 +1499,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await press('确认删除', '.reply-confirm button');
   await until(() => ui(function () { return this.querySelectorAll('.conversation > li').length === 2; }), '没有只删除目标回复');
   await page.reload();
-  await press('批注 1', '.pin');
+  await press('批注 3', '.pin');
   await show('以最新面积为准。');
   assert.deepEqual(await ui(function () {
     return [...this.querySelectorAll('.conversation > li > .note')].map(node => node.textContent);
@@ -1512,7 +1515,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await press('取消', '.composer button');
   await press('关闭', '.drawer button');
   await page.reload();
-  await press('批注 1', '.pin');
+  await press('批注 3', '.pin');
   await show(editedBody);
   const restored = await until(() => ui(function () {
     const box = this.querySelector('.focus-mark').getBoundingClientRect();
@@ -1553,7 +1556,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
     return [this.querySelector('.composer textarea').value, this.querySelector('.composer input').checked];
   }), ['只针对这个楼栋。', false]);
   await press('保存批注');
-  await showCard(3);
+  await showCard(5);
   const state = await updatedWorker.evaluate(() => chrome.storage.local.get(null));
   const route = state.registry.routes.find(item => item.url.endsWith('/expenses/guide.html'));
   const [area, , tree] = state['page:' + route.id].threads;
@@ -1565,7 +1568,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
 
   // Deleting the first message must not discard its anchor, image or later replies.
   await page.reload();
-  await press('批注 1', '.pin');
+  await press('批注 3', '.pin');
   await press('删除首条', '.thread-card button');
   await show('删除首条及其修改记录？');
   await press('取消', '.reply-confirm button');
@@ -1602,7 +1605,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await press('整个原型', '.search-scopes button');
   await show('整个原型里没有匹配的批注。');
   await press('关闭', '.drawer button');
-  await press('批注 1', '.pin');
+  await press('批注 3', '.pin');
   await press('编辑批注');
   await page.keyboard.insertText('含公区。');
   await press('保存修改');
@@ -1613,5 +1616,81 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await press('本页批注 2', '.launcher button');
   const finalState = await updatedWorker.evaluate(() => chrome.storage.local.get(null));
   assert.equal(finalState['attachment:' + area.attachmentId], undefined);
-  assert.deepEqual(finalState['page:' + route.id].threads.map(item => item.number), [2, 3]);
+  assert.deepEqual(finalState['page:' + route.id].threads.map(item => item.number), [4, 5]);
+
+  // Link through a same-document menu, then across a full document navigation.
+  await page.goto(base + '/expenses/');
+  await press('批注 1', '.pin');
+  await press('关联其他页面');
+  await show('请在此标签页切换到其他页面');
+  await page.locator('#orders').click();
+  await pinHasColor(2, '#1456f0');
+  await press('选择位置', '.link-bar button');
+  await page.locator('#home').click();
+  await press('附上截图', '.composer .capture-option');
+  await press('确认关联');
+  await show('关联 2 个页面');
+  await showCard(1);
+  assert.ok(await ui(function () { return Boolean(this.querySelector('.pin[aria-label="批注 1"] .chain')); }));
+  await press('回复内容', '.thread-card textarea');
+  await page.keyboard.insertText('订单页面也要校验。');
+  await press('发送');
+  await show('订单页面也要校验。');
+  await press('在侧栏打开');
+  await press('绿色', '.pin-swatch');
+  await pinHasColor(1, '#16734c');
+  await press('关联其他页面');
+  await show('请在此标签页切换到其他页面');
+  await page.goto(base + '/expenses/guide.html');
+  await press('选择位置', '.link-bar button');
+  await page.locator('th').first().click();
+  await press('附上截图', '.composer .capture-option');
+  await press('确认关联');
+  await show('关联 3 个页面');
+  await show('订单页面也要校验。');
+  await pinHasColor(1, '#16734c');
+  await page.screenshot({ path: fileURLToPath(new URL('../test-results/linked-pages.png', import.meta.url)),
+    clip: await ui(function () { return this.querySelector('.thread-card').getBoundingClientRect().toJSON(); }) });
+  const jumping = browser.waitForEvent('page');
+  await press('费用审批原型 › 确认提交', '.location-name');
+  const linkedTab = await jumping;
+  const linkedSession = await browser.newCDPSession(linkedTab);
+  await until(() => ui(function () {
+    return this.querySelector('.thread-card:not([hidden]) .linked-pages')?.innerText.includes('关联 3 个页面');
+  }, null, linkedSession), '跨页跳转没有打开对应的批注');
+  await page.bringToFront();
+  await press('取消关联');
+  await press('确认取消关联');
+  await until(() => ui(function () {
+    return this.querySelector('.thread-card .linked-pages')?.innerText.includes('关联 2 个页面');
+  }, null, linkedSession), '移除本页后，其他页面的关联数未刷新');
+  await linkedTab.close();
+  await press('本页批注 2', '.launcher button');
+  await press('搜索批注、回复或位置', '.thread-search input');
+  await page.keyboard.insertText('#1');
+  await press('整个原型', '.search-scopes button');
+  await show('找到 1 条批注');
+  await show('关联 2 个页面');
+  await page.goto(base + '/expenses/');
+  await pinHasColor(1, '#16734c');
+  await page.screenshot({ path: fileURLToPath(new URL('../test-results/linked-pin.png', import.meta.url)),
+    clip: { x: 60, y: 60, width: 600, height: 290 } });
+  await press('批注 1', '.pin');
+  await show('订单页面也要校验。');
+  await press('设为解决方案');
+  await show('部分解决 · 1 条方案');
+  await page.locator('#orders').click();
+  await press('批注 1', '.pin');
+  await show('部分解决 · 1 条方案');
+  await press('在侧栏打开');
+  await press('删除整段对话');
+  await show('从 2 个页面删除');
+  await press('确认删除');
+  await show('仅订单菜单里的确认规则。');
+  await page.locator('#home').click();
+  await press('本页批注 0', '.launcher button');
+  await press('＋ 写批注', '.pick-entry');
+  await saveActionComment('编号不复用。');
+  await show('编号不复用。');
+  assert.equal(await ui(function () { return this.querySelector('.target-card .num').textContent; }), '6');
 });
