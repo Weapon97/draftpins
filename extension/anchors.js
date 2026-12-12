@@ -182,5 +182,101 @@
     };
   }
 
-  globalThis.prototypeNotesAnchors = { label, identify, textIndex, quoteFrom, quoteMatch, elementMatch, layerIdentity, modalBoundary };
+  // A marquee can span unrelated cells. Measure it against their smallest
+  // enclosing box, not the viewport or the element under the initial click.
+  function areaFrom(box, layer, host) {
+    const root = layer ?? document.documentElement;
+    const stack = document.elementsFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+    let node = stack.find(item => item !== host && root.contains(item)) ?? root;
+    while (node !== root) {
+      const r = node.getBoundingClientRect();
+      if (r.left <= box.left && r.top <= box.top && r.right >= box.right && r.bottom >= box.bottom) break;
+      node = node.parentElement;
+    }
+    const path = [];
+    for (let part = node; part !== root; part = part.parentElement) {
+      const tag = CSS.escape(part.localName);
+      const key = stable.slice(0, 4).find(name => part.getAttribute(name) &&
+        root.querySelectorAll(tag + attribute(name, part.getAttribute(name))).length === 1);
+      if (key) {
+        path.unshift(tag + attribute(key, part.getAttribute(key)));
+        break;
+      }
+      let index = 1;
+      for (let prev = part.previousElementSibling; prev; prev = prev.previousElementSibling) {
+        if (prev.localName === part.localName) index++;
+      }
+      path.unshift(tag + ':nth-of-type(' + index + ')');
+      if (part.parentElement === root) path.unshift(':scope');
+    }
+    const base = areaBase(node);
+    return {
+      kind: 'area', description: '框选区域', selector: path.join(' > '),
+      x: (box.left - base.left) / base.width, y: (box.top - base.top) / base.height,
+      width: box.width / base.width, height: box.height / base.height
+    };
+  }
+
+  function areaBase(node) {
+    // Document coordinates must not stretch when unrelated content is appended.
+    if (node === document.documentElement || node === document.body) {
+      return { left: -scrollX, top: -scrollY, width: 1, height: 1 };
+    }
+    const box = node.getBoundingClientRect();
+    return { left: box.left - node.scrollLeft, top: box.top - node.scrollTop,
+      width: box.width, height: box.height };
+  }
+
+  function areaMatch(anchor, layer) {
+    const root = layer ?? document.documentElement;
+    const nodes = anchor.selector ? [...root.querySelectorAll(anchor.selector)].filter(item => belongsTo(item, layer)) : [root];
+    if (nodes.length !== 1) return { reason: nodes.length ? 'ambiguous' : 'missing' };
+    const node = nodes[0];
+    if (!visible(node)) return { reason: 'hidden' };
+    const rect = () => {
+      const base = areaBase(node);
+      return new DOMRect(base.left + anchor.x * base.width, base.top + anchor.y * base.height,
+        anchor.width * base.width, anchor.height * base.height);
+    };
+    // A region within a scrolling table or drawer must not float over its header
+    // once the selected rows have scrolled out of the container.
+    const clips = [];
+    for (let parent = node; parent && parent !== document.documentElement; parent = parent.parentElement) {
+      const style = getComputedStyle(parent);
+      if (style.overflowX !== 'visible' || style.overflowY !== 'visible' || parent === layer) clips.push(parent);
+      if (parent === layer || style.position === 'fixed') break;
+    }
+    function visibleRect() {
+      let { left, top, right, bottom } = rect();
+      for (const parent of clips) {
+        const box = parent.getBoundingClientRect();
+        left = Math.max(left, box.left);
+        top = Math.max(top, box.top);
+        right = Math.min(right, box.right);
+        bottom = Math.min(bottom, box.bottom);
+      }
+      if (right <= left || bottom <= top) return null;
+      return new DOMRect(left, top, right - left, bottom - top);
+    }
+    function reveal() {
+      if (node !== document.documentElement && node !== document.body) {
+        node.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+      }
+      for (const parent of clips) {
+        const box = parent.getBoundingClientRect(), target = rect();
+        parent.scrollBy({ behavior: 'instant',
+          left: (target.left + target.right - box.left - box.right) / 2,
+          top: (target.top + target.bottom - box.top - box.bottom) / 2 });
+      }
+      const target = rect();
+      if (!layer && (target.top < 0 || target.bottom > innerHeight || target.left < 0 || target.right > innerWidth)) {
+        window.scrollBy({ behavior: 'instant', top: (target.top + target.bottom - innerHeight) / 2,
+          left: (target.left + target.right - innerWidth) / 2 });
+      }
+    }
+    return { node, rect: visibleRect, reveal, fullRect: rect };
+  }
+
+  globalThis.prototypeNotesAnchors = { label, identify, textIndex, quoteFrom, quoteMatch, elementMatch,
+    areaFrom, areaMatch, layerIdentity, modalBoundary };
 })();

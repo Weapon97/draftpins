@@ -35,7 +35,11 @@ const shell = fixture('费用审批原型', `
 const hashShell = fixture('对账原型', `
 <a id="hash-orders" href="#/orders">订单</a> <a id="hash-settings" href="#/settings">设置</a>
 <p><button id="action">确认提交</button></p>`);
-const guide = fixture('帮助', '<p>这是目录中的独立 HTML 文件。</p>');
+const guide = fixture('帮助', `<p>这是目录中的独立 HTML 文件。</p>
+  <style>#fees{border-collapse:collapse;width:420px}#fees :is(td,th){padding:11px 16px;text-align:left;border-bottom:1px solid #e3e8f0}</style>
+  <table id="fees"><thead><tr><th>房产简称</th><th>建筑面积</th><th>分摊比例</th></tr></thead>
+  <tbody><tr><td>1栋101</td><td>120 ㎡</td><td>40%</td></tr><tr><td>1栋102</td><td>90 ㎡</td><td>30%</td></tr>
+  <tr><td>1栋103</td><td>90 ㎡</td><td>30%</td></tr></tbody></table>`);
 
 test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout: 60000 }, async t => {
   let source = original;
@@ -162,7 +166,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
     const { object } = await session.send('DOM.resolveNode', { nodeId: shadow.nodeId });
     try {
       const result = await session.send('Runtime.callFunctionOn', {
-        objectId: object.objectId, functionDeclaration: String(callback), arguments: [{ value: arg }], returnByValue: true
+        objectId: object.objectId, functionDeclaration: String(callback), arguments: [{ value: arg }], returnByValue: true, awaitPromise: true
       });
       if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception.description);
       return result.result.value;
@@ -185,11 +189,13 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   }, text), `未显示：${text}`);
 
   async function press(text, selector = 'button') {
-    const coords = await until(() => ui(function ({text, selector}) {
+    const coords = await until(() => ui(async function ({text, selector}) {
       const item = [...this.querySelectorAll(selector)].find(btn => btn.getClientRects().length &&
         !btn.disabled && (btn.textContent.trim() === text || btn.getAttribute('aria-label') === text));
       if (!item) return;
       item.scrollIntoView({ block: 'nearest' });
+      await new Promise(requestAnimationFrame);
+      if (!item.isConnected || !item.getClientRects().length) return;
       const rect = item.getBoundingClientRect();
       return [rect.left + rect.width / 2, rect.top + rect.height / 2];
     }, { text, selector }), `未找到可点选项：${text ?? selector}`);
@@ -297,8 +303,11 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
     clip: { x: 50, y: 90, width: 540, height: 225 } });
   await page.mouse.click(...pinCenter);
   await show('以财务入账时间为准。');
-  assert.ok(await ui(function () { return this.querySelector('.pin-preview').hidden; }));
-  await press('关闭', '.drawer button');
+  assert.ok(await ui(function () {
+    return this.querySelector('.pin-preview').hidden && this.querySelector('.drawer').hidden &&
+      !this.querySelector('.thread-card').hidden;
+  }));
+  await press('关闭', '.thread-card button');
   await page.screenshot({ path: sidePinPreview, clip: { x: 80, y: 199, width: 180, height: 62 } });
   await page.locator('#details').evaluate(node => node.removeAttribute('style'));
 
@@ -380,7 +389,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await page.screenshot({ path: launcherPreview });
   await press('写批注', '.launcher button');
   await show('点一下要批注的位置，或拖选一段文字');
-  assert.deepEqual(await dockState(), { ...normalDock, labels: ['取消'] }, '选位时原工具栏在同一位置切换为提示和取消');
+  assert.deepEqual(await dockState(), { ...normalDock, labels: ['框选区域', '取消'] }, '选位时原工具栏切换为提示、框选和取消');
   await page.locator('#refund').hover();
   await page.screenshot({ path: pickerPreview });
   await press('取消', '.launcher button');
@@ -514,6 +523,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   }), '列表打开时，抽屉表头旁的标记应可见，不应被遮罩后面的输入框挤走');
   await page.screenshot({ path: fileURLToPath(new URL('../test-results/header-pin.png', import.meta.url)) });
   await press('批注 4', '.pin');
+  await press('在侧栏打开');
   await show('在页面上定位');
   await press('关闭', '.drawer button');
   await page.locator('#under-sheet').evaluate(node => node.remove());
@@ -622,6 +632,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await show('退款原因');
   await press('批注');
   await press('批注 1', '.pin');
+  await press('在侧栏打开');
   await show('当前 V2');
   await show('以财务入账时间为准。');
   await pinHasColor(1, '#16734c');
@@ -676,7 +687,8 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await page.mouse.click(680, 170);
   assert.equal(await ui(function () { return this.querySelector('.drawer').hidden; }), true);
   await press('批注 1', '.pin');
-  assert.equal(await ui(function () { return this.querySelector('.drawer textarea').value; }), '切回批注后仍保留这段草稿。');
+  assert.equal(await ui(function () { return this.querySelector('.thread-card textarea').value; }), '切回批注后仍保留这段草稿。');
+  await press('在侧栏打开');
   await page.locator('#refund').evaluate(node => {
     Object.assign(node.style, { position: 'absolute', top: '1400px', left: '860px' });
   });
@@ -724,6 +736,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await show('这页还没有批注');
   await page.goBack();
   await press('批注 1', '.pin');
+  await press('在侧栏打开');
   await show('当前 V2');
   await page.evaluate(() => history.replaceState({}, '', '#退款'));
   await show('当前 V2');
@@ -905,6 +918,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await page.locator('#home').click();
   await expectAnnotatedPage();
   await press('批注 1', '.pin');
+  await press('在侧栏打开');
   await show('费用审批原型');
   await show('入口上的确认规则。');
 
@@ -922,7 +936,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await show('当前 V1');
 
   await page.goto(base + '/reconcile.html#/orders');
-  tool = await popup();
+  tool = await popup(true);
   await tool.evaluate(() => document.querySelector('#prototype-settings summary').click());
   assert.equal(await tool.evaluate(() => document.getElementById('prototype-scope').value), base + '/reconcile.html');
   await tool.click('track-prototype');
@@ -930,14 +944,71 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await press('＋ 写批注', '.pick-entry');
   await saveActionComment('仅订单路由的规则。');
   await page.locator('#hash-settings').click();
+  await page.evaluate(() => {
+    const dialog = document.createElement('dialog');
+    dialog.setAttribute('aria-label', '公摊范围');
+    dialog.innerHTML = '<button id="share-type">计费方式</button>';
+    document.body.append(dialog);
+    dialog.showModal();
+  });
+  await press('这里的批注 0', '.launcher button');
+  await press('搜索批注、回复或位置', '.thread-search input');
+  await page.keyboard.insertText('规则');
+  await show('没找到匹配的批注');
+  await press('整个原型', '.search-scopes button');
+  await show('仅订单路由的规则。');
+  await press('关闭', '.drawer button');
   await press('写批注', '.launcher button');
-  await saveActionComment('仅设置路由的规则。');
+  await page.locator('#share-type').click();
+  await show('新批注');
+  await page.keyboard.insertText('仅设置路由的规则。');
+  await press('保存批注');
+  await show('仅设置路由的规则。');
+  await press('回复内容', 'textarea');
+  await page.keyboard.insertText('公摊比例按建筑面积算。');
+  await press('发送');
+  await show('公摊比例按建筑面积算。');
   await show('/settings');
   await show('当前 V1');
+  await page.locator('dialog[aria-label="公摊范围"]').evaluate(dialog => dialog.close());
   await page.goBack();
   await expectAnnotatedPage();
   await press('批注 1', '.pin');
   await show('仅订单路由的规则。');
+  await press('在侧栏打开');
+
+  await press('‹ 本页批注');
+  await press('搜索批注、回复或位置', '.thread-search input');
+  await page.keyboard.insertText('公摊比例');
+  await show('没找到匹配的批注');
+  await press('整个原型', '.search-scopes button');
+  await show('找到 1 条批注');
+  await show('匹配到回复');
+  assert.equal(await ui(function () { return this.querySelector('.prototype-results .result-path').textContent; }), '/settings › 公摊范围');
+  await page.screenshot({ path: fileURLToPath(new URL('../test-results/prototype-search.png', import.meta.url)),
+    clip: await ui(function () { return this.querySelector('.drawer').getBoundingClientRect().toJSON(); }) });
+  await press('1', '.prototype-results .num');
+  await show('仅设置路由的规则。');
+  await show('公摊比例按建筑面积算。');
+  await show('请打开「公摊范围」弹窗');
+  await press('看当时的位置 · V1', '.search-target summary');
+  await until(() => ui(function () { return this.querySelector('.search-target img')?.naturalWidth > 0; }), '跨页面批注未载入其附图');
+  assert.equal(page.url(), base + '/reconcile.html#/orders');
+  const destinationTab = browser.waitForEvent('page');
+  await press('去所在页面');
+  const opened = await destinationTab;
+  await opened.waitForURL(base + '/reconcile.html#/settings');
+  await opened.close();
+  await page.bringToFront();
+  await press('‹ 搜索结果');
+  await show('找到 1 条批注');
+  assert.equal(await ui(function () { return this.querySelector('.thread-search input').value; }), '公摊比例');
+  await press('清除搜索', '.search-clear');
+  await page.keyboard.insertText('入口上的确认规则');
+  await press('整个原型', '.search-scopes button');
+  await show('整个原型里没有匹配的批注');
+  await press('清除搜索', '.search-clear');
+  await press('1', '.thread .num');
 
   tool = await popup();
   await tool.click('export');
@@ -1008,6 +1079,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await expectAnnotatedPage();
   await pinHasColor(1, '#1456f0');
   await press('批注 1', '.pin');
+  await press('在侧栏打开');
   await press('橙色', '.pin-swatch');
   await pinHasColor(1, '#aa4a12');
   await page.reload();
@@ -1052,4 +1124,106 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   const saved = remaining['page:' + prototype.id];
   assert.deepEqual(saved.threads.map(thread => thread.number), [2, 3, 4, 5]);
   assert.deepEqual(saved.versions.map(item => item.number), [1, 2, 3]);
+
+  await page.goto(base + '/expenses/guide.html');
+  await show('写批注');
+  tool = await popup(true);
+  await tool.click('open');
+  await press('＋ 写批注', '.pick-entry');
+  await press('框选区域');
+  const fees = await page.locator('#fees tbody').boundingBox();
+  const drag = async (x, y, endX, endY) => {
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(endX, endY, { steps: 5 });
+    await page.mouse.up();
+  };
+  await drag(fees.x + 2, fees.y + 2, fees.x + fees.width - 40, fees.y + fees.height - 25);
+  await show('附上截图');
+  const originalBody = '这三户按建筑面积分摊。';
+  const editedBody = '这三户按建筑面积分摊，空置房也计入。';
+  await page.keyboard.insertText(originalBody);
+  const handle = await ui(function () {
+    const r = this.querySelector('.handle.se').getBoundingClientRect();
+    return [r.left + r.width / 2, r.top + r.height / 2];
+  });
+  await drag(...handle, fees.x + fees.width - 2, fees.y + fees.height - 2);
+  const shot = name => page.screenshot({ path: fileURLToPath(new URL('../test-results/' + name + '.png', import.meta.url)),
+    clip: { x: 60, y: fees.y - 90, width: 880, height: 390 } });
+  await shot('area-compose');
+  await press('保存批注');
+  await show('批注 #1');
+  await press('回复内容', 'textarea');
+  await page.keyboard.insertText('空置房也计入。');
+  await press('发送');
+  await show('空置房也计入。');
+  await shot('area-thread');
+  await press('编辑批注');
+  await page.keyboard.press('ControlOrMeta+A');
+  await page.keyboard.insertText(editedBody);
+  await shot('area-edit');
+  await press('保存修改');
+  await show('已编辑');
+  await press('已编辑 · 查看修改记录', 'summary');
+  await show(originalBody);
+  await page.keyboard.press('Escape');
+  await page.reload();
+  await pinHasColor(1, '#1456f0');
+  await page.locator('#fees').evaluate(table => { table.style.marginTop = '85px'; });
+  await press('批注 1', '.pin');
+  await show(editedBody);
+  await until(() => ui(function () {
+    const area = this.querySelector('.focus-mark').getBoundingClientRect();
+    const box = document.querySelector('#fees tbody').getBoundingClientRect();
+    return ['left', 'right', 'top', 'bottom'].every(key => Math.abs(area[key] - box[key]) <= 1);
+  }), '刷新及表格移动后仍应标出框选的三行');
+  assert.deepEqual(await ui(function () {
+    return [...this.querySelectorAll('.thread-card .conversation > li > .note')].map(node => node.textContent);
+  }), [editedBody, '空置房也计入。']);
+  await press('在侧栏打开');
+  await press('看当时的位置 · V1', 'summary');
+  await until(() => ui(function () { return this.querySelector('.location-photo img')?.naturalWidth; }), '框选截图未保存');
+  await press('编辑批注');
+  await page.keyboard.insertText('放弃修改');
+  await press('取消', '.edit-form button');
+  await show(editedBody);
+  await press('‹ 本页批注');
+  await press('搜索批注、回复或位置', '.thread-search input');
+  await page.keyboard.insertText('分摊，空置');
+  await show('找到 1 条批注');
+  await press('整个原型', '.search-scopes button');
+  await show('匹配到批注');
+  await press('关闭', '.drawer button');
+  await page.evaluate(() => {
+    const dialog = document.createElement('dialog');
+    dialog.setAttribute('aria-label', '公摊费用明细');
+    dialog.style.cssText = 'width:520px;height:300px;overflow:auto';
+    dialog.innerHTML = '<div style="height:900px"><p>分摊方式</p><button>按面积分摊</button></div>';
+    document.body.append(dialog);
+    dialog.showModal();
+  });
+  await press('这里的批注 0', '.launcher button');
+  await show('这个弹窗还没有批注');
+  await press('关闭', '.drawer button');
+  await press('写批注');
+  await press('框选区域');
+  const dialog = page.locator('dialog');
+  const bounds = await dialog.boundingBox();
+  await drag(bounds.x + 320, bounds.y + 150, bounds.x + 35, bounds.y + 40);
+  await show('附上截图');
+  await page.keyboard.insertText('只在公摊明细内显示。');
+  await press('附上截图', '.capture-option');
+  await press('保存批注');
+  await show('批注 #2');
+  await page.keyboard.press('Escape');
+  await pinHasColor(2, '#1456f0');
+  await dialog.evaluate(node => node.scrollTop = 410);
+  await until(() => ui(function () { return !this.querySelector('.pin:not([hidden])'); }), '滚出弹窗的区域不应保留标记');
+  await press('这里的批注 1', '.launcher button');
+  await press('2', '.thread .num');
+  await press('在页面上定位');
+  await pinHasColor(2, '#1456f0');
+  await dialog.evaluate(node => node.close());
+  await pinHasColor(1, '#1456f0');
+  assert.ok(await ui(function () { return this.querySelector('.pin[aria-label="批注 2"]').hidden; }));
 });

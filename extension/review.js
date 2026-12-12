@@ -25,6 +25,7 @@
   }
 
   function evidence(root, anchor) {
+    if (anchor.kind === 'area') return null; // HTML snapshots have no layout coordinates.
     const area = scope(root, anchor.layer);
     if (!area) return null;
     const belongs = node => node.closest(layers) === (anchor.layer ? area : null);
@@ -62,7 +63,9 @@
       const excerpt = text => text.length > 72 ? text.slice(0, 71) + '…' : text;
       const reason = next ? '文字变了：「' + excerpt(previous) + '」→「' + excerpt(next) + '」'
         : '新版 HTML 中没找到原来的' + (placed.anchor.kind === 'quote' ? '文字' : '位置') + '：「' + excerpt(previous) + '」';
-      items.push({ id: thread.id, number: thread.number, body: thread.records[0].body, reason });
+      const first = thread.records[0];
+      const revision = first.edits?.findLast(edit => edit.at <= visit.at) ?? first;
+      items.push({ id: thread.id, number: thread.number, body: revision.body, reason });
     }
     return items;
   };

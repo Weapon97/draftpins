@@ -79,9 +79,9 @@ async function enableSite(match) {
   }
 }
 
-async function addRoute(index, { url, title, projectId }) {
+async function addRoute(index, { url, title, projectId, entryUrl }) {
   const id = crypto.randomUUID();
-  const route = { id, url, title, projectId };
+  const route = { id, url, title, projectId, ...(entryUrl && { entryUrl }) };
   index.routes.push(route);
   await store.set({ registry: index, [pageKey(id)]: blankPage(id) });
   return route;
@@ -111,16 +111,39 @@ async function dispatch(message, sender) {
   if (!url || pageUrl(message.url, Boolean(prototype)) !== url) throw new Error('页面地址已切换，请重试。');
   let route = index.routes.find(item => item.url === url);
   if (message.type === 'page') {
-    if (!route && prototype) {
-      route = await addRoute(index, { url, title: routeTitle(url, prototype), projectId: prototype.projectId });
-    }
-    if (!route) return null;
     const sourceUrl = prototype && inPrototype(prototype.scope, message.documentUrl)
       ? pageUrl(message.documentUrl)
       : pageUrl(url);
+    const entryUrl = sourceUrl !== pageUrl(url) ? sourceUrl : undefined;
+    if (!route && prototype) {
+      route = await addRoute(index, { url, title: routeTitle(url, prototype), projectId: prototype.projectId, entryUrl });
+    } else if (route && prototype && route.entryUrl !== entryUrl) {
+      if (entryUrl) route.entryUrl = entryUrl;
+      else delete route.entryUrl;
+      await store.set({ registry: index });
+    }
+    if (!route) return null;
     return { ...await getPage(route, index), sourceUrl, pinColors };
   }
   if (!route || route.id !== message.pageId) throw new Error('页面链接已变更，请重新打开 DraftPins。');
+  if (message.type === 'prototype-threads') {
+    if (!prototype) throw new Error('当前页没有启用整个原型。');
+    const routes = index.routes.filter(item => inPrototype(prototype.scope, item.url));
+    const pages = await store.get(routes.map(item => pageKey(item.id)));
+    return routes.map(({ id, title, url, entryUrl }) => ({
+      id, title, url, entryUrl, threads: pages[pageKey(id)].threads
+    }));
+  }
+  if (message.type === 'visit-result' || message.type === 'result-image') {
+    const target = index.routes.find(item => item.id === message.targetId);
+    if (!target || !prototype || !inPrototype(prototype.scope, target.url)) throw new Error('此页面不在当前原型内。');
+    if (message.type === 'result-image') return locationImage(await getPage(target, index), message.threadId);
+    const tabs = await chrome.tabs.query({ url: sitePattern(target.url), windowId: sender.tab.windowId });
+    const open = tabs.find(tab => pageUrl(tab.url, true) === target.url);
+    if (open) await chrome.tabs.update(open.id, { active: true });
+    else await chrome.tabs.create({ url: target.entryUrl || target.url, windowId: sender.tab.windowId });
+    return;
+  }
   if (message.type === 'capture-region') return captureRegion(sender.tab, message.area);
   const page = await getPage(route, index);
   if (message.type === 'delete-thread') {
@@ -137,14 +160,7 @@ async function dispatch(message, sender) {
     }
     return;
   }
-  if (message.type === 'location-image') {
-    const thread = page.threads.find(item => item.id === message.threadId);
-    if (!thread?.attachmentId) throw new Error('这条批注没有位置截图。');
-    const key = attachmentKey(thread.attachmentId);
-    const image = (await store.get(key))[key];
-    if (!image) throw new Error('未找到本机的位置截图。');
-    return image;
-  }
+  if (message.type === 'location-image') return locationImage(page, message.threadId);
   if (message.type === 'set-pin-color') {
     const thread = page.threads.find(item => item.id === message.threadId);
     if (!thread) throw new Error('找不到这条批注。');
@@ -174,11 +190,11 @@ async function dispatch(message, sender) {
   }
   if (message.type === 'record') {
     const { kind, body, anchor, threadId } = message;
-    if (!['create', 'add', 'correct', 'verify', 'move'].includes(kind)) throw new Error('无法保存这条批注。');
+    if (!['create', 'add', 'correct', 'verify', 'move', 'edit'].includes(kind)) throw new Error('无法保存这条批注。');
     if (kind !== 'move' && (typeof body !== 'string' || !body.trim() || body.length > 10000)) {
       throw new Error('请输入 1–10000 字的批注。');
     }
-    if (['create', 'move'].includes(kind) && !['element', 'quote'].includes(anchor?.kind)) {
+    if (['create', 'move'].includes(kind) && !['element', 'quote', 'area'].includes(anchor?.kind)) {
       throw new Error('请先选择页面上的位置。');
     }
     const at = new Date().toISOString();
@@ -193,7 +209,15 @@ async function dispatch(message, sender) {
     } else {
       thread = page.threads.find(item => item.id === threadId);
       if (!thread) throw new Error('找不到这条批注。');
-      thread.records.push(record);
+      if (kind === 'edit') {
+        const first = thread.records[0];
+        if ((first.edits?.length ?? 0) !== message.revision) {
+          throw new Error('这条批注已在其他标签页修改。请复制草稿，刷新后再试。');
+        }
+        (first.edits ??= []).push({ at, version: version.number, body: record.body });
+      } else {
+        thread.records.push(record);
+      }
     }
     const attachments = {};
     if (kind === 'create' && message.image) {
@@ -210,6 +234,15 @@ async function dispatch(message, sender) {
     return { page, threadId: thread.id };
   }
   throw new Error('未知页面操作。');
+}
+
+async function locationImage(page, threadId) {
+  const thread = page.threads.find(item => item.id === threadId);
+  if (!thread?.attachmentId) throw new Error('这条批注没有位置截图。');
+  const key = attachmentKey(thread.attachmentId);
+  const image = (await store.get(key))[key];
+  if (!image) throw new Error('未找到本机的位置截图。');
+  return image;
 }
 
 async function handlePopup(message, index) {

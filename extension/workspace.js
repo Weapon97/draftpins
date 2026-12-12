@@ -29,6 +29,7 @@
     return `${day} ${shortTime.format(date)}`;
   }
   const origin = thread => thread.records[0];
+  const latest = item => item.edits?.at(-1) ?? item;
   const placement = thread => thread.records.findLast(record => record.anchor);
   const svgNS = 'http://www.w3.org/2000/svg';
   const pinCorner = 6, pinTipHalfWidth = 2.5, pinTipDepth = 4;
@@ -36,6 +37,9 @@
 
   let page, sourceUrl, pinColors, version, transition, issue = '', refreshing;
   let host, shadow, drawer, pins, outline, banner, launcher, picker, composer, content, status;
+  let card, areaButton, marquee, drag;
+  const areaPath = 'M9 3H5a2 2 0 0 0-2 2v4M15 3h4a2 2 0 0 1 2 2v4M21 15v4a2 2 0 0 1-2 2h-4M9 21H5a2 2 0 0 1-2-2v-4';
+  const pencilPath = 'M15 5l4 4M4 16 16.5 3.5a2.83 2.83 0 0 1 4 4L8 20l-5 1z';
   let writeButton, listButton, listLabel, listCount, eyeButton, returnButton, pickHint, pickCancel;
   let markersHidden = false;
   const eyePath = 'M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z';
@@ -43,7 +47,7 @@
   let panel = false, view = 'threads', threadId, pick, compose, historyView;
   let timelineOpen = false, revealing = false;
   let modal = null, modalIdentity = null, listedThreads = '';
-  let threadQuery = '';
+  let threadQuery = '', wideSearch = false, searchPreview, resultScroll = 0;
   let matches = new Map(), pinsById = new Map(), rowStatus = new Map();
   let preview, previewPin, reviewVisit;
   const reviews = new Map();
@@ -64,8 +68,7 @@
     return item;
   }
 
-  function toolbarButton(text, path, onClick, primary = false) {
-    const item = button(text, onClick, primary ? 'launcher-action primary' : 'launcher-action');
+  function iconFor(path) {
     const icon = document.createElementNS(svgNS, 'svg');
     icon.setAttribute('viewBox', '0 0 24 24');
     icon.setAttribute('aria-hidden', 'true');
@@ -77,7 +80,20 @@
     const glyph = document.createElementNS(svgNS, 'path');
     glyph.setAttribute('d', path);
     icon.append(glyph);
-    item.prepend(icon);
+    return icon;
+  }
+
+  function iconButton(label, path, onClick) {
+    const item = button('', onClick, 'icon-button');
+    item.title = label;
+    item.setAttribute('aria-label', label);
+    item.append(iconFor(path));
+    return item;
+  }
+
+  function toolbarButton(text, path, onClick, primary = false) {
+    const item = button(text, onClick, primary ? 'launcher-action primary' : 'launcher-action');
+    item.prepend(iconFor(path));
     return item;
   }
 
@@ -156,6 +172,9 @@
   function resetPage() {
     generation++;
     threadQuery = '';
+    wideSearch = false;
+    searchPreview = null;
+    resultScroll = 0;
     page = sourceUrl = version = transition = refreshing = undefined;
     markersHidden = false;
     panel = false;
@@ -174,6 +193,9 @@
     if (!host) return;
     pins.replaceChildren();
     composer.replaceChildren();
+    card.replaceChildren();
+    card.hidden = marquee.hidden = true;
+    drag = null;
     drawer.hidden = banner.hidden = outline.hidden = picker.hidden = launcher.hidden = composer.hidden = true;
   }
 
@@ -209,7 +231,10 @@
       return true;
     }
     mount();
-    if (intent === 'view') panel = true;
+    if (intent === 'view') {
+      panel = true;
+      if (view === 'card') view = 'thread';
+    }
     render();
     if (!version && !issue) await refresh();
     if (active === generation && intent === 'write') writeComment();
@@ -218,7 +243,13 @@
 
   chrome.runtime.onMessage.addListener((message, _sender, respond) => {
     if (message.type === 'workspace:thread-deleted' && page?.id === message.pageId) {
+      if (view === 'search-preview' && searchPreview.thread.id === message.threadId) view = 'threads';
       forgetThread(message.threadId);
+      return;
+    }
+    if (message.type === 'workspace:thread-deleted' && page?.prototypeId && wideSearch) {
+      if (view === 'search-preview' && searchPreview.thread.id === message.threadId) view = 'threads';
+      if (view === 'threads') render();
       return;
     }
     if (message.type === 'workspace:removed' && message.url === pageAddress(false)) {
@@ -303,6 +334,9 @@
     modal = next;
     modalIdentity = identity;
     threadQuery = '';
+    wideSearch = false;
+    searchPreview = null;
+    resultScroll = 0;
     panel = false;
     revealing = timelineOpen = false;
     view = 'threads';
@@ -328,7 +362,17 @@
     pins = el('div');
     drawer = el('aside', 'drawer');
     drawer.setAttribute('aria-label', 'DraftPins 批注面板');
+    card = el('section', 'thread-card');
+    card.setAttribute('role', 'dialog');
+    card.setAttribute('aria-label', '批注对话');
     outline = el('div', 'focus-mark');
+    marquee = el('div', 'marquee');
+    marquee.addEventListener('pointerdown', beginArea);
+    for (const corner of ['nw', 'ne', 'sw', 'se']) {
+      const handle = el('span', 'handle ' + corner);
+      handle.addEventListener('pointerdown', event => beginArea(event, corner));
+      outline.append(handle);
+    }
     banner = el('div', 'banner');
     banner.setAttribute('role', 'status');
     launcher = el('div', 'launcher');
@@ -351,7 +395,13 @@
     pickHint = el('span');
     pickHint.setAttribute('role', 'status');
     pickCancel = button('取消', stopPick, 'launcher-action');
-    picker.append(pickHint, pickCancel);
+    areaButton = toolbarButton('框选区域', areaPath, () => {
+      pick.area = !pick.area;
+      drawOutline(null);
+      updatePickHint();
+      showSurfaces();
+    });
+    picker.append(pickHint, areaButton, pickCancel);
     launcher.append(writeButton, listButton, eyeButton, returnButton, picker);
     composer = el('section', 'composer');
     composer.setAttribute('aria-label', '新批注');
@@ -361,7 +411,10 @@
     preview.id = 'pin-preview';
     preview.setAttribute('role', 'tooltip');
     preview.hidden = true;
-    ui.append(pins, outline, preview, drawer, banner, launcher, composer);
+    ui.append(outline, pins, preview, drawer, banner, marquee, launcher, composer, card);
+    const resize = new ResizeObserver(() => schedule());
+    resize.observe(card);
+    resize.observe(composer);
     shadow.append(ui);
     modal = activeModal();
     modalIdentity = anchors.layerIdentity(modal);
@@ -373,6 +426,7 @@
     window.addEventListener('pointermove', onHover, true);
     window.addEventListener('pointerdown', onPickDown, true);
     window.addEventListener('pointerup', onPickUp, true);
+    window.addEventListener('pointercancel', cancelDrag, true);
     window.addEventListener('click', onPageClick, true);
     window.addEventListener('keydown', onKey, true);
   }
@@ -398,6 +452,7 @@
       node !== modal && sameLayer(modalIdentity, anchors.layerIdentity(node)));
     const indices = new Map();
     function find(anchor, layer) {
+      if (anchor.kind === 'area') return anchors.areaMatch(anchor, layer);
       if (anchor.kind !== 'quote') return anchors.elementMatch(anchor, layer);
       if (!indices.has(layer)) indices.set(layer, anchors.textIndex(layer));
       return anchors.quoteMatch(anchor, indices.get(layer));
@@ -493,7 +548,7 @@
     return { offset, direction, bounds };
   }
 
-  function placePin(rect, width, height, occupied, boxesByElement, range, layerBounds) {
+  function placePin(rect, width, height, occupied, boxesByElement, range, layerBounds, area) {
     const inset = 4;
     const maxLeft = innerWidth - width - inset, maxTop = innerHeight - height - inset;
     const alignLeft = Math.max(inset, Math.min(maxLeft, rect.left));
@@ -510,7 +565,11 @@
         ['right', left, alignTop], ['down', alignLeft, above], ['left', right, alignTop], ['up', alignLeft, below],
         ['right', left, alignBottom], ['down', alignRight, above], ['left', right, alignBottom], ['up', alignRight, below]
       ];
-      if (compact) positions.unshift(['left', right, alignMiddle], ['right', left, alignMiddle]);
+      if (area) {
+        const preferRight = innerWidth - rect.right >= rect.left;
+        positions.unshift(['down', preferRight ? alignRight : alignLeft, above],
+          preferRight ? ['left', right, alignTop] : ['right', left, alignTop]);
+      } else if (compact) positions.unshift(['left', right, alignMiddle], ['right', left, alignMiddle]);
       for (const [direction, x, y] of positions) {
         if (x < inset || y < inset || x > maxLeft || y > maxTop) continue;
         const box = { left: x, top: y, right: x + width, bottom: y + height };
@@ -560,7 +619,7 @@
       const layerBounds = modal?.getBoundingClientRect();
       const positions = targets.map(({ pin, rect, label }) => {
         const { width, height } = pin.getBoundingClientRect();
-        const fit = edge => placePin(edge, width, height, occupied, boxesByElement, range, layerBounds);
+        const fit = edge => placePin(edge, width, height, occupied, boxesByElement, range, layerBounds, pin.classList.contains('area-pin'));
         const useLabel = label && label.width > 0 && label.height > 0 && label.left >= rect.left &&
           label.right <= rect.right && label.top >= rect.top && label.bottom <= rect.bottom;
         const placement = (useLabel ? fit(label) : null) ?? fit(rect);
@@ -577,12 +636,15 @@
       }
     }
     if (previewPin) positionPreview();
+    if (drag) return;
     if (compose) {
       positionComposer();
     } else if (!pick && highlight) {
       const match = matches.get(highlight);
       const thread = page.threads.find(item => item.id === highlight);
-      drawOutline(match?.node?.isConnected ? match.rect() : null, thread?.pinColor);
+      const rect = match?.node?.isConnected ? match.rect() : null;
+      drawOutline(rect, thread?.pinColor);
+      if (!card.hidden && rect) positionFloating(card, rect, pinsById.get(highlight));
     }
   }
 
@@ -594,7 +656,8 @@
     node.style.setProperty('--pin-color', markColor(id).value);
   }
 
-  function drawOutline(rect, pinColor) {
+  function drawOutline(rect, pinColor, handles = false) {
+    outline.classList.toggle('resizable', handles);
     outline.hidden = !rect;
     if (!rect) return;
     tint(outline, pinColor);
@@ -604,7 +667,7 @@
     outline.style.height = `${rect.height + 4}px`;
   }
 
-  function openThread(id) {
+  function openThread(id, floating = false) {
     if (syncLayer()) render();
     const match = matches.get(id);
     if (modal && match?.layer !== modal && !inLayer(match?.node)) return;
@@ -613,13 +676,13 @@
       return;
     }
     revealing = false;
-    view = 'thread';
+    view = floating ? 'card' : 'thread';
     threadId = id;
     timelineOpen = false;
     panel = true;
     highlight = id;
     render();
-    drawer.querySelector('.reply-form textarea')?.focus({ preventScroll: true });
+    (floating ? card : drawer).querySelector('.reply-form textarea')?.focus({ preventScroll: true });
   }
 
   function writeComment() {
@@ -647,8 +710,7 @@
     }
     pick = { move };
     window.getSelection()?.removeAllRanges();
-    pickHint.textContent = modal ? '点弹窗内的位置，或拖选文字'
-      : move ? '点一下新位置，或拖选一段文字' : '点一下要批注的位置，或拖选一段文字';
+    updatePickHint();
     highlight = null;
     drawOutline(null);
     render();
@@ -662,12 +724,73 @@
     (panel ? drawer.querySelector('.pick-entry') : writeButton)?.focus({ preventScroll: true });
   }
 
+  function updatePickHint() {
+    pickHint.textContent = pick.area ? (modal ? '在弹窗内拖出一个框' : '拖动鼠标框选要批注的区域')
+      : modal ? '点弹窗内的位置，或拖选文字'
+      : pick.move ? '点一下新位置，或拖选一段文字' : '点一下要批注的位置，或拖选一段文字';
+    areaButton.setAttribute('aria-pressed', String(Boolean(pick.area)));
+  }
+
+  function beginArea(event, corner) {
+    if (event.button !== 0 || !event.isPrimary || composer.querySelector('textarea')?.disabled) return;
+    event.preventDefault();
+    const layer = modal?.getBoundingClientRect();
+    const { clientX, clientY } = event;
+    if (!corner && layer && (clientX < layer.left || clientX > layer.right || clientY < layer.top || clientY > layer.bottom)) {
+      pickHint.textContent = '只能在当前弹窗里框选';
+      return;
+    }
+    const rect = compose?.rect();
+    drag = { id: event.pointerId, layer,
+      x: rect ? (corner.includes('w') ? rect.right : rect.left) : clientX,
+      y: rect ? (corner.includes('n') ? rect.bottom : rect.top) : clientY };
+    event.currentTarget.setPointerCapture(event.pointerId);
+  }
+
+  function dragBox(event) {
+    const { layer, x, y } = drag;
+    const right = Math.min(innerWidth, layer?.right ?? innerWidth);
+    const bottom = Math.min(innerHeight, layer?.bottom ?? innerHeight);
+    const endX = Math.max(0, layer?.left ?? 0, Math.min(right, event.clientX));
+    const endY = Math.max(0, layer?.top ?? 0, Math.min(bottom, event.clientY));
+    return new DOMRect(Math.min(x, endX), Math.min(y, endY), Math.abs(x - endX), Math.abs(y - endY));
+  }
+
+  function cancelDrag() {
+    if (!drag) return;
+    drag = null;
+    if (compose) positionComposer();
+    else drawOutline(null);
+  }
+
+  function finishArea(event) {
+    const box = dragBox(event);
+    cancelDrag();
+    if (syncLayer()) return render();
+    if (box.width < 8 || box.height < 8) {
+      if (pick) pickHint.textContent = '请拖出一个更大的框';
+      return;
+    }
+    const anchor = anchors.areaFrom(box, modal, host);
+    const target = anchors.areaMatch(anchor, modal);
+    if (!target.fullRect) {
+      if (pick) pickHint.textContent = '无法确定区域，请重新框选';
+      else setIssue('无法调整到这里，请重新框选。');
+      return;
+    }
+    if (!compose) return choose(anchor, target.fullRect);
+    anchor.layer = modalIdentity;
+    Object.assign(compose, { anchor, rect: target.fullRect, captureRect: target.fullRect });
+    positionComposer();
+  }
+
   function outside(event) {
     return !event.composedPath().includes(host);
   }
 
   function onHover(event) {
-    if (!pick || pick.pointer || !outside(event) || !(event.target instanceof Element)) return;
+    if (drag?.id === event.pointerId) return drawOutline(dragBox(event), null, true);
+    if (!pick || pick.area || pick.pointer || !outside(event) || !(event.target instanceof Element)) return;
     const anchor = inLayer(event.target) ? anchors.identify(event.target, modal) : null;
     const target = anchor ? anchors.elementMatch(anchor, modal) : null;
     drawOutline(target?.rect?.() ?? null);
@@ -680,6 +803,7 @@
   }
 
   function onPickUp(event) {
+    if (drag?.id === event.pointerId) return finishArea(event);
     if (!pick?.pointer || !event.isPrimary) return;
     const [x, y] = pick.pointer;
     pick.pointer = null;
@@ -718,7 +842,7 @@
     if (!outside(event)) return;
     if (pick && syncLayer()) render();
     if (!pick) {
-      if (event.isTrusted && !drawer.hidden) closeDrawer();
+      if (event.isTrusted && (!drawer.hidden || !card.hidden)) closeDrawer();
       return;
     }
     if (!(event.target instanceof Element)) return;
@@ -742,9 +866,19 @@
   }
 
   function onKey(event) {
+    if (event.isComposing) return;
+    if (event.key === 'Escape' && (drag || !card.hidden || (!drawer.hidden && drawer.querySelector('.edit-form')))) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (drag) return cancelDrag();
+      const cancel = shadow.querySelector('.edit-form .cancel-edit');
+      if (cancel) cancel.click();
+      else closeDrawer();
+      return;
+    }
     if (event.key === 'Escape' && previewPin) { hidePreview(); return; }
-    if (event.isComposing || !((event.key === 'Escape' && (pick || compose)) ||
-      (event.key === 'Enter' && pick && !window.getSelection()?.isCollapsed))) return;
+    if (!((event.key === 'Escape' && (pick || compose)) ||
+      (event.key === 'Enter' && pick && !pick.area && !window.getSelection()?.isCollapsed))) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     if (event.key === 'Enter') chooseQuote();
@@ -813,7 +947,7 @@
     }
   }
 
-  async function record(kind, body, anchor, form) {
+  async function record(kind, body, anchor, form, revision) {
     if (syncLayer()) {
       render();
       return;
@@ -833,17 +967,18 @@
         }
         if (active !== generation || compose !== draft) return;
       }
-      const result = await send('record', { kind, body, anchor, threadId, version, image });
+      const result = await send('record', { kind, body, anchor, threadId, version, image, revision });
       if (active !== generation) return;
       page = result.page;
-      if (form && kind !== 'create') replyDrafts.delete(result.threadId);
-      if (syncLayer() || savedIn !== modalIdentity || (kind !== 'create' && !panel)) {
+      if (kind === 'add') replyDrafts.delete(result.threadId);
+      if (syncLayer() || savedIn !== modalIdentity || (kind !== 'create' && (!panel || threadId !== result.threadId))) {
         setIssue('');
         render();
         return;
       }
       clearCompose();
-      view = 'thread';
+      const floating = kind === 'create' ? anchor.kind === 'area' : view === 'card';
+      view = floating ? 'card' : 'thread';
       threadId = result.threadId;
       if (kind !== 'add') timelineOpen = false;
       revealing = false;
@@ -852,8 +987,9 @@
       setIssue(imageIssue);
       render();
       if (kind === 'add') {
-        content.querySelector('.conversation li:last-child').scrollIntoView({ block: 'nearest' });
-        drawer.querySelector('.reply-form textarea').focus({ preventScroll: true });
+        const surface = floating ? card : drawer;
+        surface.querySelector('.conversation li:last-child').scrollIntoView({ block: 'nearest' });
+        surface.querySelector('.reply-form textarea').focus({ preventScroll: true });
       }
     } catch (error) {
       if (active !== generation) return;
@@ -878,7 +1014,8 @@
     highlight = id;
     showSurfaces();
     returnButton.focus({ preventScroll: true });
-    match.node.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'center', inline: 'center' });
+    if (match.reveal) match.reveal();
+    else match.node.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'center', inline: 'center' });
     schedule();
   }
 
@@ -891,7 +1028,11 @@
 
   function closeDrawer() {
     panel = false;
+    if (view === 'search-preview') view = 'threads';
     threadQuery = '';
+    wideSearch = false;
+    searchPreview = null;
+    resultScroll = 0;
     highlight = null;
     drawOutline(null);
     render();
@@ -905,7 +1046,10 @@
   }
 
   function showSurfaces() {
-    drawer.hidden = !panel || Boolean(pick || compose || revealing);
+    drag = null;
+    marquee.hidden = !pick?.area;
+    card.hidden = !panel || view !== 'card' || Boolean(pick || compose || revealing);
+    drawer.hidden = !panel || view === 'card' || Boolean(pick || compose || revealing);
     launcher.hidden = Boolean(compose || (panel && !revealing && !pick));
     writeButton.hidden = listButton.hidden = eyeButton.hidden = Boolean(pick || revealing);
     listLabel.textContent = layerListLabel();
@@ -950,6 +1094,11 @@
       );
     }
     renderPins();
+    card.replaceChildren();
+    if (!card.hidden) {
+      drawer.replaceChildren();
+      renderCard();
+    }
     if (!drawer.hidden) {
       const heading = el('div', 'heading');
       const identity = el('div', 'identity');
@@ -971,7 +1120,7 @@
       const tabs = el('nav', 'tabs');
       tabs.setAttribute('aria-label', '批注视图');
       for (const [name, text, active] of [
-        ['threads', '批注', view === 'thread' || view === 'threads'],
+        ['threads', '批注', view === 'thread' || view === 'threads' || view === 'search-preview'],
         ['history', '版本历史', view === 'history' || view === 'version' || view === 'review']
       ]) {
         const tab = button(text, () => {
@@ -996,6 +1145,7 @@
       if (inlineNotice) navigationRow.after(inlineNotice);
       if (view === 'threads') renderThreads();
       else if (view === 'thread') renderThread();
+      else if (view === 'search-preview') renderSearchPreview();
       else if (view === 'history') renderHistory();
       else if (view === 'version') renderVersion();
       else if (view === 'review') renderReview();
@@ -1030,7 +1180,7 @@
     const next = new Map();
     const sorted = [...page.threads].sort((a, b) => a.number - b.number);
     for (const thread of sorted) {
-      const pin = pinsById.get(thread.id) ?? button(String(thread.number), () => openThread(thread.id), 'pin');
+      const pin = pinsById.get(thread.id) ?? button(String(thread.number), () => openThread(thread.id, true), 'pin');
       if (!pinsById.has(thread.id)) {
         pin.hidden = true;
         pin.setAttribute('aria-label', `批注 ${thread.number}`);
@@ -1039,10 +1189,10 @@
         shape.append(document.createElementNS(svgNS, 'path'));
         pin.prepend(shape);
         const showPreview = () => {
-          if (pick || compose || (!drawer.hidden && view === 'thread' && threadId === thread.id)) return;
+          if (pick || compose || (panel && ['card', 'thread'].includes(view) && threadId === thread.id)) return;
           hidePreview();
           previewPin = pin;
-          preview.textContent = origin(thread).body;
+          preview.textContent = pin.previewText;
           preview.hidden = false;
           pin.setAttribute('aria-describedby', preview.id);
           positionPreview();
@@ -1054,7 +1204,9 @@
         pins.append(pin);
       }
       tint(pin, thread.pinColor);
-      pin.setAttribute('aria-current', String(panel && view === 'thread' && thread.id === threadId));
+      pin.previewText = latest(origin(thread)).body;
+      pin.classList.toggle('area-pin', placement(thread).anchor.kind === 'area');
+      pin.setAttribute('aria-current', String(panel && ['thread', 'card'].includes(view) && thread.id === threadId));
       next.set(thread.id, pin);
     }
     for (const [id, pin] of pinsById) if (!next.has(id)) pin.remove();
@@ -1081,12 +1233,13 @@
     const item = button('', () => openThread(thread.id), 'thread');
     const text = el('span', 'thread-copy');
     const meta = el('span', 'meta thread-meta');
-    const when = el('time', '', listTime(created.at, today));
-    when.dateTime = created.at;
-    when.title = clock(created.at);
+    const displayed = historical ? created : latest(created);
+    const when = el('time', '', listTime(displayed.at, today));
+    when.dateTime = displayed.at;
+    when.title = clock(displayed.at);
     const place = historical ? listLocation(created.anchor) : listLocation(placement(thread).anchor, matches.get(thread.id)?.node);
-    meta.append(el('span', 'thread-place', place), el('span', '', historical ? ' · ' : ` · ${versionLabel(created.version)} · `), when);
-    text.append(el('strong', 'thread-body', created.body), meta);
+    meta.append(el('span', 'thread-place', place), el('span', '', historical ? ' · ' : ` · ${versionLabel(displayed.version)} · `), when);
+    text.append(el('strong', 'thread-body', displayed.body), meta);
     const badge = el('span', 'num', thread.number);
     badge.dataset.threadId = thread.id;
     tint(badge, thread.pinColor);
@@ -1097,9 +1250,10 @@
   function renderThreads() {
     const threads = threadsHere();
     listedThreads = threadListKey(threads);
-    if (!threads.length) {
-      content.append(el('p', 'empty', modal ? '这个弹窗还没有批注。'
-        : '这页还没有批注。可以在按钮旁记一条规则，也可以给一段原文加说明。'));
+    const empty = el('p', 'empty', modal ? '这个弹窗还没有批注。'
+      : '这页还没有批注。可以在按钮旁记一条规则，也可以给一段原文加说明。');
+    if (!threads.length && !page.prototypeId) {
+      content.append(empty);
       return;
     }
     const list = el('ul', 'list');
@@ -1118,6 +1272,17 @@
     const glass = el('span', 'search-glass');
     glass.setAttribute('aria-hidden', 'true');
     search.append(glass, field, clear);
+    const scopes = el('div', 'search-scopes');
+    const nearby = button(modal ? '当前弹窗' : '本页', () => switchScope(false));
+    const whole = button('整个原型', () => switchScope(true));
+    scopes.append(nearby, whole);
+    const results = el('ul', 'list prototype-results');
+    let pagesRequest, revision = 0;
+    function switchScope(wide) {
+      wideSearch = wide;
+      resultScroll = 0;
+      filter();
+    }
     const feedback = el('p', 'meta search-result');
     feedback.setAttribute('role', 'status');
     const entries = [];
@@ -1137,16 +1302,43 @@
       rowStatus.set(thread.id, { label, group: position, move });
       row.append(item, position);
       const place = item.querySelector('.thread-place').textContent;
-      const terms = [origin(thread).body, place, placement(thread).anchor.description,
-        versionLabel(origin(thread).version), String(thread.number)].map(text => text.toLowerCase());
+      const terms = [latest(origin(thread)).body, place, placement(thread).anchor.description,
+        versionLabel(origin(thread).version), versionLabel(latest(origin(thread)).version), String(thread.number)].map(text => text.toLowerCase());
       const replies = thread.records.slice(1).filter(record => record.body);
       const snippet = el('span', 'search-reply');
       entries.push({ row, terms, replies, snippet, copy: item.querySelector('.thread-copy'), number: thread.number });
       list.append(row);
     }
-    function filter() {
+    async function filter() {
+      const revisionNow = ++revision;
       threadQuery = field.value;
       const term = threadQuery.trim().toLowerCase();
+      if (!term) wideSearch = false;
+      clear.hidden = !field.value;
+      scopes.hidden = !term || !page.prototypeId;
+      nearby.setAttribute('aria-pressed', String(!wideSearch));
+      whole.setAttribute('aria-pressed', String(wideSearch));
+      feedback.hidden = !term;
+      empty.hidden = Boolean(term || threads.length);
+      list.hidden = wideSearch;
+      results.hidden = !wideSearch;
+      if (wideSearch) {
+        feedback.textContent = '正在搜索…';
+        results.replaceChildren();
+        try {
+          pagesRequest ??= send('prototype-threads');
+          const pages = await pagesRequest;
+          if (revisionNow !== revision || !field.isConnected) return;
+          const found = prototypeHits(pages, term);
+          for (const hit of found) results.append(resultRow(hit, term));
+          feedback.textContent = found.length ? `找到 ${found.length} 条批注` : '整个原型里没有匹配的批注。';
+          if (resultScroll) { content.scrollTop = resultScroll; resultScroll = 0; }
+        } catch (error) {
+          pagesRequest = null;
+          if (revisionNow === revision) feedback.textContent = error.message;
+        }
+        return;
+      }
       const byNumber = /^#(\d+)$/.exec(term);
       let count = 0;
       for (const { row, terms, replies, snippet, copy, number } of entries) {
@@ -1159,13 +1351,88 @@
         } else snippet.remove();
         if (!row.hidden) count++;
       }
-      clear.hidden = !field.value;
-      feedback.hidden = !term;
       feedback.textContent = !term ? '' : count ? `找到 ${count} 条批注` : '没找到匹配的批注，试试其他关键词。';
     }
     field.addEventListener('input', filter);
+    content.append(search, scopes, feedback, empty, list, results);
     filter();
-    content.append(search, feedback, list);
+  }
+
+  function prototypeHits(pages, term) {
+    const hits = [];
+    for (const owner of pages) {
+      for (const thread of owner.threads) {
+        const first = latest(origin(thread)), placed = placement(thread);
+        const candidates = [[first, '批注', first.body],
+          ...thread.records.slice(1).filter(record => record.body).reverse().map(record => [record, '回复', record.body]),
+          [placed, '位置', placed.anchor.description], [placed, '位置', placed.anchor.layer?.title]];
+        const match = candidates.find(([, , value]) => value?.toLowerCase().includes(term));
+        if (match) {
+          const [record, kind, text] = match;
+          hits.push({ owner, thread, record, kind, text });
+        }
+      }
+    }
+    return hits.sort((a, b) => b.record.at.localeCompare(a.record.at));
+  }
+
+  function resultPath(owner, thread) {
+    const layer = placement(thread).anchor.layer;
+    return owner.title + (layer ? ' › ' + (layer.title || '弹窗') : '');
+  }
+
+  function resultRow(hit, term) {
+    const { owner, thread, kind, text, record } = hit;
+    const row = el('li');
+    const item = button('', () => {
+      resultScroll = content.scrollTop;
+      searchPreview = hit;
+      view = 'search-preview';
+      render();
+      content.querySelector('button').focus({ preventScroll: true });
+    }, 'thread');
+    const badge = el('span', 'num', thread.number);
+    tint(badge, thread.pinColor);
+    const copy = el('span', 'thread-copy');
+    const title = el('strong', 'thread-body');
+    const offset = text.toLowerCase().indexOf(term), start = Math.max(0, offset - 14);
+    title.append((start ? '…' : '') + text.slice(start, offset), el('mark', '', text.slice(offset, offset + term.length)),
+      text.slice(offset + term.length, offset + term.length + 80));
+    copy.append(title, el('span', 'result-path', resultPath(owner, thread)),
+      el('span', 'meta', `匹配到${kind} · ${versionLabel(record.version)}`));
+    item.append(badge, copy);
+    row.append(item);
+    return row;
+  }
+
+  function renderSearchPreview() {
+    const { owner, thread } = searchPreview;
+    const placed = placement(thread), anchor = placed.anchor;
+    content.append(button('‹ 搜索结果', () => { view = 'threads'; render(); }, 'link'));
+    const target = el('section', 'search-target');
+    const title = el('h2', '', resultPath(owner, thread));
+    target.append(title, el('p', 'meta', `批注 #${thread.number} · ${listLocation(anchor)}`));
+    const hint = el('p', 'meta');
+    const onPage = owner.id === page.id;
+    if (!onPage && owner.entryUrl) hint.textContent = '如果打开的是原型入口，请从菜单进入「' + owner.title + '」。';
+    const needsLayer = anchor.layer && (!onPage || !sameLayer(anchor.layer, modalIdentity));
+    if (needsLayer) hint.textContent += anchor.layer.title ? '请打开「' + anchor.layer.title + '」弹窗。' : '请打开写这条批注时的弹窗。';
+    if (hint.textContent) target.append(hint);
+    if (!onPage) target.append(button('去所在页面', async () => {
+      try { await send('visit-result', { targetId: owner.id }); }
+      catch (error) { setIssue(error.message); }
+    }, 'action'));
+    else if (matches.get(thread.id)?.node && inLayer(matches.get(thread.id).node)) {
+      target.append(button('在页面上定位', () => { openThread(thread.id); locate(thread.id); }, 'action'));
+    } else if (!needsLayer) target.append(el('p', 'meta', modal && !anchor.layer ? '关闭当前弹窗后可回到页面查找。' : '当前位置不可见。'));
+    appendPhoto(target, thread, owner.id);
+    content.append(target, conversation(thread, record => {
+      const meta = el('div', 'meta');
+      const when = el('time', '', clock(record.at));
+      when.dateTime = record.at;
+      meta.append(versionLabel(record.version) + ' · ', when);
+      return meta;
+    }));
   }
 
   function editor(onSave, replyTo) {
@@ -1177,7 +1444,10 @@
     body.maxLength = 10000;
     body.setAttribute('aria-label', replyTo ? '回复内容' : '批注内容');
     const actions = el('div', 'actions');
-    const submit = button(replyTo ? '发送' : '保存批注', () => {}, 'action primary');
+    const compact = replyTo && view === 'card';
+    const submit = compact ? iconButton('发送', 'M3 3l18 9-18 9 3-9zM6 12h15', () => {})
+      : button(replyTo ? '发送' : '保存批注', () => {}, 'action primary');
+    if (compact) submit.classList.add('primary');
     submit.type = 'submit';
     submit.disabled = body.disabled = !version;
     if (replyTo) {
@@ -1190,14 +1460,20 @@
     actions.append(submit);
     form.append(body);
     if (!replyTo) {
-      actions.append(button('取消', cancelCompose));
+      actions.prepend(button('取消', cancelCompose));
       const label = el('label', 'capture-option');
       const check = el('input');
       check.type = 'checkbox';
       check.name = 'with-image';
       check.checked = true;
-      label.append(check, '附上位置截图（仅本机）');
-      form.append(label);
+      if (compose.anchor.kind === 'area') {
+        label.append(check, '附上截图');
+        label.title = '附上位置截图（仅本机）';
+        actions.prepend(label);
+      } else {
+        label.append(check, '附上位置截图（仅本机）');
+        form.append(label);
+      }
     }
     form.append(actions);
     form.addEventListener('submit', event => {
@@ -1212,6 +1488,18 @@
     const feedback = el('p', 'meta uncertain compose-status');
     feedback.setAttribute('role', 'alert');
     feedback.hidden = true;
+    const area = compose.anchor.kind === 'area';
+    composer.classList.toggle('area-composer', area);
+    if (area) {
+      const header = el('div', 'line');
+      const title = el('strong', 'actions', '框选区域');
+      title.prepend(iconFor(areaPath));
+      header.append(title, closeButton(cancelCompose));
+      const form = editor((body, form) => record('create', body, compose.anchor, form));
+      form.querySelector('textarea').placeholder = '写下这块区域的批注…';
+      composer.replaceChildren(header, form, feedback);
+      return;
+    }
     composer.replaceChildren(
       el('h2', '', '新批注'),
       el('div', 'quote compact', compose.anchor.description),
@@ -1221,8 +1509,34 @@
     );
   }
 
+  function positionFloating(surface, rect, pin) {
+    const gap = 12;
+    const w = surface.offsetWidth, h = surface.offsetHeight;
+    const badge = pin && !pin.hidden ? pin.getBoundingClientRect() : null;
+    const right = Math.max(rect.right, badge?.right ?? rect.right) + gap;
+    const left = Math.min(rect.left, badge?.left ?? rect.left) - gap - w;
+    const below = Math.max(rect.bottom, badge?.bottom ?? rect.bottom) + gap;
+    const above = Math.min(rect.top, badge?.top ?? rect.top) - gap - h;
+    const preferLeft = badge ? badge.left + badge.width / 2 < rect.left + rect.width / 2 : rect.left > innerWidth - rect.right;
+    let x, y;
+    if (right + w <= innerWidth - gap || left >= gap) {
+      x = left >= gap && (preferLeft || right + w > innerWidth - gap) ? left : right;
+      y = badge ? badge.top - 14 : rect.top + (rect.height - h) / 2;
+    } else {
+      x = rect.left;
+      y = below + h <= innerHeight - gap || (above < gap && rect.top < innerHeight - rect.bottom) ? below : above;
+    }
+    surface.style.left = Math.max(gap, Math.min(innerWidth - w - gap, x)) + 'px';
+    surface.style.top = Math.max(gap, Math.min(innerHeight - h - gap, y)) + 'px';
+  }
+
   function positionComposer() {
     const rect = compose.rect();
+    if (compose.anchor.kind === 'area') {
+      positionFloating(composer, rect);
+      drawOutline(rect, null, true);
+      return;
+    }
     const gap = 10;
     const width = composer.offsetWidth, height = composer.offsetHeight;
     const left = Math.min(innerWidth - width - gap, Math.max(gap, rect.left));
@@ -1327,6 +1641,123 @@
     viewer.showModal();
   }
 
+  function appendPhoto(target, thread, targetId) {
+    if (!thread.attachmentId) return;
+    const details = el('details', 'location-photo');
+    details.append(el('summary', '', '看当时的位置 · ' + versionLabel(origin(thread).version)));
+    details.addEventListener('toggle', async () => {
+      if (!details.open || details.childElementCount > 1) return;
+      const caption = el('p', 'meta', '正在读取本机截图…');
+      details.append(caption);
+      try {
+        const data = await send(targetId ? 'result-image' : 'location-image', { targetId, threadId: thread.id });
+        if (!details.isConnected) return;
+        const img = el('img');
+        img.alt = '批注 ' + thread.number + ' 的原位置：' + origin(thread).anchor.description;
+        img.src = data;
+        const title = '批注 ' + thread.number + ' · ' + versionLabel(origin(thread).version) + ' 的位置截图';
+        const enlarge = button('', () => showLocationPhoto(img, title, details), 'photo-thumb');
+        enlarge.setAttribute('aria-label', '查看大图');
+        enlarge.append(img, el('span', '', '查看大图'));
+        caption.replaceWith(enlarge);
+      } catch (error) {
+        caption.textContent = error.message;
+      }
+    });
+    target.append(details);
+  }
+
+  function recordMeta(item) {
+    const meta = el('div', 'meta actions');
+    const when = el('time', '', listTime(item.at, new Date()));
+    when.dateTime = item.at;
+    when.title = clock(item.at);
+    meta.append(versionLink(item.version), '·', when);
+    return meta;
+  }
+
+  function conversation(thread, metadata = recordMeta) {
+    const messages = el('ol', 'conversation');
+    messages.setAttribute('aria-label', '批注对话');
+    for (const item of thread.records) {
+      if (!item.body) continue;
+      const row = el('li');
+      const meta = metadata(latest(item));
+      if (item.kind === 'correct' || item.kind === 'verify') meta.prepend(item.kind === 'correct' ? '更正' : '核对');
+      row.append(el('p', 'note', latest(item).body), meta);
+      if (item.edits?.length) {
+        const history = el('details', 'edit-history');
+        history.append(el('summary', '', '已编辑 · 查看修改记录'));
+        for (const revision of [item, ...item.edits]) {
+          history.append(metadata(revision), el('p', 'note', revision.body));
+        }
+        row.append(history);
+      }
+      messages.append(row);
+    }
+    return messages;
+  }
+
+  function editButton(thread) {
+    const edit = iconButton('编辑批注', pencilPath, () => {
+      const first = origin(thread);
+      const form = el('form', 'edit-form');
+      const header = el('div', 'line');
+      function cancel() {
+        setIssue('');
+        render();
+        shadow.querySelector('.edit-button')?.focus({ preventScroll: true });
+      }
+      header.append(el('strong', '', '编辑批注'), closeButton(cancel));
+      const body = el('textarea');
+      body.setAttribute('aria-label', '修改批注内容');
+      body.value = latest(first).body;
+      body.maxLength = 10000;
+      body.required = true;
+      const footer = el('div', 'actions');
+      const note = el('span', 'meta actions', '保留修改记录');
+      note.prepend(iconFor('M3 5v6h6M3 11a9 9 0 1 1 2 7M12 7v5l3 2'));
+      const save = el('button', 'action primary', '保存修改');
+      save.type = 'submit';
+      save.disabled = true;
+      body.addEventListener('input', () => {
+        save.disabled = !body.value.trim() || body.value.trim() === latest(first).body;
+      });
+      form.addEventListener('submit', event => {
+        event.preventDefault();
+        if (!save.disabled) record('edit', body.value, null, form, first.edits?.length ?? 0);
+      });
+      footer.append(note, button('取消', cancel, 'action cancel-edit'), save);
+      form.append(header, body, footer);
+      if (view === 'card') card.replaceChildren(form, status);
+      else {
+        edit.hidden = true;
+        content.querySelector('.conversation > li').replaceChildren(form);
+        drawer.querySelector('.reply-form').hidden = true;
+      }
+      body.focus({ preventScroll: true });
+      body.setSelectionRange(body.value.length, body.value.length);
+      form.scrollIntoView({ block: 'nearest' });
+    });
+    edit.classList.add('edit-button');
+    edit.disabled = !version;
+    return edit;
+  }
+
+  function renderCard() {
+    const thread = page.threads.find(item => item.id === threadId);
+    const header = el('div', 'line card-header');
+    const tools = el('div', 'actions');
+    tools.append(editButton(thread),
+      iconButton('在侧栏打开', 'M3 5h18v14H3zM15 5v14', () => openThread(thread.id)),
+      closeButton(closeDrawer));
+    header.append(el('strong', '', '批注 #' + thread.number), tools);
+    card.append(header, conversation(thread), editor((body, form) => record('add', body, null, form), thread.id), status);
+    const match = matches.get(thread.id);
+    const rect = match?.rect?.();
+    if (rect) positionFloating(card, rect, pinsById.get(thread.id));
+  }
+
   function forgetThread(id) {
     page.threads = page.threads.filter(thread => thread.id !== id);
     replyDrafts.delete(id);
@@ -1336,7 +1767,8 @@
     if (versionReturn?.threadId === id) versionReturn = { view: 'threads', timelineOpen: false };
     if (threadId === id) {
       threadId = undefined;
-      if (view === 'thread') view = 'threads';
+      if (view === 'card') panel = false;
+      if (view === 'thread' || view === 'card') view = 'threads';
       if (pick?.move) pick = null;
       revealing = false;
     }
@@ -1382,7 +1814,7 @@
       highlight = null;
       drawOutline(null);
       render();
-    }, 'link'), remove);
+    }, 'link'), editButton(thread), remove);
     content.append(nav, confirm);
 
     const current = placement(thread);
@@ -1406,52 +1838,8 @@
     move.disabled = !version;
     actions.append(locateButton, move);
     target.append(identity, label, actions);
-    if (thread.attachmentId) {
-      const details = el('details', 'location-photo');
-      details.append(el('summary', '', '看当时的位置 · ' + versionLabel(origin(thread).version)));
-      details.addEventListener('toggle', async () => {
-        if (!details.open || details.childElementCount > 1) return;
-        const caption = el('p', 'meta', '正在读取本机截图…');
-        details.append(caption);
-        try {
-          const data = await send('location-image', { threadId: thread.id });
-          if (!details.isConnected) return;
-          const img = el('img');
-          img.alt = '批注 ' + thread.number + ' 的原位置：' + origin(thread).anchor.description;
-          img.src = data;
-          const title = '批注 ' + thread.number + ' · ' + versionLabel(origin(thread).version) + ' 的位置截图';
-          const enlarge = button('', () => showLocationPhoto(img, title, details), 'photo-thumb');
-          enlarge.setAttribute('aria-label', '查看大图');
-          enlarge.append(img, el('span', '', '查看大图'));
-          caption.replaceWith(enlarge);
-        } catch (error) {
-          caption.textContent = error.message;
-        }
-      });
-      target.append(details);
-    }
-
-    const today = new Date();
-    function recordMeta(item) {
-      const meta = el('div', 'meta actions');
-      const when = el('time', '', listTime(item.at, today));
-      when.dateTime = item.at;
-      when.title = clock(item.at);
-      meta.append(versionLink(item.version), '·', when);
-      return meta;
-    }
-
-    const messages = el('ol', 'conversation');
-    messages.setAttribute('aria-label', '批注对话');
-    for (const item of thread.records) {
-      if (!item.body) continue;
-      const row = el('li');
-      const meta = recordMeta(item);
-      if (item.kind === 'correct' || item.kind === 'verify') meta.prepend(item.kind === 'correct' ? '更正' : '核对');
-      row.append(el('p', 'note', item.body), meta);
-      messages.append(row);
-    }
-    content.append(target, messages, renderPinPalette(thread));
+    appendPhoto(target, thread);
+    content.append(target, conversation(thread), renderPinPalette(thread));
 
     if (current !== origin(thread)) {
       const history = el('details', 'location-history');
@@ -1577,7 +1965,7 @@
     const { item, from, mode, rows, error } = selection;
     const comparing = mode === 'diff';
     const today = new Date();
-    const backLabel = { thread: '返回批注', threads: layerListLabel(), history: '版本历史', review: '批注复查' }[versionReturn.view];
+    const backLabel = { thread: '返回批注', card: '返回批注', threads: layerListLabel(), history: '版本历史', review: '批注复查' }[versionReturn.view];
     content.append(button('‹ ' + backLabel, () => {
       ({ view, threadId, timelineOpen } = versionReturn);
       render();
