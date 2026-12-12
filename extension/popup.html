@@ -64,6 +64,48 @@
       <button id="restore-sites" class="secondary" type="button">仅允许已启用的网站</button>
     </div>
   </div>
+  <details id="agent">
+    <summary>Agent 协作<span id="agent-state">未开启</span></summary>
+    <div class="fields">
+      <div id="agent-connected" hidden>
+        <p id="agent-access"></p>
+        <details id="agent-install">
+          <summary>连接 AI 客户端</summary>
+          <p class="hint">把配置粘贴到客户端设置并重启。首次连接时会自动下载 DraftPins MCP，需要 Node.js 22 或更新版本。</p>
+          <p class="hint">配置含私人密钥，请勿分享。</p>
+          <div class="agent-buttons">
+            <button id="agent-config" class="secondary">复制 Codex 配置</button>
+            <button id="agent-json" class="secondary">复制 JSON</button>
+          </div>
+          <p class="hint" id="agent-feedback" role="status"></p>
+        </details>
+        <div class="agent-buttons">
+          <button id="agent-retry">重新连接</button>
+          <button id="agent-adjust" aria-controls="agent-form" aria-expanded="false">调整权限</button>
+          <button id="agent-disable">撤销授权</button>
+        </div>
+      </div>
+      <form class="fields" id="agent-form" hidden>
+        <label>允许 Agent 访问<select id="agent-scope">
+          <option value="page">仅当前页</option>
+          <option value="project">所在分组</option>
+        </select></label>
+        <p class="hint">默认只把批注和版本记录提供给你的 AI 客户端。</p>
+        <div class="agent-permission">
+          <label><input id="agent-live" type="checkbox" aria-describedby="live-help">允许查看当前页面</label>
+          <p class="hint" id="live-help">可按需读取当前标签页的文字、控件和实时截图。请先收起敏感内容。</p>
+        </div>
+        <div class="agent-permission">
+          <label><input id="agent-write" type="checkbox" aria-describedby="write-help">允许写批注和回复</label>
+          <p class="hint" id="write-help">新建需同时允许查看页面。只能修改自己写的首条批注。</p>
+        </div>
+        <label><input id="agent-photos" type="checkbox">允许读取批注里已有的截图</label>
+        <button id="agent-save" class="primary">授权并生成配置</button>
+      </form>
+      <p class="hint" id="agent-empty" hidden>在已开启批注的页面上设置授权。</p>
+      <p class="hint" id="agent-error" role="alert"></p>
+    </div>
+  </details>
   <p id="status" role="status">正在读取页面…</p>
 </main>
 <footer><span>仅保存在本机</span><button id="export" type="button">导出备份</button></footer>

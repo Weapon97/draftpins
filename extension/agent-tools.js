@@ -1,0 +1,164 @@
+import { pageUrl, prototypeAt, sitePattern } from './model.js';
+import { captureInspection } from './capture.js';
+
+const latest = item => item.edits?.at(-1) ?? item;
+const versionOf = page => page.visits.at(-1)?.to ?? null;
+const author = item => item.agentId ? 'agent' : 'user';
+const batch = 30;
+
+function slice(items, offset = 0) {
+  return { items: items.slice(offset, offset + batch), nextOffset: offset + batch < items.length ? offset + batch : null };
+}
+
+function summary(page, thread) {
+  const anchor = thread.records.findLast(item => item.anchor).anchor;
+  const messages = thread.records.filter(item => item.body);
+  const first = latest(messages[0]);
+  return {
+    pageId: page.id, version: versionOf(page), number: thread.number, color: thread.pinColor ?? 'blue',
+    location: (anchor.description || anchor.exact || '框选区域').slice(0, 180), dialog: anchor.layer?.title,
+    body: first.body.slice(0, 300), author: author(first), writtenIn: first.version,
+    replies: messages.length - 1, hasScreenshot: Boolean(thread.attachmentId)
+  };
+}
+
+function conversation(page, thread, offset) {
+  const messages = thread.records.filter(item => item.body);
+  const result = slice(messages, offset);
+  const reviews = page.visits.flatMap(visit => {
+    const review = visit.review?.find(item => item.id === thread.id);
+    return review ? [{ from: visit.from, to: visit.to, at: visit.at, reason: review.reason, confirmed: !!review.confirmed }] : [];
+  });
+  return { ...summary(page, thread), reviews, nextOffset: result.nextOffset, messages: result.items.map(item => {
+    const current = latest(item);
+    return { at: item.at, revision: item.edits?.length ?? 0, updatedAt: current.at, version: current.version,
+      author: author(current), body: current.body, quote: item.quote };
+  }) };
+}
+
+async function matchingTabs(route, index) {
+  const tabs = await chrome.tabs.query({ url: sitePattern(route.url) });
+  const keepHash = Boolean(prototypeAt(index, route.url));
+  return tabs.filter(tab => !tab.incognito && pageUrl(tab.url, keepHash) === route.url);
+}
+
+async function currentTab(index) {
+  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  if (!tab?.url || tab.incognito || tab.pendingUrl || !pageUrl(tab.url)) return null;
+  return { tab, url: pageUrl(tab.url, !!prototypeAt(index, tab.url)) };
+}
+
+async function liveTarget(route, index, name, args, grant) {
+  if (!grant.live) throw new Error('请在 DraftPins → Agent 协作中开启「允许查看当前页面」。');
+  const current = await currentTab(index);
+  if (current?.url !== route.url) throw new Error('请将已授权的原型页切到当前标签页，再调用 inspect_page。');
+  const { tab } = current;
+  async function send(action, options) {
+    const reply = await chrome.tabs.sendMessage(tab.id, {
+      ...options, type: 'workspace:agent-target', pageId: route.id, url: route.url, action
+    }, { frameId: 0 }).catch(() => null);
+    if (!reply || reply.error) throw new Error(reply?.error || '请刷新原型页，等待 DraftPins 加载后重试。');
+    return reply;
+  }
+  const view = await send(name, args);
+  if (name === 'inspect_page' && args.includeScreenshot) {
+    try {
+      Object.assign(view, await captureInspection(tab, view));
+    } catch (error) {
+      view.screenshotError = error.message.includes('没有截图权限')
+        ? '本次只有页面结构。请在当前标签页点一次浏览器工具栏里的 DraftPins，再调用 inspect_page。'
+        : '未取得截图，仅返回页面结构。请稍后再调用 inspect_page。';
+    } finally {
+      delete view.masks;
+      await send('finish', { viewId: view.viewId });
+    }
+  }
+  const after = await currentTab(index);
+  if (after?.tab.id !== tab.id || after.url !== route.url) throw new Error('当前标签页已切换，请重新查看。');
+  return view;
+}
+
+export async function runTool(grant, name, args, index, { getPage, recordMessage, locationImage }) {
+  // Resolve membership on every request: moving a page must revoke the old group's access.
+  const routes = index.routes.filter(route => grant.pageId
+    ? route.id === grant.pageId && route.url === grant.url : route.projectId === grant.projectId);
+  if (name === 'list_projects') {
+    const ids = new Set(routes.map(route => route.projectId));
+    return { projects: index.projects.filter(item => ids.has(item.id)),
+      scope: grant.pageId ? 'page' : 'project', write: grant.write, screenshots: grant.photos, live: grant.live === true };
+  }
+  if (name === 'list_pages') {
+    const result = slice(routes, args.offset);
+    const current = grant.live ? await currentTab(index) : null;
+    result.items = await Promise.all(result.items.map(async route => {
+      const page = await getPage(route, index);
+      return { pageId: route.id, title: route.title, projectId: route.projectId,
+        version: versionOf(page), comments: page.threads.length, current: current?.url === route.url };
+    }));
+    return result;
+  }
+  const route = routes.find(item => item.id === args.pageId);
+  if (!route && !(name === 'search_comments' && !args.pageId)) throw new Error('页面不存在或未授权。');
+  if (name === 'list_comments' || name === 'search_comments') {
+    const query = args.query?.toLowerCase();
+    const rows = [];
+    const offset = args.offset ?? 0;
+    for (const source of route ? [route] : routes) {
+      const page = await getPage(source, index);
+      for (const thread of page.threads) {
+        const row = summary(page, thread);
+        if (query) {
+          const hit = thread.records.filter(item => item.body).map(latest)
+            .find(item => item.body.toLowerCase().includes(query));
+          if (!hit && !row.location.toLowerCase().includes(query)) continue;
+          if (hit) row.match = hit.body.slice(0, 300);
+        }
+        rows.push(row);
+        if (rows.length > offset + batch) return slice(rows, offset);
+      }
+    }
+    return slice(rows, offset);
+  }
+  const page = await getPage(route, index);
+  const version = versionOf(page);
+  if (name === 'get_versions') return {
+    version, versions: page.versions.map(({ number, firstSeenAt }) => ({ number, firstSeenAt })),
+    visits: page.visits.map(({ at, from, to, kind }) => ({ at, from, to, kind }))
+  };
+  if (name === 'list_targets' || name === 'inspect_page') {
+    const view = await liveTarget(route, index, name, args, grant);
+    if (view.version !== version) throw new Error('当前标签页版本已过期，请刷新原型页。');
+    return view;
+  }
+  const creating = ['create_comment', 'create_text_comment', 'create_area_comment'].includes(name);
+  const thread = page.threads.find(item => item.number === args.number);
+  if (!creating && !thread) throw new Error('找不到这条批注。');
+  if (name === 'get_comment') return conversation(page, thread, args.offset);
+  if (name === 'get_screenshot') {
+    if (!grant.photos) throw new Error('请在插件的 Agent 协作中单独允许读取截图。');
+    const data = await locationImage(page, thread.id);
+    return { data: data.split(',')[1], version: thread.records[0].version };
+  }
+  if (!grant.write) throw new Error('当前仅允许读取。请在 Agent 协作中允许写入。');
+  if (!version || args.version !== version) throw new Error('页面版本已变化或尚未读取，请重新确认版本。');
+  const message = { version, body: args.body, threadId: thread?.id };
+  if (creating) {
+    const target = await liveTarget(route, index, name, args, grant);
+    if (target.version !== version) throw new Error('打开的标签页与最近访问版本不一致，请刷新原型页。');
+    message.kind = 'create';
+    message.anchor = target.anchor;
+  } else if (name === 'reply_comment') {
+    message.kind = 'add';
+  } else if (name === 'update_comment') {
+    Object.assign(message, { kind: 'edit', at: args.at, revision: args.revision });
+  } else throw new Error('未知 Agent 操作。');
+
+  const { threadId } = await recordMessage(page, message, grant.agentId);
+  const updated = page.threads.find(item => item.id === threadId);
+  for (const tab of await matchingTabs(route, index)) {
+    void chrome.tabs.sendMessage(tab.id, {
+      type: 'workspace:agent-change', pageId: page.id, thread: updated
+    }, { frameId: 0 }).catch(() => {});
+  }
+  return summary(page, updated);
+}

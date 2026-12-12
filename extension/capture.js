@@ -1,14 +1,8 @@
-// Only the cropped WebP leaves the worker. The browser's viewport image is transient.
+// The browser's raw viewport image is transient. Only cropped attachments are stored.
 export const attachmentKey = id => 'attachment:' + id;
 export const maxImageBytes = 50000;
 
-export async function captureRegion(tab, area) {
-  const { x, y, width, height, viewportWidth, viewportHeight } = area;
-  if (![x, y, width, height, viewportWidth, viewportHeight].every(Number.isFinite) ||
-      x < 0 || y < 0 || width < 1 || height < 1 ||
-      x + width > viewportWidth + 1 || y + height > viewportHeight + 1) {
-    throw new Error('选中的位置不在可截图区域内。');
-  }
+async function visibleBitmap(tab) {
   async function sameTab() {
     const [current] = await chrome.tabs.query({ active: true, windowId: tab.windowId });
     return current?.id === tab.id && current.url === tab.url && !current.pendingUrl;
@@ -29,7 +23,52 @@ export async function captureRegion(tab, area) {
   } finally {
     chrome.tabs.onActivated.removeListener(onActivate);
   }
-  const bitmap = await createImageBitmap(await (await fetch(source)).blob());
+  return createImageBitmap(await (await fetch(source)).blob());
+}
+
+// Keep the same coordinate origin for a dialog and the page. Copy only the
+// authorized layer and obscure form entries before encoding anything for MCP.
+export async function captureInspection(tab, { viewport, bounds, masks }) {
+  const bitmap = await visibleBitmap(tab);
+  try {
+    const ratio = bitmap.width / viewport.width;
+    const { x, y, width, height } = bounds;
+    const visibleHeight = Math.min(height, bitmap.height / ratio - y);
+    if (visibleHeight <= 0) throw new Error('当前区域不在截图内。');
+    // Leave space for the structure and base64 expansion in the 4 MiB bridge frame.
+    let scale = Math.min(1, 1920 / Math.max(viewport.width, viewport.height));
+    for (let attempt = 0; attempt < 4; attempt++, scale *= 0.7) {
+      const canvas = new OffscreenCanvas(Math.ceil(viewport.width * scale), Math.ceil(viewport.height * scale));
+      const ctx = canvas.getContext('2d', { alpha: false });
+      ctx.scale(canvas.width / viewport.width, canvas.height / viewport.height);
+      ctx.fillStyle = '#e5e7eb';
+      ctx.fillRect(0, 0, viewport.width, viewport.height);
+      ctx.drawImage(bitmap, x * ratio, y * ratio, width * ratio, visibleHeight * ratio, x, y, width, visibleHeight);
+      for (const mask of masks) ctx.fillRect(mask.x - 2, mask.y - 2, mask.width + 4, mask.height + 4);
+      const blob = await canvas.convertToBlob({ type: 'image/png' });
+      if (blob.size > 2000000) continue;
+      const reader = new FileReader();
+      const image = await new Promise((resolve, reject) => {
+        reader.onload = () => resolve(reader.result.split(',')[1]);
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(blob);
+      });
+      return { image, imageSize: { width: canvas.width, height: canvas.height } };
+    }
+    throw new Error('当前画面太大，未附图。');
+  } finally {
+    bitmap.close();
+  }
+}
+
+export async function captureRegion(tab, area) {
+  const { x, y, width, height, viewportWidth, viewportHeight } = area;
+  if (![x, y, width, height, viewportWidth, viewportHeight].every(Number.isFinite) ||
+      x < 0 || y < 0 || width < 1 || height < 1 ||
+      x + width > viewportWidth + 1 || y + height > viewportHeight + 1) {
+    throw new Error('选中的位置不在可截图区域内。');
+  }
+  const bitmap = await visibleBitmap(tab);
   try {
     // Chromium can return a shorter visible surface than innerHeight. Pixels are
     // square: scaling Y independently would move the image under the saved outline.

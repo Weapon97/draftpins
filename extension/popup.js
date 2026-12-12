@@ -14,6 +14,7 @@ const address = url && new URL(url);
 const defaultTitle = (tab?.title?.trim() || address?.hostname || '').slice(0, 100);
 let isTracked = false;
 let trackedPageId;
+let trackedProjectId;
 let busy = false;
 
 function showStatus(text = '', error = false) {
@@ -121,6 +122,7 @@ async function saveSettings(settings) {
       project.add(new Option(projectName, route.projectId), project.options.length - 1);
     }
     project.value = route.projectId;
+    trackedProjectId = route.projectId;
     $('title').value = title;
     $('project-name').value = '';
     updatePageSettings();
@@ -158,7 +160,7 @@ $('prototype-form').addEventListener('submit', event => {
     projectId: project.value, projectName
   }, 'track-prototype');
 });
-const disclosures = [setting, prototypeSettings, replacement];
+const disclosures = [setting, prototypeSettings, replacement, $('agent')];
 for (const section of disclosures) {
   section.addEventListener('toggle', () => {
     if (section.open) for (const other of disclosures) if (other !== section) other.open = false;
@@ -216,6 +218,84 @@ $('restore-sites').addEventListener('click', async () => {
   }
 });
 
+const agent = $('agent');
+const feedback = $('agent-feedback');
+function agentConnection(connected) {
+  $('agent-state').textContent = connected ? '已连接' : '待连接';
+  $('agent-state').classList.toggle('online', connected);
+  if (connected) $('agent-install').open = false;
+  $('agent-retry').hidden = connected;
+}
+chrome.runtime.onMessage.addListener(message => {
+  if (message.type === 'agent-link-state' && !$('agent-connected').hidden) agentConnection(message.connected);
+});
+async function agentAction(type, options = {}) {
+  feedback.textContent = '';
+  $('agent-error').textContent = '';
+  try {
+    const grant = await send({ type, ...options });
+    agentConnection(Boolean(grant?.connected));
+    if (!grant) $('agent-state').textContent = '未开启';
+    $('agent-connected').hidden = !grant;
+    $('agent-empty').hidden = Boolean(grant || trackedPageId);
+    $('agent-form').hidden = Boolean(grant) || !trackedPageId;
+    $('agent-adjust').hidden = !trackedPageId;
+    $('agent-adjust').setAttribute('aria-expanded', 'false');
+    $('agent-install').open = Boolean(grant && !grant.connected && type !== 'agent-reconnect');
+    $('agent-save').textContent = grant ? '更新授权范围' : '授权并生成配置';
+    const group = [...project.options].find(option => option.value === trackedProjectId);
+    $('agent-scope').options[1].textContent = '整个分组 · ' + (group?.textContent ?? '');
+    const sameGroup = grant?.projectId && grant.projectId === trackedProjectId;
+    $('agent-scope').value = sameGroup ? 'project' : 'page';
+    $('agent-write').checked = Boolean(grant?.write);
+    $('agent-live').checked = Boolean(grant?.live);
+    $('agent-photos').checked = Boolean(grant?.photos);
+    if (!grant) return;
+    $('agent-access').textContent = (grant.pageId ? '页面：' : '分组：') + grant.label +
+      (grant.write ? ' · 读写' : ' · 只读') + (grant.live ? ' · 可看页面' : '') + (grant.photos ? ' · 含附图' : '');
+  } catch (error) { $('agent-error').textContent = error.message; }
+}
+$('agent-adjust').addEventListener('click', () => {
+  $('agent-install').open = false;
+  const form = $('agent-form');
+  form.hidden = !form.hidden;
+  $('agent-adjust').setAttribute('aria-expanded', String(!form.hidden));
+  if (!form.hidden) form.scrollIntoView({ block: 'nearest' });
+});
+agent.addEventListener('toggle', () => {
+  if (agent.open) {
+    agentAction('agent-status').then(() => agent.scrollIntoView({ block: 'nearest' }));
+  }
+});
+$('agent-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  await agentAction('agent-enable', { pageId: trackedPageId, projectId: trackedProjectId, scope: $('agent-scope').value,
+    live: $('agent-live').checked, write: $('agent-write').checked, photos: $('agent-photos').checked });
+  agent.scrollIntoView({ block: 'nearest' });
+});
+$('agent-retry').addEventListener('click', () => agentAction('agent-reconnect'));
+$('agent-disable').addEventListener('click', () => agentAction('agent-disable'));
+for (const id of ['agent-json', 'agent-config']) {
+  $(id).addEventListener('click', async () => {
+    try {
+      const { agentGrant } = await chrome.storage.local.get('agentGrant');
+      if (!agentGrant) throw new Error('请重新授权。');
+      const command = 'npx';
+      const args = ['-y', 'draftpins-mcp@0.2.0'];
+      const env = { DRAFTPINS_KEY: agentGrant.key };
+      const config = id === 'agent-json' ? JSON.stringify({ mcpServers: { draftpins: { command, args, env } } }, null, 2)
+        : `[mcp_servers.draftpins]
+command = "${command}"
+args = ${JSON.stringify(args)}
+
+[mcp_servers.draftpins.env]
+DRAFTPINS_KEY = "${agentGrant.key}"`;
+      await navigator.clipboard.writeText(config);
+      feedback.textContent = '已复制。' + (id === 'agent-json' ? '请粘贴到 MCP 客户端设置。' : '请添加到 ~/.codex/config.toml。');
+    } catch (error) { feedback.textContent = '无法复制：' + error.message; }
+  });
+}
+
 $('export').addEventListener('click', async () => {
   $('export').disabled = true;
   showStatus();
@@ -244,6 +324,7 @@ try {
     const state = await send({ type: 'setup' });
     isTracked = Boolean(state.route || state.prototype);
     trackedPageId = state.route?.id;
+    trackedProjectId = state.route?.projectId;
     $('page').hidden = false;
     $('tracked').hidden = !isTracked;
     $('open').hidden = !isTracked;
@@ -279,6 +360,7 @@ try {
     updatePageSettings();
     showStatus();
   }
+  await agentAction('agent-status');
 } catch (error) {
   showStatus(error.message, true);
 }

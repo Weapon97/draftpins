@@ -1,0 +1,23 @@
+{
+  "name": "draftpins-mcp",
+  "version": "0.2.0",
+  "description": "Read, create and reply to DraftPins browser annotations from a local MCP client.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Weapon97/draftpins.git",
+    "directory": "mcp"
+  },
+  "homepage": "https://github.com/Weapon97/draftpins#readme",
+  "bugs": "https://github.com/Weapon97/draftpins/issues",
+  "keywords": ["mcp", "draftpins", "annotations", "browser-extension"],
+  "type": "module",
+  "bin": { "draftpins-mcp": "index.js" },
+  "files": ["index.js", "bridge.js"],
+  "engines": { "node": ">=22" },
+  "scripts": { "test": "node --test test/*.test.js" },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "ws": "8.23.2",
+    "zod": "4.6.7"
+  }
+}

@@ -57,6 +57,9 @@
   const reviews = new Map();
   const replyDrafts = new Map();
   const replyQuotes = new Map();
+  const inspection = globalThis.prototypeNotesInspection({
+    anchors, activeModal, getHost: () => host, getUI: () => shadow?.querySelector('.ui')
+  });
   let frame = 0, resolveNext = false, highlight;
 
   function el(tag, className, text) {
@@ -198,6 +201,7 @@
     pinsById.clear();
     replyDrafts.clear();
     replyQuotes.clear();
+    inspection.reset();
     reviews.clear();
     reviewVisit = undefined;
     backToReview = false;
@@ -255,7 +259,36 @@
     return active === generation;
   }
 
+  function agentChanged(updated) {
+    const thread = page.threads.find(item => item.id === updated.id);
+    if (thread) Object.assign(thread, updated);
+    else page.threads.push(updated);
+    hidePreview();
+    renderPins();
+    schedule(true);
+    if (!panel || pick || compose || shadow.querySelector('.edit-form')) return;
+    if (threadId === updated.id && (view === 'card' || view === 'thread')) {
+      // Leave the live reply editor, focus and selection intact.
+      const list = shadow.querySelector('.conversation');
+      const top = list?.scrollTop ?? 0;
+      const next = conversation(updated);
+      list?.replaceWith(next);
+      next.scrollTop = top;
+    } else if (view === 'threads' || view === 'version') render();
+  }
+
   chrome.runtime.onMessage.addListener((message, _sender, respond) => {
+    if (message.type === 'workspace:agent-target') {
+      if (page?.id === message.pageId && message.url === pageAddress(Boolean(page.prototypeId))) {
+        inspection.handle(message, refreshing ? null : version).then(respond, error => respond({ error: error.message }));
+        return true;
+      }
+      return;
+    }
+    if (message.type === 'workspace:agent-change') {
+      if (page?.id === message.pageId) agentChanged(message.thread);
+      return;
+    }
     if (message.type === 'workspace:reviews' && page?.id === message.pageId) {
       mergeReviews(message.visits);
       if (panel && view === 'review') render();
@@ -1448,6 +1481,7 @@
     when.title = clock(displayed.at);
     const place = historical ? listLocation(created.anchor) : listLocation(placement(thread).anchor, matches.get(thread.id)?.node);
     meta.append(el('span', 'thread-place', place), el('span', '', historical ? ' · ' : ` · ${versionLabel(displayed.version)} · `), when);
+    if (displayed.agentId) meta.prepend(el('span', 'agent-label', 'Agent'));
     text.append(el('strong', 'thread-body', displayed.body ?? '首条批注已删除'), meta);
     const badge = el('span', 'num', thread.number);
     badge.dataset.threadId = thread.id;
@@ -1968,7 +2002,7 @@
       const current = latest(item);
       return {
         body: current.body,
-        meta: versionLabel(current.version) + '  ·  ' + (mode === 'current' ? imageTime(current.at) : clock(current.at)),
+        meta: (current.agentId ? 'Agent · ' : '') + versionLabel(current.version) + '  ·  ' + (mode === 'current' ? imageTime(current.at) : clock(current.at)),
         quote: mode === 'thread' && item.quote && (quotedMessage(thread, item.quote)?.body ?? '引用的消息已删除')
       };
     });
@@ -2144,6 +2178,7 @@
     for (const item of entries) {
       const row = el('li');
       const meta = metadata(latest(item));
+      if (latest(item).agentId) meta.prepend(el('span', 'agent-label', 'Agent'));
       if (item.kind === 'correct' || item.kind === 'verify') meta.prepend(item.kind === 'correct' ? '更正' : '核对');
       if (item.quote) {
         const source = quotedMessage(thread, item.quote);
@@ -2181,7 +2216,9 @@
         for (const revision of [item, ...item.edits]) {
           const previous = el('p', 'note', revision.body);
           if (revision !== latest(item)) messageNodes.set(revision, previous);
-          history.append(metadata(revision), previous);
+          const revisionMeta = metadata(revision);
+          if (revision.agentId) revisionMeta.prepend(el('span', 'agent-label', 'Agent'));
+          history.append(revisionMeta, previous);
         }
         row.append(history);
       }

@@ -78,7 +78,10 @@ globalThis.prototypeNotesImage = async function ({ mode, title, number, color, l
     const w = Math.max(1, Math.round(image.width * fit)), h = Math.max(1, Math.round(image.height * fit));
     const font = '650 17px ' + family;
     const lines = wrap(message.body, font, 286);
-    const bw = Math.ceil(lines.reduce((size, line) => Math.max(size, measure.measureText(line).width), 162)) + 36;
+    measure.font = '400 13px ' + family;
+    const minWidth = Math.max(162, measure.measureText(message.meta).width);
+    measure.font = font;
+    const bw = Math.ceil(lines.reduce((size, line) => Math.max(size, measure.measureText(line).width), minWidth)) + 36;
     const bh = lines.length * 25 + 51;
     const margin = 18, gap = 42;
     const left = bounds ? bounds.left * w : 0, right = bounds ? bounds.right * w : w;

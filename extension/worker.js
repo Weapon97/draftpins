@@ -1,5 +1,7 @@
 import { blankPage, blankRegistry, inPrototype, observe, pageKey, pageUrl, personalProject, pinColors,
   prototypeAt, scopesOverlap, sitePattern, snapshotKey, webAddress, workspaceFiles } from './model.js';
+import { agentLink } from './agent-link.js';
+import { runTool } from './agent-tools.js';
 import { attachmentKey, captureRegion, maxImageBytes } from './capture.js';
 
 const store = chrome.storage.local;
@@ -14,9 +16,17 @@ chrome.runtime.onInstalled.addListener(() => {
 });
 
 // Keep cross-tab version allocation and appends in a single write order.
-chrome.runtime.onMessage.addListener((message, sender, respond) => {
-  const job = pending.then(() => dispatch(message, sender));
+function enqueue(work) {
+  const job = pending.then(work);
   pending = job.catch(() => {});
+  return job;
+}
+
+const manageAgent = agentLink(enqueue, async (grant, name, args) =>
+  runTool(grant, name, args, await registry(), { getPage, recordMessage, locationImage }));
+
+chrome.runtime.onMessage.addListener((message, sender, respond) => {
+  const job = enqueue(() => dispatch(message, sender));
   job.then(data => respond({ data }), error => respond({ error: error.message }));
   return true;
 });
@@ -99,6 +109,7 @@ function routeTitle(url, prototype) {
 async function dispatch(message, sender) {
   const index = await registry();
   if (sender.url === chrome.runtime.getURL('popup.html')) {
+    if (message.type.startsWith('agent-')) return manageAgent(message, index);
     if (message.type === 'tracked-sites') return trackedSites(index);
     if (message.type === 'restore-site-scripts') return restoreSiteScripts(index);
     return handlePopup(message, index);
@@ -255,67 +266,73 @@ async function dispatch(message, sender) {
     const key = snapshotKey(page.id, version.number);
     return (await store.get(key))[key];
   }
-  if (message.type === 'record') {
-    const { kind, body, anchor, threadId } = message;
-    if (!['create', 'add', 'correct', 'verify', 'move', 'edit'].includes(kind)) throw new Error('无法保存这条批注。');
-    if (kind !== 'move' && (typeof body !== 'string' || !body.trim() || body.length > 10000)) {
-      throw new Error('请输入 1–10000 字的批注。');
-    }
-    if (['create', 'move'].includes(kind) && !['element', 'quote', 'area'].includes(anchor?.kind)) {
-      throw new Error('请先选择页面上的位置。');
-    }
-    const at = new Date().toISOString();
-    const record = { kind, at, version: version.number };
-    if (kind !== 'move') record.body = body.trim();
-    if (anchor) record.anchor = anchor;
-    let thread;
-    if (kind === 'create') {
-      const number = Math.max(page.lastThreadNumber ?? 0, page.threads.at(-1)?.number ?? 0) + 1;
-      thread = { id: crypto.randomUUID(), number, records: [record] };
-      page.threads.push(thread);
-    } else {
-      thread = page.threads.find(item => item.id === threadId);
-      if (!thread) throw new Error('找不到这条批注。');
-      if (kind === 'edit') {
-        const first = thread.records.find(item => item.body);
-        if (first.at !== message.at || (first.edits?.length ?? 0) !== message.revision) {
-          throw new Error('这条批注已在其他标签页修改。请复制草稿，刷新后再试。');
-        }
-        (first.edits ??= []).push({ at, version: version.number, body: record.body });
-      } else {
-        if (kind === 'add' && message.quote) {
-          const { at, revision } = message.quote;
-          const sources = thread.records.filter(item => item.body && item.at === at);
-          if (sources.length !== 1 || !Number.isInteger(revision) || revision < 0 ||
-              revision > (sources[0].edits?.length ?? 0)) {
-            throw new Error('引用的消息已失效，请取消引用后再发送。');
-          }
-          record.quote = { at, revision };
-        }
-        thread.records.push(record);
-      }
-    }
-    const attachments = {};
-    if (kind === 'create' && message.image) {
-      const prefix = 'data:image/webp;base64,';
-      const data = message.image;
-      if (typeof data !== 'string' || !data.startsWith(prefix) ||
-          data.length > maxImageBytes || atob(data.slice(prefix.length)).slice(8, 12) !== 'WEBP') {
-        throw new Error('截图格式或大小不正确。');
-      }
-      thread.attachmentId = crypto.randomUUID();
-      if (message.attachmentBounds) {
-        const { left, top, right, bottom } = message.attachmentBounds;
-        if (![left, top, right, bottom].every(n => Number.isFinite(n) && n >= 0 && n <= 1) ||
-            left >= right || top >= bottom) throw new Error('截图标注范围不正确。');
-        thread.attachmentBounds = { left, top, right, bottom };
-      }
-      attachments[attachmentKey(thread.attachmentId)] = data;
-    }
-    await savePage(page, attachments);
-    return { page, threadId: thread.id };
-  }
+  if (message.type === 'record') return recordMessage(page, message);
   throw new Error('未知页面操作。');
+}
+
+async function recordMessage(page, message, agentId) {
+  const { kind, body, anchor, threadId } = message;
+  if (!['create', 'add', 'correct', 'verify', 'move', 'edit'].includes(kind)) throw new Error('无法保存这条批注。');
+  if (kind !== 'move' && (typeof body !== 'string' || !body.trim() || body.length > 10000)) {
+    throw new Error('请输入 1–10000 字的批注。');
+  }
+  if (['create', 'move'].includes(kind) && !['element', 'quote', 'area'].includes(anchor?.kind)) {
+    throw new Error('请先选择页面上的位置。');
+  }
+  const at = new Date().toISOString();
+  const record = { kind, at, version: message.version };
+  if (agentId) record.agentId = agentId;
+  if (kind !== 'move') record.body = body.trim();
+  if (anchor) record.anchor = anchor;
+  let thread;
+  if (kind === 'create') {
+    const number = Math.max(page.lastThreadNumber ?? 0, page.threads.at(-1)?.number ?? 0) + 1;
+    thread = { id: crypto.randomUUID(), number, records: [record] };
+    page.threads.push(thread);
+  } else {
+    thread = page.threads.find(item => item.id === threadId);
+    if (!thread) throw new Error('找不到这条批注。');
+    if (kind === 'edit') {
+      const first = thread.records.find(item => item.body);
+      if (first.at !== message.at || (first.edits?.length ?? 0) !== message.revision) {
+        throw new Error('这条批注已在其他标签页修改。请复制草稿，刷新后再试。');
+      }
+      if (agentId && (first.edits?.at(-1) ?? first).agentId !== agentId) {
+        throw new Error('只能修改自己写下、未经他人改写的首条批注。');
+      }
+      (first.edits ??= []).push({ at, version: message.version, body: record.body, ...(agentId && { agentId }) });
+    } else {
+      if (kind === 'add' && message.quote) {
+        const { at, revision } = message.quote;
+        const sources = thread.records.filter(item => item.body && item.at === at);
+        if (sources.length !== 1 || !Number.isInteger(revision) || revision < 0 ||
+            revision > (sources[0].edits?.length ?? 0)) {
+          throw new Error('引用的消息已失效，请取消引用后再发送。');
+        }
+        record.quote = { at, revision };
+      }
+      thread.records.push(record);
+    }
+  }
+  const attachments = {};
+  if (kind === 'create' && message.image) {
+    const prefix = 'data:image/webp;base64,';
+    const data = message.image;
+    if (typeof data !== 'string' || !data.startsWith(prefix) ||
+        data.length > maxImageBytes || atob(data.slice(prefix.length)).slice(8, 12) !== 'WEBP') {
+      throw new Error('截图格式或大小不正确。');
+    }
+    thread.attachmentId = crypto.randomUUID();
+    if (message.attachmentBounds) {
+      const { left, top, right, bottom } = message.attachmentBounds;
+      if (![left, top, right, bottom].every(n => Number.isFinite(n) && n >= 0 && n <= 1) ||
+          left >= right || top >= bottom) throw new Error('截图标注范围不正确。');
+      thread.attachmentBounds = { left, top, right, bottom };
+    }
+    attachments[attachmentKey(thread.attachmentId)] = data;
+  }
+  await savePage(page, attachments);
+  return { page, threadId: thread.id };
 }
 
 async function locationImage(page, threadId) {

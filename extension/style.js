@@ -110,6 +110,7 @@ h3{font-size:13px;color:var(--muted);margin:6px 0}
 .thread-meta{display:flex;align-items:baseline;gap:4px;margin-top:4px;white-space:nowrap}
 .thread-place{overflow:hidden;text-overflow:ellipsis;min-width:0}
 .thread-meta time{flex:none}
+.agent-label{display:inline-block;font:600 11px/18px system-ui;padding:0 6px;border-radius:6px;background:#edeaf8;color:#6041a1;white-space:nowrap}
 .thread-status{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;margin:-5px 5px 9px 40px}
 .thread-status .link{font-size:12px;text-decoration:underline;text-underline-offset:2px}
 .num,.pin{display:grid;place-items:center;border-radius:6px;font-weight:650;font-size:12px;min-width:24px;height:24px;padding:0 4px;background:color-mix(in srgb,var(--pin-color,var(--ink)) 12%,white);color:var(--pin-color,var(--ink))}
@@ -142,7 +143,7 @@ h3{font-size:13px;color:var(--muted);margin:6px 0}
 .pin-feedback{flex-basis:100%}
 .pin-feedback:empty{display:none}
 .note{white-space:pre-wrap;overflow-wrap:anywhere}
-.ui.capturing{opacity:0}
+.ui.capturing,.ui.agent-capturing{opacity:0}
 .capture-option{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:13px}
 .capture-option input{margin:0;accent-color:var(--ink)}
 .location-photo{margin-top:10px}
