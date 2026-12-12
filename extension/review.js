@@ -63,9 +63,7 @@
       const excerpt = text => text.length > 72 ? text.slice(0, 71) + '…' : text;
       const reason = next ? '文字变了：「' + excerpt(previous) + '」→「' + excerpt(next) + '」'
         : '新版 HTML 中没找到原来的' + (placed.anchor.kind === 'quote' ? '文字' : '位置') + '：「' + excerpt(previous) + '」';
-      const first = thread.records[0];
-      const revision = first.edits?.findLast(edit => edit.at <= visit.at) ?? first;
-      items.push({ id: thread.id, number: thread.number, body: revision.body, reason });
+      items.push({ id: thread.id, number: thread.number, reason });
     }
     return items;
   };

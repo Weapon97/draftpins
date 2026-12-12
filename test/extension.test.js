@@ -1096,11 +1096,11 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   assert.ok(await ui(function () {
     return !this.querySelector('.location-photo') && this.querySelector('.conversation').textContent.includes('没有临时截图权限也能保存文字。');
   }));
-  await press('删除批注');
+  await press('删除整段对话');
   await show('删除批注 #2？');
   await press('取消', '.delete-confirm button');
   assert.ok(await ui(function () { return this.querySelector('.delete-confirm').hidden; }));
-  await press('删除批注');
+  await press('删除整段对话');
   await press('确认删除');
   await show('仅订单路由的规则。');
   await press('＋ 写批注', '.pick-entry');
@@ -1112,7 +1112,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await press('本页批注 5', '.launcher button');
   await press('1', '.thread .num');
   await show('以财务入账时间为准。');
-  await press('删除批注');
+  await press('删除整段对话');
   await page.screenshot({ path: fileURLToPath(new URL('../test-results/delete-preview.png', import.meta.url)),
     clip: await ui(function () { return this.querySelector('.drawer').getBoundingClientRect().toJSON(); }) });
   await press('确认删除');
@@ -1143,11 +1143,21 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   const originalBody = '这三户按建筑面积分摊。';
   const editedBody = '这三户按建筑面积分摊，空置房也计入。';
   await page.keyboard.insertText(originalBody);
-  const handle = await ui(function () {
-    const r = this.querySelector('.handle.se').getBoundingClientRect();
-    return [r.left + r.width / 2, r.top + r.height / 2];
-  });
-  await drag(...handle, fees.x + fees.width - 2, fees.y + fees.height - 2);
+  async function resize(corner, x, y) {
+    const handle = await ui(function (corner) {
+      const node = this.querySelector('.resizable .handle.' + corner);
+      const r = node.getBoundingClientRect();
+      const x = r.left + r.width / 2, y = r.top + r.height / 2;
+      return this.elementFromPoint(x, y) === node ? [x, y] : null;
+    }, corner);
+    assert.ok(handle, corner + ' 拖点被遮挡');
+    await drag(...handle, x, y);
+    const rect = await ui(function () { return this.querySelector('.focus-mark').getBoundingClientRect().toJSON(); });
+    assert.ok(Math.abs((corner.includes('w') ? rect.left + 2 : rect.right - 2) - x) <= 1 &&
+      Math.abs((corner.includes('n') ? rect.top + 2 : rect.bottom - 2) - y) <= 1, corner + ' 拖动后蓝框未更新');
+    return rect;
+  }
+  await resize('se', fees.x + fees.width - 2, fees.y + fees.height - 2);
   const shot = name => page.screenshot({ path: fileURLToPath(new URL('../test-results/' + name + '.png', import.meta.url)),
     clip: { x: 60, y: fees.y - 90, width: 880, height: 390 } });
   await shot('area-compose');
@@ -1226,4 +1236,134 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await dialog.evaluate(node => node.close());
   await pinHasColor(1, '#1456f0');
   assert.ok(await ui(function () { return this.querySelector('.pin[aria-label="批注 2"]').hidden; }));
+
+  // An old reply can be removed independently, even after a reload and a later edit.
+  await press('批注 1', '.pin');
+  await press('回复内容', 'textarea');
+  await page.keyboard.insertText('以最新面积为准。');
+  await press('发送');
+  await show('以最新面积为准。');
+  await press('删除回复', '.thread-card button');
+  await show('只删除这条回复？');
+  await press('取消', '.reply-confirm button');
+  await show('空置房也计入。');
+  await press('在侧栏打开');
+  await press('删除回复', '.conversation button');
+  await press('确认删除', '.reply-confirm button');
+  await until(() => ui(function () { return this.querySelectorAll('.conversation > li').length === 2; }), '没有只删除目标回复');
+  await page.reload();
+  await press('批注 1', '.pin');
+  await show('以最新面积为准。');
+  assert.deepEqual(await ui(function () {
+    return [...this.querySelectorAll('.conversation > li > .note')].map(node => node.textContent);
+  }), [editedBody, '以最新面积为准。']);
+  await press('调整范围', '.thread-card button');
+  const adjusted = await resize('nw', fees.x + 25, fees.y + 25);
+  await press('保存范围');
+  await show('以最新面积为准。');
+  await press('在侧栏打开');
+  await show('位置变更记录');
+  await press('调整范围', '.target-card button');
+  await resize('sw', fees.x + 45, fees.y + 96);
+  await press('取消', '.composer button');
+  await press('关闭', '.drawer button');
+  await page.reload();
+  await press('批注 1', '.pin');
+  await show(editedBody);
+  const restored = await until(() => ui(function () {
+    const box = this.querySelector('.focus-mark').getBoundingClientRect();
+    return box.width && box.height && box.toJSON();
+  }), '没有恢复框选高亮');
+  for (const edge of ['left', 'right', 'top', 'bottom']) {
+    assert.equal(Math.round(restored[edge]), Math.round(adjusted[edge]), '保存后取消调整不应改变 ' + edge);
+  }
+  await press('在侧栏打开');
+  await press('看当时的位置 · V1', 'summary');
+  await until(() => ui(function () { return this.querySelector('.location-photo img')?.naturalWidth; }), '调整范围或删除回复丢失了原图');
+  await press('关闭', '.drawer button');
+
+  // Clicking a tall panel (not explicitly drawing a marquee) must expose all four grips.
+  await page.evaluate(() => {
+    const tree = document.createElement('div');
+    tree.id = 'property-tree';
+    tree.style.cssText = 'position:fixed;left:20px;top:115px;width:220px;bottom:12px;padding:16px;background:white';
+    tree.textContent = 'khb项目 · 宁安新区第一花园';
+    document.body.append(tree);
+  });
+  await press('写批注', '.launcher button');
+  await page.locator('#property-tree').click();
+  await show('新批注');
+  await page.keyboard.insertText('只针对这个楼栋。');
+  await press('附上位置截图（仅本机）', '.capture-option');
+  assert.ok(await ui(function () {
+    const rect = this.querySelector('.focus-mark').getBoundingClientRect();
+    return this.querySelector('.composer').getBoundingClientRect().left > rect.right;
+  }), '高面板的输入框不应遮住上方拖点');
+  await page.screenshot({ path: fileURLToPath(new URL('../test-results/tree-resize.png', import.meta.url)),
+    clip: { x: 0, y: 90, width: 630, height: 750 } });
+  await resize('ne', 226, 142);
+  await resize('nw', 39, 157);
+  await resize('se', 216, 620);
+  await resize('sw', 53, 589);
+  assert.deepEqual(await ui(function () {
+    return [this.querySelector('.composer textarea').value, this.querySelector('.composer input').checked];
+  }), ['只针对这个楼栋。', false]);
+  await press('保存批注');
+  await show('批注 #3');
+  const state = await updatedWorker.evaluate(() => chrome.storage.local.get(null));
+  const route = state.registry.routes.find(item => item.url.endsWith('/expenses/guide.html'));
+  const [area, , tree] = state['page:' + route.id].threads;
+  assert.deepEqual(area.records.map(item => item.kind), ['create', 'add', 'move']);
+  assert.equal(area.records[0].edits[0].body, editedBody);
+  assert.equal(tree.records[0].anchor.kind, 'area');
+  assert.equal(tree.attachmentId, undefined);
+
+  // Deleting the first message must not discard its anchor, image or later replies.
+  await page.reload();
+  await press('批注 1', '.pin');
+  await press('删除首条', '.thread-card button');
+  await show('删除首条及其修改记录？');
+  await press('取消', '.reply-confirm button');
+  await show(editedBody);
+  await press('在侧栏打开');
+  await press('删除首条', '.conversation button');
+  await show('回复、标记和附图会保留。');
+  await page.screenshot({ path: fileURLToPath(new URL('../test-results/delete-first.png', import.meta.url)),
+    clip: await ui(function () { return this.querySelector('.drawer').getBoundingClientRect().toJSON(); }) });
+  await press('确认删除', '.reply-confirm button');
+  await until(() => ui(function () {
+    const list = this.querySelector('.drawer .conversation');
+    return list?.children.length === 1 && !list.querySelector('.edit-history') &&
+      list.querySelector('.note').textContent === '以最新面积为准。';
+  }), '首条及其编辑记录未删除，或回复被误删');
+  const afterDelete = await updatedWorker.evaluate(() => chrome.storage.local.get(null));
+  const kept = afterDelete['page:' + route.id].threads[0];
+  assert.equal(kept.id, area.id);
+  assert.equal(kept.number, area.number);
+  assert.deepEqual(kept.records[0].anchor, area.records[0].anchor);
+  assert.equal(kept.records[0].body, undefined);
+  assert.equal(kept.records[0].edits, undefined);
+  assert.deepEqual(kept.records.slice(1), area.records.slice(1));
+  assert.equal(afterDelete['attachment:' + kept.attachmentId], state['attachment:' + area.attachmentId]);
+  await page.reload();
+  await press('本页批注 3', '.launcher button');
+  await show('以最新面积为准。');
+  await press('搜索批注、回复或位置', '.thread-search input');
+  await page.keyboard.insertText('按建筑面积分摊');
+  await show('没找到匹配的批注');
+  await press('整个原型', '.search-scopes button');
+  await show('整个原型里没有匹配的批注。');
+  await press('关闭', '.drawer button');
+  await press('批注 1', '.pin');
+  await press('编辑批注');
+  await page.keyboard.insertText('含公区。');
+  await press('保存修改');
+  await show('以最新面积为准。含公区。');
+  await press('删除批注', '.conversation button');
+  await show('这是最后一条');
+  await press('确认删除', '.reply-confirm button');
+  await press('本页批注 2', '.launcher button');
+  const finalState = await updatedWorker.evaluate(() => chrome.storage.local.get(null));
+  assert.equal(finalState['attachment:' + area.attachmentId], undefined);
+  assert.deepEqual(finalState['page:' + route.id].threads.map(item => item.number), [2, 3]);
 });

@@ -98,10 +98,12 @@ h3{font-size:13px;color:var(--muted);margin:6px 0}
 .pin:hover,.pin[aria-current=true]{--pin-fill:var(--pin-color,var(--ink));--pin-stroke:var(--pin-fill);color:#fff}
 .focus-mark{position:absolute;border:1px solid var(--pin-color,var(--ink));border-radius:4px;background:color-mix(in srgb,var(--pin-color,var(--ink)) 5%,transparent);pointer-events:none}
 .focus-mark.resizable{border-width:1.5px;border-radius:1px;background:color-mix(in srgb,var(--pin-color) 9%,transparent)}
-.resizable .handle{position:absolute;background:white;border:1.5px solid var(--pin-color);width:10px;height:10px;pointer-events:auto;touch-action:none;border-radius:1px}
-.handle::before{content:'';position:absolute;inset:-5px}
+.resizable .handle{position:absolute;z-index:1;background:white;border:2px solid var(--pin-color);width:12px;height:12px;pointer-events:auto;touch-action:none;border-radius:2px}
+.handle:hover{background:var(--pin-color);box-shadow:0 0 0 3px #1456f022}
+.handle::before{content:'';position:absolute;inset:-8px}
 .nw,.se{cursor:nwse-resize}.sw,.ne{cursor:nesw-resize}
-.nw,.ne{top:-5px}.sw,.se{bottom:-5px}.nw,.sw{left:-5px}.ne,.se{right:-5px}
+.nw,.ne{top:-6px;margin-top:var(--handle-top)}.sw,.se{bottom:-6px;margin-bottom:var(--handle-bottom)}
+.nw,.sw{left:-6px;margin-left:var(--handle-left)}.ne,.se{right:-6px;margin-right:var(--handle-right)}
 .pin-settings{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px}
 .pin-palette{display:flex;flex-wrap:wrap;gap:4px}
 .pin-swatch{display:grid;place-items:center;width:28px;height:28px;padding:0;border:1px solid transparent;border-radius:50%;background:transparent;color:#fff;position:relative}
@@ -136,6 +138,10 @@ h3{font-size:13px;color:var(--muted);margin:6px 0}
 .conversation li+li{border-top:1px solid var(--line)}
 .delete-link{border:0;background:none;color:var(--muted);padding:4px;font-size:12px}
 .delete-link:hover{color:#a32927;text-decoration:underline}
+.conversation .delete-link{margin-left:auto;padding:1px 2px}
+.reply-confirm{margin:8px 0;padding:10px 12px;border-radius:10px;background:var(--surface);font-size:13px;justify-content:flex-end}
+.reply-confirm span{flex-basis:100%}
+.reply-confirm .action{padding:4px 10px;min-height:30px}
 .delete-confirm{padding:12px 14px;border:1px solid var(--stroke);border-radius:12px}
 .delete-confirm p{margin:3px 0 10px}
 button.danger{background:#a32927;border-color:#a32927;color:white}
@@ -175,6 +181,7 @@ textarea{resize:vertical;min-height:72px;border-radius:14px}
 .thread-card .reply-form .icon-button{width:36px;height:36px;border-radius:50%;background:var(--ink);color:white}
 .thread-card .reply-form .icon-button:enabled:hover{background:var(--ink-hover)}
 .area-composer{padding:11px 14px 14px}
+.area-composer>.actions{justify-content:flex-end;margin-top:12px}
 .area-composer .form{border:none;padding:0;gap:14px}
 .area-composer textarea,.edit-form textarea{min-height:88px;max-height:45vh;resize:vertical;border-radius:10px;font-size:15px}
 .area-composer textarea:focus,.edit-form textarea:focus,.thread-card textarea:focus{outline:none;border-color:var(--ink);box-shadow:0 0 0 .5px var(--ink)}

@@ -146,19 +146,42 @@ async function dispatch(message, sender) {
   }
   if (message.type === 'capture-region') return captureRegion(sender.tab, message.area);
   const page = await getPage(route, index);
-  if (message.type === 'delete-thread') {
+  if (message.type === 'delete-thread' || message.type === 'delete-message') {
     const position = page.threads.findIndex(thread => thread.id === message.threadId);
     if (position === -1) throw new Error('这条批注已不存在。');
-    page.lastThreadNumber = Math.max(page.lastThreadNumber ?? 0, page.threads.at(-1).number);
-    const [thread] = page.threads.splice(position, 1);
+    const thread = page.threads[position];
+    let removeThread = message.type === 'delete-thread';
+    if (!removeThread) {
+      // Records predate message IDs. Reject ambiguous or stale confirmations.
+      const messages = thread.records.filter(item => item.body);
+      const matches = messages.filter(item => item.at === message.at);
+      if (matches.length !== 1 || (matches[0].edits?.length ?? 0) !== message.revision ||
+          (messages.length === 1) !== message.last) {
+        throw new Error('对话已变化，请刷新页面后重新确认。');
+      }
+      const [item] = matches;
+      removeThread = messages.length === 1;
+      if (item === thread.records[0]) {
+        // The initial anchor, version and timestamp also describe the original attachment.
+        delete item.body;
+        delete item.edits;
+      } else {
+        thread.records.splice(thread.records.indexOf(item), 1);
+      }
+    }
+    if (removeThread) {
+      page.lastThreadNumber = Math.max(page.lastThreadNumber ?? 0, page.threads.at(-1).number);
+      page.threads.splice(position, 1);
+    }
     await savePage(page);
-    if (thread.attachmentId) await store.remove(attachmentKey(thread.attachmentId));
+    if (removeThread && thread.attachmentId) await store.remove(attachmentKey(thread.attachmentId));
     for (const tab of await chrome.tabs.query({ url: sitePattern(url) })) {
       if (tab.id !== sender.tab.id) void chrome.tabs.sendMessage(tab.id, {
-        type: 'workspace:thread-deleted', pageId: page.id, threadId: thread.id
+        type: removeThread ? 'workspace:thread-deleted' : 'workspace:message-deleted',
+        pageId: page.id, threadId: thread.id
       }).catch(() => {});
     }
-    return;
+    return removeThread ? null : thread;
   }
   if (message.type === 'location-image') return locationImage(page, message.threadId);
   if (message.type === 'set-pin-color') {
@@ -210,8 +233,8 @@ async function dispatch(message, sender) {
       thread = page.threads.find(item => item.id === threadId);
       if (!thread) throw new Error('找不到这条批注。');
       if (kind === 'edit') {
-        const first = thread.records[0];
-        if ((first.edits?.length ?? 0) !== message.revision) {
+        const first = thread.records.find(item => item.body);
+        if (first.at !== message.at || (first.edits?.length ?? 0) !== message.revision) {
           throw new Error('这条批注已在其他标签页修改。请复制草稿，刷新后再试。');
         }
         (first.edits ??= []).push({ at, version: version.number, body: record.body });
