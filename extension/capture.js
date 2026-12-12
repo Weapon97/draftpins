@@ -31,14 +31,20 @@ export async function captureRegion(tab, area) {
   }
   const bitmap = await createImageBitmap(await (await fetch(source)).blob());
   try {
-    const scale = Math.min(1, 1280 / Math.max(width, height));
-    const canvas = new OffscreenCanvas(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)));
-    const sx = bitmap.width / viewportWidth, sy = bitmap.height / viewportHeight;
+    // Chromium can return a shorter visible surface than innerHeight. Pixels are
+    // square: scaling Y independently would move the image under the saved outline.
+    const ratio = bitmap.width / viewportWidth;
+    const visibleHeight = Math.min(height, bitmap.height / ratio - y);
+    if (visibleHeight < 1 || area.targetY >= y + visibleHeight) {
+      throw new Error('所选位置不在截图内，请滚动到屏幕中央再试。');
+    }
+    const scale = Math.min(1, 1280 / Math.max(width, visibleHeight));
+    const canvas = new OffscreenCanvas(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(visibleHeight * scale)));
     const ctx = canvas.getContext('2d', { alpha: false });
-    ctx.drawImage(bitmap, x * sx, y * sy, width * sx, height * sy, 0, 0, canvas.width, canvas.height);
+    ctx.drawImage(bitmap, x * ratio, y * ratio, width * ratio, visibleHeight * ratio, 0, 0, canvas.width, canvas.height);
     ctx.strokeStyle = '#245ceb';
     ctx.lineWidth = 2;
-    ctx.scale(canvas.width / width, canvas.height / height);
+    ctx.scale(canvas.width / width, canvas.height / visibleHeight);
     ctx.strokeRect(area.targetX - x - 1, area.targetY - y - 1, area.targetWidth + 2, area.targetHeight + 2);
     for (const quality of [0.85, 0.72, 0.60]) {
       const image = await canvas.convertToBlob({ type: 'image/webp', quality });

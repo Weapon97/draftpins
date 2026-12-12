@@ -239,6 +239,15 @@ async function dispatch(message, sender) {
         }
         (first.edits ??= []).push({ at, version: version.number, body: record.body });
       } else {
+        if (kind === 'add' && message.quote) {
+          const { at, revision } = message.quote;
+          const sources = thread.records.filter(item => item.body && item.at === at);
+          if (sources.length !== 1 || !Number.isInteger(revision) || revision < 0 ||
+              revision > (sources[0].edits?.length ?? 0)) {
+            throw new Error('引用的消息已失效，请取消引用后再发送。');
+          }
+          record.quote = { at, revision };
+        }
         thread.records.push(record);
       }
     }
