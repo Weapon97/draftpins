@@ -4,11 +4,30 @@
 
 ## 连接客户端
 
-需要 Node.js 22 或更新版本、支持 stdio 的 MCP 客户端，以及 DraftPins 0.2.0 或更新版本的浏览器扩展。如果原配置固定了版本号，只需按下面的示例更新 `args`，保留原密钥并重启客户端。此后每次启动 MCP 时，`npx` 都会联网检查 npm 的 `latest` 版本。浏览器扩展仍需单独更新。
+在同一台电脑上安装 [Node.js](https://nodejs.org/) 22 或更新版本和 [DraftPins 浏览器扩展](https://github.com/Weapon97/draftpins#安装) 0.2.0 或更新版本。客户端会通过 `npx` 自动启动 MCP 服务，不用手动运行命令或关联项目文件夹。
 
-1. 在已启用批注的原型页打开 **DraftPins → Agent 协作**。默认只读批注和版本。要让助手在原型上标注，勾选「允许查看当前页面」和「允许写批注和回复」，再点「授权并生成配置」。已授权的用户点「调整权限」。
-2. 将插件生成的配置添加到客户端的私人设置中。使用下面的 JSON 示例时，将占位符替换为插件配置中的密钥。不要把密钥发到聊天里或提交到代码库。
-3. 重启客户端，保持浏览器打开。扩展显示「已连接」后，可以问：「用 DraftPins 找出和退款有关的批注，总结还没确认的规则。」
+1. 在已启用批注的原型页，点 **DraftPins → Agent 协作**，选择要授权的页面。默认只能查批注和版本。要让助手在原型上标注，勾选「允许查看当前页面」和「允许写批注和回复」。
+2. 点「授权并生成配置」，展开「连接 AI 客户端」。已有授权可直接复制配置，或点「调整权限」。
+3. 只选一个客户端：[Codex](#codex) · [Cursor](#cursor) · [Claude Code](#claude-code) · [VS Code](#vs-code)。保存后[检查连接](#检查连接)。
+
+**请优先复制插件生成的配置**，里面已填好密钥。下方示例仅供对照，`~` 表示你的用户主目录。不要把密钥发到聊天里或提交到代码库。
+
+### Codex
+
+点「复制 Codex 配置」，粘贴到 [Codex 用户配置](https://developers.openai.com/codex/mcp/) `~/.codex/config.toml`。如果已经配过 DraftPins，替换对应的两段即可，不要重复添加。
+
+```toml
+[mcp_servers.draftpins]
+command = "npx"
+args = ["-y", "--prefer-online", "draftpins-mcp@latest"]
+
+[mcp_servers.draftpins.env]
+DRAFTPINS_KEY = "<插件生成的密钥>"
+```
+
+### Cursor
+
+点「复制 JSON」，打开或新建 [Cursor 全局配置](https://cursor.com/docs/context/mcp) `~/.cursor/mcp.json`。新文件可以整段粘贴；已有 `mcpServers` 时，只把 `"draftpins": { … }` 加到其他服务旁边，用逗号分隔。保存后在 Cursor 的 MCP 设置里确认 `draftpins` 已启用。
 
 ```json
 {
@@ -22,7 +41,43 @@
 }
 ```
 
-客户端自动启动服务，不需要手动运行后台进程。服务只在本机 `127.0.0.1:39127` 连接扩展，一次支持一个客户端。如果显示「待连接」，请检查密钥和端口，再点「重新连接」。
+### Claude Code
+
+点「复制 JSON」。格式与 [Cursor 示例](#cursor)相同，文件位置不同：
+
+1. 退出 Claude Code，打开[用户配置](https://code.claude.com/docs/en/mcp) `~/.claude.json`，不是 `~/.claude/settings.json`。
+2. 如果文件里没有顶层 `mcpServers`，把复制内容中的 `"mcpServers": { … }` 加到最外层对象里。已有这个字段时，只合并里面的 `"draftpins": { … }`。**保留其他设置，不要覆盖整个文件。**
+3. 重新启动 Claude Code，输入 `/mcp`，查看 `draftpins` 的连接状态。这份配置对当前用户的所有项目生效。
+
+### VS Code
+
+使用 GitHub Copilot 时，点「复制 JSON」，合并到 [Copilot 全局配置](https://code.visualstudio.com/docs/agents/reference/mcp-configuration) `~/.copilot/mcp-config.json`。如果设置过 `COPILOT_HOME`，改用该目录下的 `mcp-config.json`。在 `draftpins` 下补上 `type` 和 `tools`，与 `command` 同级：
+
+```json
+{
+  "mcpServers": {
+    "draftpins": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "--prefer-online", "draftpins-mcp@latest"],
+      "env": { "DRAFTPINS_KEY": "<插件生成的密钥>" },
+      "tools": ["*"]
+    }
+  }
+}
+```
+
+保存后打开命令面板，运行 `MCP: List Servers`，找到并启动 `draftpins`。
+
+## 检查连接
+
+保持浏览器打开，重启所选客户端，发一句：
+
+> 用 DraftPins 列出你能访问的页面和版本号，先不要写批注。
+
+插件显示「已连接」且返回了你授权的页面，就可以开始了。如果一直显示「待连接」，检查客户端是否已启动 `draftpins`，密钥是否与当前授权一致，再点插件里的「重新连接」。服务使用本机端口 `127.0.0.1:39127`，切换客户端前请先停用上一个客户端里的 DraftPins。
+
+**从固定版本升级**：只需把 DraftPins 的 `args` 数组改为 `["-y", "--prefer-online", "draftpins-mcp@latest"]`，保留原密钥并重启客户端。以后启动 MCP 时，`npx` 会检查 npm 的 `latest` 版本。浏览器扩展仍需单独更新。
 
 ## 让 Agent 审阅原型
 

@@ -8,6 +8,8 @@ DraftPins 是一个本地优先的 Chrome 扩展，用来批注在线 HTML 原�
 
 *Pin comments to HTML prototypes and docs, track page changes, and trace each note back to its version.*
 
+[安装扩展](#安装) · [连接 Codex、Cursor、Claude Code 或 VS Code](#连接-ai-客户端) · [留批注，回看版本](#留批注回看版本)
+
 ![在「退款」按钮旁写下 V1 批注](docs/composer-preview.png)
 
 ## 安装
@@ -30,36 +32,6 @@ DraftPins 是一个本地优先的 Chrome 扩展，用来批注在线 HTML 原�
 
 个人批注直接加载即可使用，无需安装 npm 依赖或启动服务。[查看工具栏入口](docs/popup-preview.png)。
 
-### 让 Agent 一起批注（可选，MCP）
-
-打开原型，对 Agent 说：「审查当前页面，把遗漏的业务规则标在对应控件或文字上，跨多个控件的问题用框选。」Agent 可以对照实时截图、页面文字和控件状态留批注。你直接在原型上回复，双方的消息都保留版本和时间。
-
-<img src="docs/agent-thread.png" alt="Agent 在退款按钮旁提问，你和 Agent 在同一条批注中继续讨论" width="520">
-
-**已经连接过？** 如果原配置写死了版本号，只需把 `[mcp_servers.draftpins]` 下的 `args` 换成下面这一行，保留原密钥并重启 Codex：
-
-```toml
-args = ["-y", "--prefer-online", "draftpins-mcp@latest"]
-```
-
-以后每次启动 MCP 时，`npx` 都会联网检查 npm 的 `latest` 版本。浏览器扩展仍需单独更新：在 `chrome://extensions` 重新加载 DraftPins，刷新原型页。要让 Agent 审阅页面，请在 **Agent 协作 → 调整权限** 中勾选「允许查看当前页面」。
-
-**首次连接 Codex**
-
-1. 确认本机已安装 Node.js 22 或更新版本。客户端会通过 `npx` 自动下载并启动 [draftpins-mcp](https://www.npmjs.com/package/draftpins-mcp)，无需手动安装 MCP、启动服务或关联项目文件夹。
-2. 如果之前装过扩展，先在 `chrome://extensions` 重新加载 DraftPins，再刷新原型页。在已开启批注的页面，点 **DraftPins → Agent 协作**。
-3. 默认仅允许读取当前页的批注和版本。要让 Agent 审阅并标注，勾选[「允许查看当前页面」和「允许写批注和回复」](docs/agent-setup.png)，再点「授权并生成配置」。若选择整个分组，之后移入该组的页面也会授权。
-4. 点[「复制 Codex 配置」](docs/agent-config.png)，将内容添加到本机 `~/.codex/config.toml`，重启 Codex。其他支持 stdio 的客户端可用「复制 JSON」，将 `mcpServers.draftpins` 合并到相应设置。**配置含私人密钥，请勿发到聊天、提交到仓库或分享给他人。**
-5. 看到[「已连接」](docs/agent-connected.png)后，试着问：「用 DraftPins 列出你能看到的页面。」如果仍显示「待连接」，点「重新连接」。同一台电脑一次只能连接一个客户端（本机端口 `127.0.0.1:39127`）。若客户端找不到 `npx`，可将配置中的 `command` 改为 `command -v npx` 查到的绝对路径。
-
-**读写范围**
-
-- 浏览器要开着。查找批注、查看版本和回复已有对话不要求打开原型页，回复记在最近访问的版本。Agent 按需读取消息，不会自动监听并回复。
-- **允许查看当前页面**：只查看授权范围内的当前标签页，获取可见文字、控件名称、位置、状态和实时截图。识别到模态弹窗时只查看弹窗。截图会隐藏插件界面，遮盖常见输入框和嵌入页面。没有临时截图权限时仍能读结构；在当前标签页点一次浏览器工具栏中的 DraftPins 即可重试。
-- **允许写批注和回复**：可以直接回复。要新建批注，还需允许查看页面，才能选择控件、引用原文或框选区域。滚动、切换标签页或打开弹窗后需要重新查看。Agent 不能操作网页按钮或执行脚本。
-- Agent 只能修改本次授权下自己写的、未经你改写的首条批注，不能删除消息。要缩小范围，点「调整权限」；点「撤销授权」会立即断开，旧密钥失效，已写下的批注保留。
-- **允许读取批注里已有的截图**：只控制历史附图，和实时截图分开。实时截图不会存入批注或备份。MCP 不提供 HTML 快照。客户端可能按其设置将读取的内容发送给模型，查看前请先收起敏感内容。
-
 ### 在整个原型里启用批注
 
 打开原型入口，点 **DraftPins → 换到其他页面，也想直接写？**，看清会开启的网址或目录。需要修改时点「调整网址范围」，确认后点「为这些页面开启批注」。之后照常点菜单，打开范围内的页面就能用底部工具栏（侧栏打开时，写批注的入口在批注列表）。每页的批注和版本历史各自保存。[查看范围设置](docs/prototype-preview.png)。
@@ -73,6 +45,59 @@ args = ["-y", "--prefer-online", "draftpins-mcp@latest"]
 ### 改名或移动已启用的页面
 
 打开该页面，点 **DraftPins → 改名或整理这页**，修改显示名称或分组，再点「保存」。版本、批注和网址都会保留。[查看页面设置](docs/settings-preview.png)。
+
+## 连接 AI 客户端
+
+想让 Agent 帮你审阅原型？打开订单详情页，试着让它「检查退款流程，把缺少的业务规则标在对应按钮旁」。你可以直接在原型上回复，双方的消息都保留版本和时间。
+
+<img src="docs/agent-thread.png" alt="Agent 在退款按钮旁提问，你和 Agent 在同一条批注中继续讨论" width="520">
+
+### 先在插件里授权
+
+浏览器和 AI 客户端要在同一台电脑上运行。安装 [Node.js](https://nodejs.org/) 22 或更新版本后，客户端会通过 `npx` 自动启动 [DraftPins MCP](https://www.npmjs.com/package/draftpins-mcp)。不用启动后台服务，也不用关联项目文件夹。
+
+1. 在已开启批注的原型页，点 **DraftPins → Agent 协作**。建议先选「仅当前页」。选整个分组时，之后移入该组的页面也会授权。
+2. 只想搜历史批注、查版本？保持默认即可。想让 Agent 审阅并标注？同时勾选[「允许查看当前页面」和「允许写批注和回复」](docs/agent-setup.png)。读取已有附图需要另外勾选。
+3. 点「授权并生成配置」，展开[「连接 AI 客户端」](docs/agent-config.png)，按下表选择复制按钮。**配置里有私人密钥，请贴到本机用户设置，不要贴到聊天框或提交到仓库。**
+
+### 选一个客户端
+
+| 客户端 | 在插件里点 | 配置放在哪里 |
+| --- | --- | --- |
+| [Codex](mcp/README.md#codex) | 复制 Codex 配置 | 加到 `~/.codex/config.toml`。已有 DraftPins 时替换原来的两段配置。 |
+| [Cursor](mcp/README.md#cursor) | 复制 JSON | 打开或新建 `~/.cursor/mcp.json`。新文件可整段粘贴。 |
+| [Claude Code](mcp/README.md#claude-code) | 复制 JSON | 合并到 `~/.claude.json` 顶层的 `mcpServers`，保留文件中其他设置。启动后输入 `/mcp` 查看状态。 |
+| [VS Code · GitHub Copilot](mcp/README.md#vs-code) | 复制 JSON | 使用 Copilot 全局配置 `~/.copilot/mcp-config.json`，按示例补上 `type` 和 `tools`。 |
+
+表中的 `~` 代表你的用户主目录。使用 JSON 时，如果已有 `mcpServers`，只把 `"draftpins": { … }` 加到其他服务旁边，用逗号分隔。[查看完整 TOML 和 JSON 示例](mcp/README.md#连接客户端)。
+
+### 确认连上了
+
+保持浏览器打开，保存配置并重启所选客户端。先发一句只读请求：
+
+> 用 DraftPins 列出你能访问的页面和版本号，先不要写批注。
+
+插件显示[「已连接」](docs/agent-connected.png)，且客户端返回你授权的页面，就可以开始了。想换客户端，请先停用上一个客户端里的 DraftPins；同一台电脑一次只能连接一个客户端。
+
+<details>
+<summary>显示「待连接」、看不到截图，或想从固定版本升级？</summary>
+
+- **待连接**：确认客户端里的 DraftPins 已启动，端口 `127.0.0.1:39127` 未被其他客户端占用，再点插件里的「重新连接」。如果找不到 `npx`，在 macOS 或 Linux 终端运行 `command -v npx`，把返回的绝对路径填入 `command`。
+- **能读批注，看不到页面**：在「调整权限」里允许查看当前页面，切回已授权的标签页。若只能读结构、没有实时截图，点一次浏览器工具栏中的 DraftPins 再试。
+- **旧配置升级**：保留原密钥，只把 DraftPins 的 `args` 数组改为 `["-y", "--prefer-online", "draftpins-mcp@latest"]`，再重启客户端。以后每次启动 MCP 都会检查 npm 的 `latest` 版本。浏览器扩展仍需单独更新：先更新本地的扩展文件，再到 `chrome://extensions` 重新加载 DraftPins，最后刷新原型页。
+
+</details>
+
+<details>
+<summary>Agent 能看到什么、能改什么？</summary>
+
+- **默认只读**：能查授权范围内的页面、批注和版本记录，不提供 HTML 快照。查历史和回复已有对话时不用打开原型页，回复记在最近访问的版本。Agent 不会自动监听并回复。
+- **允许查看当前页面**：只看授权范围内的当前标签页。识别到模态弹窗时只看弹窗。实时截图会隐藏插件界面、遮盖常见输入框和嵌入页面，不存入批注或备份。客户端可能按设置把内容发送给模型，请先收起敏感内容。
+- **允许写批注和回复**：可以回复已有对话。新建时还需允许查看页面，才能标注控件、原文或区域。滚动、切换标签页或打开弹窗后需要重新查看。只能修改本次授权下自己创建且未经你改写的首条批注，不能删除消息。DraftPins 不提供操作网页按钮或执行脚本的工具。
+- **允许读取批注里已有的截图**：只控制历史附图，与实时截图分开。
+- 在「调整权限」中可以缩小范围。点「撤销授权」立即断开，旧密钥失效，已写下的批注保留。
+
+</details>
 
 ## 留批注，回看版本
 
