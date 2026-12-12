@@ -17,6 +17,26 @@ button.link:hover:enabled{text-decoration:underline}
 .drawer{pointer-events:auto;position:absolute;top:12px;right:12px;bottom:12px;width:min(398px,calc(100vw - 24px));background:var(--panel);border:1px solid var(--line);border-radius:20px;box-shadow:var(--shadow);display:flex;flex-direction:column;overflow:hidden}
 .launcher{position:absolute;left:50%;bottom:max(22px,env(safe-area-inset-bottom));translate:-50% 0;pointer-events:auto;width:max-content;max-width:calc(100vw - 24px);display:flex;align-items:center;gap:4px;padding:5px;border:1px solid var(--stroke);border-radius:15px;background:var(--panel);box-shadow:0 5px 18px #201c1926,0 1px 3px #201c1910}
 .launcher-action{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:38px;padding:5px 12px;border:0;border-radius:9px;background:none;font-weight:600;white-space:nowrap}
+.launcher{z-index:2;flex-wrap:wrap;justify-content:center;user-select:none}
+.launcher.moved{bottom:auto;translate:none}
+.toolbar-grip{background:none;border:0;border-radius:7px;color:#99958f;width:22px;height:36px;display:grid;place-items:center;cursor:grab;touch-action:none;padding:0}
+.toolbar-grip::before{content:'';width:12px;height:18px;background:radial-gradient(circle,currentColor 1.25px,transparent 1.5px) 0 0/6px 6px}
+.toolbar-grip:hover,.toolbar-grip:active{background:var(--surface);color:var(--ink)}
+.toolbar-grip:active{cursor:grabbing}
+.launcher .icon-button{width:28px;height:36px;color:var(--muted)}
+.launcher .icon-button:hover{color:var(--ink)}
+.launcher.has-navigation .launcher-action:has(.list-count){min-width:116px;padding-inline:5px}
+.launcher-action.browsing{font-variant-numeric:tabular-nums}
+.launcher-action.browsing .list-count{display:none}
+.launcher .pending-button{font-size:13px;color:#8c4708;background:#fff0d8;gap:6px;padding-inline:10px;min-height:32px}
+.launcher .pending-button::before{content:'';width:7px;height:7px;border-radius:50%;background:#da7d11}
+.launcher .pending-button:enabled:hover{background:#ffe4ba}
+@media(max-width:500px){
+  .launcher{gap:2px}
+  .launcher-action{padding-inline:8px;gap:4px}
+  .launcher.has-navigation .launcher-action:has(.list-count){min-width:86px}
+  .launcher-action:has(.list-count) svg{display:none}
+}
 .launcher-action svg,.actions svg,.icon-button svg{width:18px;height:18px;flex:none}
 .icon-button{display:grid;place-items:center;width:30px;height:30px;border:0;border-radius:8px;color:var(--ink);padding:0;background:none}
 .icon-button:not(.primary):hover{background:var(--surface)}
@@ -95,7 +115,11 @@ h3{font-size:13px;color:var(--muted);margin:6px 0}
 .num,.pin{display:grid;place-items:center;border-radius:6px;font-weight:650;font-size:12px;min-width:24px;height:24px;padding:0 4px;background:color-mix(in srgb,var(--pin-color,var(--ink)) 12%,white);color:var(--pin-color,var(--ink))}
 .pin{--pin-fill:color-mix(in srgb,var(--pin-color,var(--ink)) 12%,white);--pin-stroke:color-mix(in srgb,var(--pin-color,var(--ink)) 46%,white);position:absolute;isolation:isolate;pointer-events:auto;min-width:20px;height:18px;line-height:1;background:none;border:0}
 .pin-preview{position:absolute;pointer-events:none;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;max-width:min(280px,calc(100vw - 12px));background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow);padding:7px 11px;white-space:pre-line;overflow-wrap:anywhere}
-.review-item{border-top:1px solid var(--line);padding-top:8px;overflow-wrap:anywhere}
+.review-item{border-top:1px solid var(--line);padding:14px 0;overflow-wrap:anywhere}
+.review-item .meta{margin:5px 0;line-height:1.65}
+.review-item .check-review{font-size:13px;min-height:30px;padding:4px 12px;margin-top:5px}
+.review-item .checked{color:#16734c;display:block}
+.pending-title{margin-top:6px}
 .banner,.version-notice{flex-wrap:wrap}
 .pin svg{position:absolute;inset:0;z-index:-1;width:100%;height:100%;overflow:visible;pointer-events:none;fill:var(--pin-fill);stroke:var(--pin-stroke);stroke-width:1;stroke-linejoin:round}
 .pin:hover,.pin[aria-current=true]{--pin-fill:var(--pin-color,var(--ink));--pin-stroke:var(--pin-fill);color:#fff}

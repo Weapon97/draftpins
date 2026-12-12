@@ -146,6 +146,45 @@ async function dispatch(message, sender) {
   }
   if (message.type === 'capture-region') return captureRegion(sender.tab, message.area);
   const page = await getPage(route, index);
+  if (message.type === 'toolbar-position') {
+    const point = message.position;
+    if (point === null) delete page.toolbarPosition;
+    else if ([point.x, point.y].every(value => Number.isFinite(value) && value >= 0 && value <= 1)) {
+      page.toolbarPosition = { x: point.x, y: point.y };
+    } else throw new Error('工具栏位置无效。');
+    await savePage(page);
+    return;
+  }
+  if (message.type === 'save-review' || message.type === 'confirm-review') {
+    const changed = [];
+    if (message.type === 'save-review') {
+      const visit = page.visits.find(item => item.at === message.at && item.from);
+      if (!visit) throw new Error('找不到这次版本变化。');
+      // Two tabs may finish comparing the same snapshots. Never reopen checked items.
+      if (!visit.review) {
+        const ids = new Set(page.threads.map(thread => thread.id));
+        visit.review = message.items.filter(item => ids.has(item.id))
+          .map(({ id, reason }) => ({ id, reason }));
+        changed.push(visit);
+      } else return [visit];
+    } else {
+      for (const visit of page.visits) {
+        if (!message.visits.includes(visit.at)) continue;
+        const item = visit.review?.find(entry => entry.id === message.threadId);
+        if (!item) continue;
+        item.confirmed = true;
+        changed.push(visit);
+      }
+      if (!changed.length) throw new Error('这条复查记录已不存在。');
+    }
+    await savePage(page);
+    for (const tab of await chrome.tabs.query({ url: sitePattern(url) })) {
+      if (tab.id !== sender.tab.id) void chrome.tabs.sendMessage(tab.id, {
+        type: 'workspace:reviews', pageId: page.id, visits: changed
+      }).catch(() => {});
+    }
+    return changed;
+  }
   if (message.type === 'delete-thread' || message.type === 'delete-message') {
     const position = page.threads.findIndex(thread => thread.id === message.threadId);
     if (position === -1) throw new Error('这条批注已不存在。');
@@ -172,6 +211,9 @@ async function dispatch(message, sender) {
     if (removeThread) {
       page.lastThreadNumber = Math.max(page.lastThreadNumber ?? 0, page.threads.at(-1).number);
       page.threads.splice(position, 1);
+      for (const visit of page.visits) {
+        if (visit.review) visit.review = visit.review.filter(item => item.id !== thread.id);
+      }
     }
     await savePage(page);
     if (removeThread && thread.attachmentId) await store.remove(attachmentKey(thread.attachmentId));
@@ -201,6 +243,8 @@ async function dispatch(message, sender) {
     const digest = Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
     const result = observe(page, digest, new Date().toISOString());
     if (result.transition) {
+      // A tab can close between observing a version and comparing its saved HTML.
+      if (result.transition.from) result.transition.review = page.threads.length ? null : [];
       await savePage(page, result.isNew ? { [snapshotKey(page.id, result.version)]: source } : {});
     }
     return { ...result, page };

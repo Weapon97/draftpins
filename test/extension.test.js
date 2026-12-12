@@ -205,7 +205,13 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   async function copyPng(name) {
     await page.bringToFront();
     await press('复制批注为图片');
-    await show('图片已复制');
+    await show('图片已复制').catch(async error => {
+      const state = await ui(function () {
+        return [this.querySelector('.copy-result')?.textContent, this.querySelector('.ui').innerText,
+          document.hasFocus(), document.visibilityState];
+      });
+      assert.fail(error.message + ' ' + JSON.stringify(state));
+    });
     // Only the test reader needs permission. The extension writes through the real click.
     await browser.grantPermissions(['clipboard-read'], { origin: base });
     const bytes = await page.evaluate(async () => {
@@ -392,7 +398,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   });
   const normalDock = await dockState();
   assert.deepEqual([normalDock.center, normalDock.bottom, normalDock.labels],
-    [360, 22, ['写批注', '本页批注 1', '隐藏数字标记']], '本页批注按对话计数，回复不单独计数');
+    [360, 22, ['移动工具栏', '写批注', '本页批注 1', '隐藏数字标记']], '本页批注按对话计数，回复不单独计数');
   await press('隐藏数字标记', '.launcher button');
   assert.ok(await ui(function () {
     return !this.querySelector('.pin:not([hidden])') && this.querySelector('.pin-preview').hidden &&
@@ -413,6 +419,22 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await page.screenshot({ path: pickerPreview });
   await press('取消', '.launcher button');
   assert.deepEqual(await dockState(), normalDock, '取消选位后恢复同一个工具栏');
+  const gripPoint = () => ui(function () {
+    const box = this.querySelector('.toolbar-grip').getBoundingClientRect();
+    return [box.left + box.width / 2, box.top + box.height / 2];
+  });
+  await page.mouse.move(...await gripPoint());
+  await page.mouse.down();
+  await page.mouse.move(1, 1, { steps: 5 });
+  await page.mouse.up();
+  await until(async () => (await gripPoint())[0] < 40 && (await gripPoint())[1] < 44, '工具栏未跟随拖动');
+  const moved = await gripPoint();
+  assert.ok(moved.every(value => value >= 12), '手柄不能移出屏幕');
+  await page.reload();
+  await expectAnnotatedPage();
+  assert.deepEqual(await gripPoint(), moved, '刷新后应保留工具栏的位置');
+  await page.mouse.dblclick(...moved);
+  assert.deepEqual(await dockState(), normalDock, '双击手柄应回到底部中央');
   // The launcher has to stand apart from dark prototypes as well as white ones.
   const darkPage = await page.addStyleTag({ content: 'body{background:#1d1c1b;color:#fefefe}main{background:#2b2927}' });
   await page.screenshot({ path: darkLauncherPreview });
@@ -562,6 +584,36 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await press('保存批注');
   await show('只标在退款审核的表头。');
   await press('关闭', '.drawer button');
+  await press('下一条批注', '.launcher button');
+  await show('批注 #3');
+  await show('1 / 3');
+  await press('回复内容', 'textarea');
+  await page.keyboard.insertText('审核草稿');
+  await press('上一条批注', '.launcher button');
+  await show('批注 #5');
+  await show('3 / 3');
+  await press('上一条批注', '.launcher button');
+  await show('批注 #4');
+  await show('2 / 3');
+  await page.screenshot({ path: fileURLToPath(new URL('../test-results/step-preview.png', import.meta.url)) });
+  await page.locator('#scope-drawer').evaluate(sheet => {
+    sheet.style.overflow = 'auto';
+    sheet.querySelector('table').style.marginTop = '1000px';
+  });
+  await press('下一条批注', '.launcher button');
+  await show('批注 #5');
+  assert.ok(await page.locator('#scope-drawer').evaluate(sheet =>
+    sheet.scrollTop > 0 && sheet.querySelector('th').getBoundingClientRect().bottom <= innerHeight),
+  '应滚动弹窗内部，让原本屏幕外的批注目标可见');
+  await press('下一条批注', '.launcher button');
+  await show('批注 #3');
+  assert.equal(await page.locator('#scope-drawer').evaluate(sheet => {
+    sheet.style.removeProperty('overflow');
+    sheet.querySelector('table').style.removeProperty('margin-top');
+    return sheet.scrollTop;
+  }), 0);
+  assert.equal(await ui(function () { return this.querySelector('.thread-card textarea').value; }), '审核草稿');
+  await page.keyboard.press('Escape');
   const sheetHTML = await page.locator('#scope-drawer').evaluate(node => node.outerHTML);
   await page.locator('#scope-drawer').evaluate(node => node.remove());
   await press('本页批注 5', '.launcher button');
@@ -785,9 +837,27 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await page.screenshot({ path: fileURLToPath(new URL('../test-results/review-preview.png', import.meta.url)),
     clip: await ui(function () { return this.querySelector('.drawer').getBoundingClientRect().toJSON(); }) });
   await page.reload();
+  await show('1 条待复查');
+  assert.ok(await ui(function () {
+    return this.querySelector('.drawer').hidden && this.querySelector('.banner').hidden &&
+      !this.querySelector('.pin:not([hidden])');
+  }), '原位置已失效，只保留待复查入口，不显示错位的数字或自动展开侧栏');
+  await page.screenshot({ path: fileURLToPath(new URL('../test-results/pending-preview.png', import.meta.url)) });
+  await press('1 条待复查', '.launcher button');
+  await show('待复查 · 1 条批注');
+  await press('#1　已结算订单不能退款。', '.review-item button');
+  await show('V2 中继续适用。');
+  await press('‹ 返回复查');
+  await press('确认已复查');
+  await show('已全部复查');
+  await press('关闭', '.drawer button');
+  await page.reload();
+  await show('本页批注');
+  assert.equal(await ui(function () { return this.querySelector('.pending-button').hidden; }), true);
   await press('本页批注 5', '.launcher button');
   await press('版本历史');
   await press('批注复查');
+  await show('✓ 已复查');
   await show('文字变了：「退款」→「申请退款」');
   assert.ok(await ui(function () { return this.querySelector('.banner').hidden && !this.querySelector('.version-notice'); }));
   await press('批注');
@@ -819,7 +889,11 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   source = original;
   await page.reload();
   await show('页面回到 V1');
+  await show('1 条待复查');
+  await press('关闭版本提醒');
+  await show('1 条待复查');
   await page.reload();
+  await show('1 条待复查');
   await until(() => ui(function () { return this.querySelector('.banner').hidden; }), '同版不重复显示回退');
 
   await page.goto(base + '/requirements');
@@ -1165,9 +1239,11 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await page.reload();
   await press('本页批注 4', '.launcher button');
   assert.ok(await ui(function () { return !this.querySelector('.pin[aria-label="批注 1"]'); }));
+  assert.ok(await ui(function () { return this.querySelector('.pending-button').hidden; }), '删除批注应清掉对应待复查项');
   const remaining = await updatedWorker.evaluate(() => chrome.storage.local.get(null));
   assert.equal(remaining['attachment:' + prototype.threads[0].attachmentId], undefined);
   const saved = remaining['page:' + prototype.id];
+  assert.ok(saved.visits.every(visit => !visit.review?.some(item => item.id === prototype.threads[0].id)));
   assert.deepEqual(saved.threads.map(thread => thread.number), [2, 3, 4, 5]);
   assert.deepEqual(saved.versions.map(item => item.number), [1, 2, 3]);
 

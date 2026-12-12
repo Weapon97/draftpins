@@ -43,6 +43,7 @@
   const areaPath = 'M9 3H5a2 2 0 0 0-2 2v4M15 3h4a2 2 0 0 1 2 2v4M21 15v4a2 2 0 0 1-2 2h-4M9 21H5a2 2 0 0 1-2-2v-4';
   const pencilPath = 'M15 5l4 4M4 16 16.5 3.5a2.83 2.83 0 0 1 4 4L8 20l-5 1z';
   let writeButton, listButton, listLabel, listCount, eyeButton, returnButton, pickHint, pickCancel;
+  let grip, previousButton, nextButton, reviewButton, movingToolbar;
   let markersHidden = false;
   const eyePath = 'M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z';
   const eyeOffPath = 'M3 3l18 18M10 5.2c.65-.13 1.32-.2 2-.2 6.4 0 10 7 10 7a21 21 0 0 1-3 3.9M6.3 6.8A22 22 0 0 0 2 12s3.6 7 10 7c1.9 0 3.6-.6 5.1-1.4M9.9 9.9a3 3 0 0 0 4.2 4.2';
@@ -52,7 +53,7 @@
   let threadQuery = '', wideSearch = false, searchPreview, resultScroll = 0;
   let filterColor = '';
   let matches = new Map(), pinsById = new Map(), rowStatus = new Map();
-  let preview, previewPin, reviewVisit;
+  let preview, previewPin, reviewVisit, backToReview = false;
   const reviews = new Map();
   const replyDrafts = new Map();
   const replyQuotes = new Map();
@@ -159,8 +160,13 @@
       const result = await send('observe', { source });
       if (active !== generation) return;
       ({ page, version, transition } = result);
-      if (transition?.from) await readReview(transition, source);
-      if (active !== generation) return;
+      // Resume interrupted comparisons; for older installations only backfill the latest transition.
+      const last = page.visits.at(-1);
+      for (const visit of page.visits) {
+        if (!visit.from || visit.review || (visit !== last && visit.review !== null)) continue;
+        await readReview(visit, visit.to === version ? source : undefined, true);
+        if (active !== generation) return;
+      }
       setIssue('');
     } catch (error) {
       if (active === generation) setIssue(error instanceof DisconnectedPage ? error.message :
@@ -194,6 +200,8 @@
     replyQuotes.clear();
     reviews.clear();
     reviewVisit = undefined;
+    backToReview = false;
+    movingToolbar = null;
     hidePreview();
     setIssue('');
     if (!host) return;
@@ -248,6 +256,12 @@
   }
 
   chrome.runtime.onMessage.addListener((message, _sender, respond) => {
+    if (message.type === 'workspace:reviews' && page?.id === message.pageId) {
+      mergeReviews(message.visits);
+      if (panel && view === 'review') render();
+      else schedule(true);
+      return;
+    }
     if (message.type === 'workspace:thread-deleted' || message.type === 'workspace:message-deleted') {
       const local = page?.id === message.pageId;
       if (!local && !(page?.prototypeId && wideSearch)) return;
@@ -391,11 +405,30 @@
     launcher = el('div', 'launcher');
     launcher.setAttribute('role', 'group');
     launcher.setAttribute('aria-label', 'DraftPins 批注工具栏');
+    grip = button('', event => {
+      if (event.detail === 0 || event.detail === 2) saveToolbarPosition(null);
+    }, 'toolbar-grip');
+    grip.title = '拖动工具栏，双击恢复居中';
+    grip.setAttribute('aria-label', '移动工具栏');
+    grip.addEventListener('pointerdown', startToolbarDrag);
+    grip.addEventListener('pointermove', moveToolbar);
+    grip.addEventListener('pointerup', finishToolbarDrag);
+    grip.addEventListener('lostpointercapture', () => {
+      movingToolbar = null;
+      schedule();
+    });
+    grip.addEventListener('keydown', moveToolbarByKey);
     writeButton = toolbarButton('写批注', 'M12 3h1a8 8 0 0 1 0 16H8l-3 2v-9a9 9 0 0 1 7-9Z', writeComment, true);
     listButton = toolbarButton('', 'M9 6h11M9 12h11M9 18h11M4 6h.2M4 12h.2M4 18h.2', openPageComments);
     listLabel = el('span', '', layerListLabel());
     listCount = el('span', 'list-count');
     listButton.append(listLabel, listCount);
+    previousButton = iconButton('上一条批注', 'M15 5l-7 7 7 7', () => stepThread(-1));
+    nextButton = iconButton('下一条批注', 'M9 5l7 7-7 7', () => stepThread(1));
+    reviewButton = button('', () => {
+      transition = null;
+      openReview();
+    }, 'launcher-action pending-button');
     eyeButton = toolbarButton('', eyePath, () => {
       markersHidden = !markersHidden;
       hidePreview();
@@ -415,7 +448,7 @@
       showSurfaces();
     });
     picker.append(pickHint, areaButton, pickCancel);
-    launcher.append(writeButton, listButton, eyeButton, returnButton, picker);
+    launcher.append(grip, writeButton, previousButton, listButton, nextButton, reviewButton, eyeButton, returnButton, picker);
     composer = el('section', 'composer');
     composer.setAttribute('aria-label', '新批注');
     status = el('div', 'status');
@@ -428,6 +461,7 @@
     const resize = new ResizeObserver(() => schedule());
     resize.observe(card);
     resize.observe(composer);
+    resize.observe(launcher);
     shadow.append(ui);
     modal = activeModal();
     modalIdentity = anchors.layerIdentity(modal);
@@ -444,6 +478,78 @@
     window.addEventListener('keydown', onKey, true);
   }
 
+  function toolbarBounds() {
+    return {
+      x: Math.max(0, innerWidth - launcher.offsetWidth - 24),
+      y: Math.max(0, innerHeight - launcher.offsetHeight - 24)
+    };
+  }
+
+  function placeToolbar() {
+    if (launcher.hidden) return;
+    const point = movingToolbar?.position ?? page.toolbarPosition;
+    launcher.classList.toggle('moved', Boolean(point));
+    if (point) {
+      const bounds = toolbarBounds();
+      launcher.style.left = Math.round(12 + bounds.x * point.x) + 'px';
+      launcher.style.top = Math.round(12 + bounds.y * point.y) + 'px';
+    } else {
+      launcher.style.removeProperty('left');
+      launcher.style.removeProperty('top');
+    }
+  }
+
+  function toolbarPoint(left, top) {
+    const bounds = toolbarBounds();
+    const fraction = (value, span) => span ? Math.max(0, Math.min(1, (value - 12) / span)) : 0.5;
+    return { x: fraction(left, bounds.x), y: fraction(top, bounds.y) };
+  }
+
+  async function saveToolbarPosition(position) {
+    const active = generation;
+    page.toolbarPosition = position;
+    placeToolbar();
+    schedule();
+    try {
+      await send('toolbar-position', { position });
+    } catch (error) {
+      if (active === generation) setIssue('工具栏位置未保存：' + error.message);
+    }
+  }
+
+  function startToolbarDrag(event) {
+    if (!event.isPrimary || event.button !== 0) return;
+    event.preventDefault();
+    grip.setPointerCapture(event.pointerId);
+    const rect = launcher.getBoundingClientRect();
+    movingToolbar = { id: event.pointerId, x: event.clientX - rect.left, y: event.clientY - rect.top };
+  }
+
+  function moveToolbar(event) {
+    if (movingToolbar?.id !== event.pointerId) return;
+    movingToolbar.position = toolbarPoint(event.clientX - movingToolbar.x, event.clientY - movingToolbar.y);
+    schedule();
+  }
+
+  function finishToolbarDrag(event) {
+    if (movingToolbar?.id !== event.pointerId) return;
+    const { position } = movingToolbar;
+    movingToolbar = null;
+    if (position) saveToolbarPosition(position);
+  }
+
+  function moveToolbarByKey(event) {
+    const delta = { ArrowLeft: [-16, 0], ArrowRight: [16, 0], ArrowUp: [0, -16], ArrowDown: [0, 16] }[event.key];
+    if (event.key === 'Home') {
+      event.preventDefault();
+      return saveToolbarPosition(null);
+    }
+    if (!delta) return;
+    event.preventDefault();
+    const rect = launcher.getBoundingClientRect();
+    saveToolbarPosition(toolbarPoint(rect.left + delta[0], rect.top + delta[1]));
+  }
+
   function schedule(resolve = false) {
     if (!page) return;
     resolveNext ||= resolve;
@@ -456,6 +562,7 @@
       placeHost();
       if (runResolve) resolveAll();
       if (changedLayer) render();
+      placeToolbar();
       positionPins();
     });
   }
@@ -485,7 +592,7 @@
       return [thread.id, match];
     }));
     const here = threadsHere();
-    listCount.textContent = ' ' + here.length;
+    updateToolbar(here);
     if (modal && !drawer.hidden && view === 'threads' && listedThreads !== threadListKey(here)) {
       content.replaceChildren();
       rowStatus.clear();
@@ -695,7 +802,9 @@
       returnToThread();
       return;
     }
+    if (version && (!panel || id !== threadId)) setIssue('');
     revealing = false;
+    backToReview = panel && view === 'review';
     view = floating ? 'card' : 'thread';
     threadId = id;
     timelineOpen = false;
@@ -705,8 +814,31 @@
     (floating ? card : drawer).querySelector('.reply-form textarea')?.focus({ preventScroll: true });
   }
 
+  function navigableThreads(threads) {
+    return threads.filter(thread => {
+      const match = matches.get(thread.id);
+      return match?.node?.isConnected && inLayer(match.node);
+    });
+  }
+
+  function stepThread(direction) {
+    if (syncLayer()) return render();
+    resolveAll();
+    const threads = navigableThreads(threadsHere());
+    if (!threads.length) return;
+    const current = card.hidden ? -1 : threads.findIndex(thread => thread.id === threadId);
+    const start = current < 0 && direction < 0 ? 0 : current;
+    const index = (start + direction + threads.length) % threads.length;
+    const target = threads[index];
+    const match = matches.get(target.id);
+    revealMatch(match, 'instant');
+    openThread(target.id, true);
+    (direction > 0 ? nextButton : previousButton).focus({ preventScroll: true });
+  }
+
   function writeComment() {
     if (pick || compose) return;
+    if (!card.hidden) closeDrawer();
     if (version) startPick();
     else openPageComments();
   }
@@ -1052,6 +1184,11 @@
     }
   }
 
+  function revealMatch(match, behavior) {
+    if (match.reveal) match.reveal();
+    else match.node.scrollIntoView({ block: 'center', inline: 'center', behavior });
+  }
+
   function locate(id) {
     if (syncLayer()) {
       render();
@@ -1063,8 +1200,7 @@
     highlight = id;
     showSurfaces();
     returnButton.focus({ preventScroll: true });
-    if (match.reveal) match.reveal();
-    else match.node.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'center', inline: 'center' });
+    revealMatch(match, matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth');
     schedule();
   }
 
@@ -1078,6 +1214,7 @@
   function closeDrawer() {
     panel = false;
     if (view === 'search-preview') view = 'threads';
+    if (version) setIssue('');
     threadQuery = '';
     filterColor = '';
     wideSearch = false;
@@ -1095,14 +1232,32 @@
       : page.projectName;
   }
 
+  function updateToolbar(here) {
+    const normal = !pick && !revealing;
+    const targets = navigableThreads(here);
+    const index = card.hidden ? -1 : targets.findIndex(thread => thread.id === threadId);
+    const browsing = index >= 0 && targets.length > 1;
+    previousButton.hidden = nextButton.hidden = !normal || targets.length < 2;
+    launcher.classList.toggle('has-navigation', !previousButton.hidden);
+    listLabel.textContent = browsing ? `${index + 1} / ${targets.length}` : layerListLabel();
+    listCount.textContent = browsing ? '' : ' ' + here.length;
+    listButton.classList.toggle('browsing', browsing);
+    listButton.title = browsing ? '可定位的批注 · 点击查看' + layerListLabel() : layerListLabel();
+    listButton.setAttribute('aria-label', browsing ? `第 ${index + 1} 条，共 ${targets.length} 条可定位，查看${layerListLabel()}` : layerListLabel() + ' ' + here.length);
+    const pending = pendingReviews(here).size;
+    reviewButton.hidden = !normal || !pending;
+    reviewButton.textContent = pending + ' 条待复查';
+    placeToolbar();
+  }
+
   function showSurfaces() {
     drag = null;
     marquee.hidden = !pick?.area;
     card.hidden = !panel || view !== 'card' || Boolean(pick || compose || revealing);
     drawer.hidden = !panel || view === 'card' || Boolean(pick || compose || revealing);
-    launcher.hidden = Boolean(compose || (panel && !revealing && !pick));
+    launcher.hidden = Boolean(compose || (panel && view !== 'card' && !revealing && !pick));
     writeButton.hidden = listButton.hidden = eyeButton.hidden = Boolean(pick || revealing);
-    listLabel.textContent = layerListLabel();
+    grip.hidden = Boolean(pick || revealing);
     eyeButton.title = markersHidden ? '显示数字标记' : '隐藏数字标记';
     eyeButton.setAttribute('aria-label', eyeButton.title);
     eyeButton.querySelector('path').setAttribute('d', markersHidden ? eyeOffPath : eyePath);
@@ -1110,6 +1265,7 @@
     writeButton.disabled = Boolean(refreshing);
     picker.hidden = !pick;
     composer.hidden = !compose;
+    updateToolbar(threadsHere());
   }
 
   function render() {
@@ -1126,7 +1282,7 @@
       const notice = transition.kind === 'return'
         ? `页面回到 ${versionLabel(transition.to)}（此前为 ${versionLabel(transition.from)}）`
         : `页面已更新：${versionLabel(transition.from)} → ${versionLabel(transition.to)}`;
-      const count = reviews.get(transition.at)?.items?.length;
+      const count = page.visits.find(visit => visit.at === transition.at)?.review?.filter(item => !item.confirmed).length;
       (inlineNotice ?? banner).replaceChildren(
         el('strong', '', count ? notice + ' · ' + count + ' 条批注值得复查' : notice),
         ...(count ? [button('查看批注', () => {
@@ -1652,8 +1808,22 @@
       x = rect.left;
       y = below + h <= innerHeight - gap || (above < gap && rect.top < innerHeight - rect.bottom) ? below : above;
     }
-    surface.style.left = Math.max(gap, Math.min(innerWidth - w - gap, x)) + 'px';
-    surface.style.top = Math.max(gap, Math.min(innerHeight - h - gap, y)) + 'px';
+    x = Math.max(gap, Math.min(innerWidth - w - gap, x));
+    y = Math.max(gap, Math.min(innerHeight - h - gap, y));
+    if (surface === card && !launcher.hidden) {
+      const bar = launcher.getBoundingClientRect();
+      if (overlaps({ left: x, right: x + w, top: y, bottom: y + h }, bar)) {
+        const choices = [[x, bar.top - gap - h], [x, bar.bottom + gap],
+          [bar.left - gap - w, y], [bar.right + gap, y]];
+        const free = choices.filter(([left, top]) => left >= gap && left + w <= innerWidth - gap &&
+          top >= gap && top + h <= innerHeight - gap);
+        const best = free.find(([left, top]) =>
+          !overlaps({ left, top, right: left + w, bottom: top + h }, rect)) ?? free[0];
+        if (best) [x, y] = best;
+      }
+    }
+    surface.style.left = x + 'px';
+    surface.style.top = y + 'px';
   }
 
   function resizeRect(rect) {
@@ -2005,8 +2175,10 @@
       });
       footer.append(note, button('取消', cancel, 'action cancel-edit'), save);
       form.append(header, body, footer);
-      if (view === 'card') card.replaceChildren(form, status);
-      else {
+      if (view === 'card') {
+        launcher.hidden = true;
+        card.replaceChildren(form, status);
+      } else {
         edit.hidden = true;
         content.querySelector('.conversation > li').replaceChildren(form);
         drawer.querySelector('.reply-form').hidden = true;
@@ -2043,6 +2215,9 @@
     replyQuotes.delete(id);
     for (const review of reviews.values()) {
       if (review.items) review.items = review.items.filter(item => item.id !== id);
+    }
+    for (const visit of page.visits) {
+      if (visit.review) visit.review = visit.review.filter(item => item.id !== id);
     }
     if (versionReturn?.threadId === id) versionReturn = { view: 'threads', timelineOpen: false };
     if (threadId === id) {
@@ -2092,8 +2267,9 @@
       el('p', 'meta', '这条批注、回复和附图都会删除，无法撤销。'), actionsRow);
     const tools = el('div', 'actions');
     tools.append(copyImageButton(thread), editButton(thread), remove);
-    nav.append(button(`‹ ${layerListLabel()}`, () => {
-      view = 'threads';
+    nav.append(button(backToReview ? '‹ 返回复查' : `‹ ${layerListLabel()}`, () => {
+      view = backToReview ? 'review' : 'threads';
+      backToReview = false;
       highlight = null;
       drawOutline(null);
       render();
@@ -2145,31 +2321,109 @@
     content.after(editor((body, form) => record('add', body, null, form), thread.id));
   }
 
-  async function readReview(visit, source) {
-    if (reviews.has(visit.at)) return;
+  function mergeReviews(visits) {
+    for (const update of visits) {
+      const visit = page.visits.find(item => item.at === update.at);
+      if (visit) visit.review = update.review;
+    }
+  }
+
+  // Group by conversation so two changes to the same target count as one task.
+  function pendingReviews(threads) {
+    const ids = new Set(threads.map(thread => thread.id));
+    const groups = new Map();
+    for (const visit of page.visits) {
+      for (const item of visit.review ?? []) {
+        if (item.confirmed || !ids.has(item.id)) continue;
+        if (!groups.has(item.id)) groups.set(item.id, []);
+        groups.get(item.id).push({ visit, item });
+      }
+    }
+    return groups;
+  }
+
+  async function readReview(visit, source, persist = false) {
+    if (visit.review || (!persist && reviews.get(visit.at)?.items)) return;
     const active = generation;
     try {
       const [before, after] = await Promise.all([
         send('snapshot', { version: visit.from }), source ?? send('snapshot', { version: visit.to })
       ]);
       if (active !== generation) return;
-      reviews.set(visit.at, { items: globalThis.prototypeNotesReview(before, after, page.threads, visit) });
+      const items = globalThis.prototypeNotesReview(before, after, page.threads, visit);
+      if (!persist) reviews.set(visit.at, { items });
+      else {
+        const saved = await send('save-review', { at: visit.at, items });
+        if (active === generation) mergeReviews(saved);
+      }
     } catch (error) {
       if (active === generation) reviews.set(visit.at, { error: error.message });
     }
   }
 
   async function openReview(visit) {
+    highlight = null;
+    drawOutline(null);
+    revealing = false;
     panel = true;
     view = 'review';
     reviewVisit = visit;
     render();
+    if (!visit) return;
     await readReview(visit);
     if (view === 'review' && reviewVisit === visit) render();
   }
 
+  function reviewRow(thread, changes, historical) {
+    const row = el('div', 'review-item');
+    const first = firstMessage(thread);
+    const { visit, item } = changes.at(-1);
+    const revision = historical ? first.edits?.findLast(edit => edit.at <= visit.at) ?? first : latest(first);
+    const body = historical && revision.at > visit.at ? '首条批注已删除' : revision.body;
+    const link = button('#' + thread.number + '　' + body, () => openThread(thread.id), 'link thread-body');
+    if (modal && !threadsHere().some(entry => entry.id === thread.id)) link.disabled = true;
+    row.append(link);
+    for (const { visit, item } of changes) {
+      const prefix = historical ? '' : `V${visit.from} → V${visit.to} · `;
+      row.append(el('p', 'meta', prefix + item.reason));
+    }
+    if (item.confirmed) row.append(el('span', 'meta checked', '✓ 已复查'));
+    else if (visit.review) {
+      const confirm = button('确认已复查', async () => {
+        const active = generation;
+        confirm.disabled = true;
+        try {
+          const saved = await send('confirm-review', {
+            threadId: thread.id, visits: changes.map(change => change.visit.at)
+          });
+          if (active !== generation) return;
+          mergeReviews(saved);
+          if (view === 'review' && panel) render();
+          else schedule(true);
+        } catch (error) {
+          if (active === generation) setIssue(error.message);
+          confirm.disabled = false;
+        }
+      }, 'action check-review');
+      row.append(confirm);
+    }
+    return row;
+  }
+
   function renderReview() {
-    const visit = reviewVisit, report = reviews.get(visit.at);
+    if (!reviewVisit) {
+      const threads = threadsHere();
+      const groups = pendingReviews(threads);
+      content.append(el('h2', 'pending-title', groups.size ? `待复查 · ${groups.size} 条批注` : '已全部复查'));
+      for (const thread of threads) {
+        const changes = groups.get(thread.id);
+        if (changes) content.append(reviewRow(thread, changes, false));
+      }
+      if (!groups.size) content.append(el('p', 'meta', '可以在「版本历史」里回看每次变化。'));
+      return;
+    }
+    const visit = page.visits.find(entry => entry.at === reviewVisit.at);
+    const report = visit.review ? { items: visit.review } : reviews.get(visit.at);
     content.append(button('‹ 版本历史', () => { view = 'history'; render(); }, 'link'),
       el('h2', '', versionLabel(visit.from) + ' → ' + versionLabel(visit.to) + ' · 批注复查'),
       el('time', 'meta', clock(visit.at)));
@@ -2179,15 +2433,8 @@
       return;
     }
     for (const item of report.items) {
-      const row = el('div', 'review-item');
       const thread = page.threads.find(entry => entry.id === item.id);
-      const first = firstMessage(thread);
-      const revision = first.edits?.findLast(edit => edit.at <= visit.at) ?? first;
-      const body = revision.at <= visit.at ? revision.body : '首条批注已删除';
-      const link = button('#' + item.number + '　' + body, () => openThread(item.id), 'link thread-body');
-      if (modal && !threadsHere().some(thread => thread.id === item.id)) link.disabled = true;
-      row.append(link, el('p', 'meta', item.reason));
-      content.append(row);
+      if (thread) content.append(reviewRow(thread, [{ visit, item }], true));
     }
   }
 
