@@ -108,9 +108,10 @@
         </div>
         <div class="agent-permission">
           <label><input id="agent-write" type="checkbox" aria-describedby="write-help">允许写批注和回复</label>
-          <p class="hint" id="write-help">新建需同时允许查看页面。只能修改自己写的首条批注。</p>
+          <p class="hint" id="write-help">可随消息添加图片。新建需同时允许查看页面。只能修改自己写的首条批注。</p>
         </div>
-        <label><input id="agent-photos" type="checkbox">允许读取批注里已有的截图</label>
+        <label><input id="agent-photos" type="checkbox">允许读取批注的位置截图</label>
+        <label><input id="agent-images" type="checkbox">允许读取消息图片（含关联页共享的图片）</label>
         <button id="agent-save" class="primary">授权并生成配置</button>
       </form>
       <p class="hint" id="agent-empty" hidden>在已开启批注的页面上设置授权。</p>
@@ -119,6 +120,7 @@
   </details>
   <p id="status" role="status">正在读取页面…</p>
 </main>
-<footer><span>仅保存在本机</span><button id="export" type="button">导出备份</button></footer>
+<footer><span>仅保存在本机</span><input id="backup-file" type="file" accept=".json,application/json" hidden>
+  <button id="import" type="button">导入备份</button><button id="export" type="button">导出备份</button></footer>
 <script type="module" src="popup.js"></script>
 </html>

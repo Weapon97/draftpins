@@ -33,8 +33,11 @@
   const linked = thread => thread.locations?.length > 1;
   const chainPath = 'M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.8 1.8M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.8-1.8';
   let linking, linkBar, linkHint, pickLink;
-  const firstMessage = thread => thread.records.find(item => item.body);
-  const messagesOf = thread => thread.records.filter(item => item.body);
+  const picture = 'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM3 17l5-5 4 4 5-6 4 5M10 8a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0';
+  const isMessage = item => typeof item.body === 'string';
+  const excerpt = item => item.body || (item.imageIds?.length ? '［图片］' : '首条批注已删除');
+  const firstMessage = thread => thread.records.find(isMessage);
+  const messagesOf = thread => thread.records.filter(isMessage);
   const latest = item => item.edits?.at(-1) ?? item;
   const placement = thread => positions(thread).at(-1);
   const svgNS = 'http://www.w3.org/2000/svg';
@@ -1165,7 +1168,7 @@
       event.stopImmediatePropagation();
       return cancelLink();
     }
-    if (event.key === 'Escape' && shadow.querySelector('.copy-options:popover-open')) return;
+    if (event.key === 'Escape' && shadow.querySelector('.copy-options:popover-open,.photo-viewer:modal')) return;
     if (event.key === 'Escape' && (drag || !card.hidden || (!drawer.hidden && drawer.querySelector('.edit-form,.resolution-form')))) {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -1259,29 +1262,34 @@
     }
   }
 
-  async function record(kind, body, anchor, form, editing) {
+  async function record(kind, body, anchor, form, editing, attachments = []) {
     if (syncLayer()) {
       render();
       return;
     }
     const active = generation;
     const savedIn = modalIdentity;
+    const destination = kind === 'link' ? compose.link.threadId : threadId;
+    const quote = kind === 'add' ? replyQuotes.get(destination) : undefined;
     const controls = form ? [...form.querySelectorAll('button,textarea,input')] : [];
     for (const control of controls) control.disabled = true;
     try {
+      const keepImageIds = attachments.filter(item => item.id).map(item => item.id);
+      const additions = attachments.filter(item => !item.id);
+      const images = additions.length ? await Promise.all(additions.map(item => item.data)) : [];
+      if (active !== generation) return;
       let image, imageIssue = '';
       if ((kind === 'create' || kind === 'link') && form.querySelector('[name="with-image"]').checked) {
         const draft = compose;
         try {
           image = await captureDraft(draft);
         } catch (error) {
-          imageIssue = (kind === 'link' ? '已关联，' : '文字批注已保存。') + error.message;
+          imageIssue = (kind === 'link' ? '已关联，' : '批注已保存。') + error.message;
         }
         if (active !== generation || compose !== draft) return;
       }
-      const result = await send('record', { kind, body, anchor, threadId: kind === 'link' ? compose.link.threadId : threadId, version,
-        image: image?.data, attachmentBounds: image?.bounds,
-        quote: kind === 'add' ? replyQuotes.get(threadId) : undefined,
+      const result = await send('record', { kind, body, anchor, threadId: destination, version, quote,
+        images, keepImageIds, image: image?.data, attachmentBounds: image?.bounds,
         ...(editing && { at: editing.at, revision: editing.edits?.length ?? 0 }) });
       if (active !== generation) return;
       page = result.page;
@@ -1563,7 +1571,7 @@
       pin.setAttribute('aria-label', '批注 ' + thread.number);
       pin.querySelector('span').textContent = thread.number;
       pin.dataset.color = markColor(thread.pinColor).id;
-      pin.previewText = (thread.resolution && thread.solutions?.[0]?.body || latest(firstMessage(thread)).body) +
+      pin.previewText = (thread.resolution && thread.solutions?.[0]?.body || excerpt(latest(firstMessage(thread)))) +
         (linked(thread) ? '\n关联 ' + thread.locations.length + ' 个页面' : '');
       pin.classList.toggle('area-pin', placement(thread).anchor.kind === 'area');
       pin.setAttribute('aria-current', String(panel && ['thread', 'card'].includes(view) && thread.id === threadId));
@@ -1598,7 +1606,7 @@
     const item = button('', () => openThread(thread.id), 'thread');
     const text = el('span', 'thread-copy');
     const meta = el('span', 'meta thread-meta');
-    const displayed = historical ? { ...created, body: thread.records[0].body, agentId: thread.records[0].agentId }
+    const displayed = historical ? { ...created, body: thread.records[0].body, imageIds: thread.records[0].imageIds, agentId: thread.records[0].agentId }
       : latest(firstMessage(thread));
     const when = el('time', '', listTime(displayed.at, today));
     when.dateTime = displayed.at;
@@ -1609,7 +1617,7 @@
     if (displayed.agentId) meta.prepend(el('span', 'agent-label', 'Agent'));
     if (!historical && thread.resolution) meta.prepend(el('span', 'solved-label', '✓ 已解决'));
     else if (!historical && thread.solutions?.length) meta.prepend(el('span', 'partial-label', '部分解决'));
-    text.append(el('strong', 'thread-body', displayed.body ?? '首条批注已删除'), meta);
+    text.append(el('strong', 'thread-body', excerpt(displayed)), meta);
     const badge = el('span', 'num', thread.number);
     badge.dataset.threadId = thread.id;
     tint(badge, thread.pinColor);
@@ -1706,7 +1714,7 @@
       row.append(item, position);
       const place = item.querySelector('.thread-place').textContent;
       const [first, ...replies] = messagesOf(thread).map(latest);
-      const terms = [first.body, place, placement(thread).anchor.description,
+      const terms = [excerpt(first), place, placement(thread).anchor.description,
         versionLabel(origin(thread).version), versionLabel(first.version), String(thread.number)].map(text => text.toLowerCase());
       const snippet = el('span', 'search-reply');
       entries.push({ row, terms, replies, snippet, copy: item.querySelector('.thread-copy'), thread });
@@ -1754,7 +1762,7 @@
       let count = 0;
       for (const { row, terms, replies, snippet, copy, thread } of entries) {
         const direct = byNumber ? thread.number === Number(byNumber[1]) : terms.some(value => value.includes(term));
-        const reply = !direct && !byNumber && replies.find(record => record.body.toLowerCase().includes(term));
+        const reply = !direct && !byNumber && replies.find(record => excerpt(record).toLowerCase().includes(term));
         const solution = term && !byNumber && solutionsOf(thread).find(item => item.body.toLowerCase().includes(term));
         row.hidden = (!direct && !reply && !solution) || !matchesFilters(thread);
         if (solution || (thread.solutions?.length && !reply)) {
@@ -1764,7 +1772,7 @@
           snippet.textContent = label + '：' + entry.body;
           copy.append(snippet);
         } else if (reply) {
-          snippet.textContent = '回复：' + reply.body;
+          snippet.textContent = '回复：' + excerpt(reply);
           copy.append(snippet);
         } else snippet.remove();
         if (!row.hidden) count++;
@@ -1798,9 +1806,9 @@
         if (!matchesFilters(thread)) continue;
         const [first, ...replies] = messagesOf(thread).map(latest);
         const placed = placement(thread);
-        const candidates = [[first, '批注', first.body],
+        const candidates = [[first, '批注', excerpt(first)],
           ...solutionsOf(thread).map(item => [item, thread.solutions?.includes(item) ? '解决方案' : '历史方案', item.body]),
-          ...replies.reverse().map(record => [record, '回复', record.body]),
+          ...replies.reverse().map(record => [record, '回复', excerpt(record)]),
           [placed, '位置', placed.anchor.description], [placed, '位置', placed.anchor.layer?.title]];
         const match = byNumber ? Number(byNumber[1]) === thread.number && candidates[0]
           : candidates.find(([, , value]) => value?.toLowerCase().includes(term));
@@ -1881,7 +1889,7 @@
   }
 
   function quotedMessage(thread, quote) {
-    const source = thread.records.find(item => item.body && item.at === quote.at);
+    const source = thread.records.find(item => isMessage(item) && item.at === quote.at);
     return quote.revision ? source?.edits?.[quote.revision - 1] : source;
   }
 
@@ -1902,16 +1910,139 @@
       schedule();
     }, 'close');
     cancel.setAttribute('aria-label', '取消引用');
-    preview.append(el('span', 'quote-text', source.body), cancel);
+    preview.append(el('span', 'quote-text', excerpt(source)), cancel);
     form.prepend(preview);
   }
 
-  function editor(onSave, replyTo) {
+  function readMessageImage(threadId, id, targetId) {
+    return send('message-image', { threadId, imageId: id, targetId });
+  }
+
+  function imageTile(data, index, remove) {
+    const tile = el('div', 'image-tile');
+    const title = '图片 ' + (index + 1);
+    const img = el('img');
+    img.alt = title;
+    img.draggable = false;
+    const open = button('', () => showPhoto(img, title, tile), 'image-thumb');
+    open.setAttribute('aria-label', '查看' + title);
+    open.disabled = true;
+    open.append(img);
+    tile.append(open);
+    data.then(async src => {
+      img.src = src;
+      await img.decode();
+      open.disabled = false;
+    }).catch(() => { img.alt = '加载失败'; });
+    if (remove) {
+      const drop = button('×', remove, 'image-remove');
+      drop.setAttribute('aria-label', '移除' + title);
+      tile.append(drop);
+    }
+    return tile;
+  }
+
+  function appendImages(parent, thread, revision) {
+    if (!revision.imageIds?.length) return;
+    const gallery = el('div', 'message-images');
+    const ownerId = view === 'search-preview' ? searchPreview.owner.id : undefined;
+    function load() {
+      revision.imageIds.forEach((id, index) => {
+        gallery.append(imageTile(readMessageImage(thread.id, id, ownerId), index));
+      });
+    }
+    parent.append(gallery);
+    if (parent.tagName === 'DETAILS') parent.addEventListener('toggle', load, { once: true });
+    else load();
+  }
+
+  function imageEditor(form, body, submit, actions, { replyTo, current } = {}) {
+    const picker = el('input');
+    picker.type = 'file';
+    picker.multiple = true;
+    picker.accept = 'image/png,image/jpeg,image/webp';
+    picker.hidden = true;
+    const add = iconButton('添加图片', picture, () => picker.click());
+    add.title = '添加图片（也可粘贴或拖入，最多 9 张）';
+    add.classList.add('add-image');
+    actions.prepend(add);
+    form.append(picker);
+    const tray = el('div', 'message-images draft-images');
+    if (replyTo) actions.after(tray);
+    else body.after(tray);
+    const draft = replyDrafts.get(replyTo) ?? { body: body.value, images: (current?.imageIds ?? []).map(id => ({ id })) };
+    body.value = draft.body;
+    const images = draft.images;
+    function update() {
+      draft.body = body.value;
+      if (replyTo) {
+        if (draft.body || images.length) replyDrafts.set(replyTo, draft);
+        else replyDrafts.delete(replyTo);
+      }
+      const original = current?.imageIds ?? [];
+      const unchanged = current && body.value.trim() === current.body &&
+        images.length === original.length && images.every((item, i) => item.id === original[i]);
+      submit.disabled = !version || (!images.length && !body.value.trim()) || unchanged;
+      add.disabled = !version || images.length >= 9;
+    }
+    function renderTray() {
+      tray.replaceChildren();
+      images.forEach((item, index) => {
+        const data = item.data ?? readMessageImage(threadId, item.id);
+        tray.append(imageTile(data, index, () => {
+          images.splice(index, 1);
+          setIssue('');
+          renderTray();
+          body.focus();
+        }));
+      });
+      update();
+      schedule();
+    }
+    function attach(files) {
+      if (body.disabled || !files.length) return;
+      if (images.length + files.length > 9) return setIssue('每条消息最多添加 9 张图片。');
+      if (files.some(file => !picker.accept.split(',').includes(file.type) || file.size > 5 * 1024 * 1024)) {
+        return setIssue('请添加不超过 5 MB 的 PNG、JPEG 或 WebP 图片。');
+      }
+      for (const file of files) {
+        const data = new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = () => reject(new Error('图片读取失败，请移除后重试。'));
+          reader.readAsDataURL(file);
+        });
+        images.push({ data });
+      }
+      setIssue('');
+      renderTray();
+      body.focus({ preventScroll: true });
+    }
+    picker.addEventListener('change', () => {
+      attach([...picker.files]);
+      picker.value = '';
+    });
+    form.addEventListener('paste', event => {
+      event.stopPropagation();
+      if (!event.clipboardData.files.length) return;
+      event.preventDefault();
+      attach([...event.clipboardData.files]);
+    });
+    for (const type of ['dragover', 'drop']) form.addEventListener(type, event => {
+      if (!event.dataTransfer.types.includes('Files')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (type === 'drop') attach([...event.dataTransfer.files]);
+    });
+    body.addEventListener('input', update);
+    renderTray();
+    return images;
+  }
+
+  function editor(replyTo) {
     const form = el('form', replyTo ? 'form reply-form' : 'form');
     const body = el('textarea');
     body.placeholder = replyTo ? '写回复…' : '例如：已结算订单不能退款。';
-    body.value = replyDrafts.get(replyTo) ?? '';
-    body.required = true;
     body.maxLength = 10000;
     body.setAttribute('aria-label', replyTo ? '回复内容' : '批注内容');
     const actions = el('div', 'actions');
@@ -1923,11 +2054,6 @@
     submit.disabled = body.disabled = !version;
     if (replyTo) {
       showQuote(form, page.threads.find(item => item.id === replyTo));
-      submit.disabled = !version || !body.value.trim();
-      body.addEventListener('input', () => {
-        replyDrafts.set(replyTo, body.value);
-        submit.disabled = !version || !body.value.trim();
-      });
     }
     actions.append(submit);
     form.append(body);
@@ -1948,10 +2074,10 @@
       }
     }
     form.append(actions);
+    const images = imageEditor(form, body, submit, actions, { replyTo });
     form.addEventListener('submit', event => {
       event.preventDefault();
-      if (body.value.trim()) onSave(body.value, form);
-      else body.focus();
+      if (!submit.disabled) record(replyTo ? 'add' : 'create', body.value, replyTo ? null : compose.anchor, form, null, images);
     });
     return form;
   }
@@ -1997,7 +2123,7 @@
       return;
     }
     if (area) {
-      const form = editor((body, form) => record('create', body, compose.anchor, form));
+      const form = editor();
       form.querySelector('textarea').placeholder = '写下这块区域的批注…';
       composer.replaceChildren(areaHeader(), form, feedback);
       return;
@@ -2006,7 +2132,7 @@
       el('h2', '', '新批注'),
       el('div', 'quote compact', compose.anchor.description),
       el('p', 'meta', `当前 ${versionLabel(version)}`),
-      editor((body, form) => record('create', body, compose.anchor, form)),
+      editor(),
       feedback
     );
   }
@@ -2122,7 +2248,7 @@
       if (active !== generation) return;
       feedback.textContent = `颜色未保存：${error.message}`;
       if (error instanceof DisconnectedPage) {
-        if ([...replyDrafts.values()].some(text => text.trim())) feedback.append('刷新前请先复制未发送的回复。');
+        if ([...replyDrafts.values()].some(draft => draft.body.trim() || draft.images.length)) feedback.append('刷新前请先复制未发送的回复。');
         feedback.append(' ', button('刷新原型页', () => location.reload(), 'link'));
       }
     } finally {
@@ -2153,7 +2279,7 @@
     return settings;
   }
 
-  function showLocationPhoto(img, title, parent) {
+  function showPhoto(img, title, parent) {
     const viewer = el('dialog', 'photo-viewer');
     viewer.setAttribute('aria-label', title);
     const close = closeButton(() => viewer.close());
@@ -2190,11 +2316,13 @@
       const current = latest(item);
       return {
         body: current.body,
+        imageIds: current.imageIds ?? [],
         meta: (current.agentId ? 'Agent · ' : '') + recordVersion(current, thread, owner?.id) + '  ·  ' + (mode === 'current' ? imageTime(current.at) : clock(current.at)),
-        quote: mode === 'thread' && item.quote && (quotedMessage(thread, item.quote)?.body ?? '引用的消息已删除')
+        quote: mode === 'thread' && item.quote && excerpt(quotedMessage(thread, item.quote) ?? { body: '引用的消息已删除' })
       };
     });
     return globalThis.prototypeNotesImage({
+      loadImage: id => readMessageImage(thread.id, id, owner?.id),
       mode, title: resultPath(owner ?? page, thread), number: thread.number, color: markColor(thread.pinColor).value,
       location: listLocation(placement(thread).anchor), messages,
       photo: thread.attachmentId && {
@@ -2207,7 +2335,6 @@
   }
 
   function copyImageButton(thread, owner) {
-    const picture = 'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM3 17l5-5 4 4 5-6 4 5M10 8a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0';
     const group = el('div', 'copy-group');
     const copy = iconButton('复制批注为图片', picture, () => exportImage('current'));
     copy.title = '复制当前批注为图片';
@@ -2289,7 +2416,7 @@
         img.alt = '批注 ' + thread.number + ' 的原位置：' + origin(thread).anchor.description;
         img.src = data;
         const title = '批注 ' + thread.number + ' · ' + versionLabel(origin(thread).version) + ' 的位置截图';
-        const enlarge = button('', () => showLocationPhoto(img, title, details), 'photo-thumb');
+        const enlarge = button('', () => showPhoto(img, title, details), 'photo-thumb');
         enlarge.setAttribute('aria-label', '查看大图');
         enlarge.append(img, el('span', '', '查看大图'));
         caption.replaceWith(enlarge);
@@ -2483,6 +2610,9 @@
     if (last) question = thread.resolution || thread.solutions?.length || thread.resolutionHistory?.length
       ? '这是最后一条，删除后解决记录、标记和附图也会移除。' : '这是最后一条，删除后标记和附图也会移除。';
     else if (first) question = (item.edits?.length ? '删除首条及其修改记录？' : '只删除首条？') + '回复、标记和附图会保留。';
+    if (!last && [item, ...item.edits ?? []].some(entry => entry.imageIds?.length)) {
+      question = first ? '删除首条及其图片和修改记录？回复、标记和位置截图会保留。' : '删除这条回复及其图片？';
+    }
     if (last && linked(thread)) question = '删除最后一条消息将同时删除 ' + thread.locations.length + ' 个页面的标记、附图和解决记录。';
     if (!last && solutionsOf(thread).some(entry => entry.reply?.at === item.at)) question += '已采纳的解决方案会保留。';
     confirm.append(el('span', '', question), cancel, erase);
@@ -2504,7 +2634,7 @@
         const source = quotedMessage(thread, item.quote);
         const original = messageNodes.get(source);
         if (source && original) {
-          const jump = button(source.body, () => {
+          const jump = button(excerpt(source), () => {
             const history = original.closest('details');
             if (history) history.open = true;
             original.scrollIntoView({ block: 'nearest' });
@@ -2516,7 +2646,9 @@
       }
       const body = el('p', 'note', latest(item).body);
       messageNodes.set(latest(item), body);
-      row.append(body, meta);
+      row.append(body);
+      appendImages(row, thread, latest(item));
+      row.append(meta);
       if (view !== 'search-preview') {
         const reply = button('引用回复', () => {
           const form = row.closest('.thread-card, .drawer').querySelector('.reply-form');
@@ -2528,7 +2660,7 @@
         }, 'quote-action');
         reply.disabled = !version;
         const actions = el('span', 'message-actions');
-        if (!thread.resolution && item.kind !== 'create') {
+        if (!thread.resolution && item.kind !== 'create' && latest(item).body) {
           const reply = { at: item.at, revision: item.edits?.length ?? 0 };
           if (thread.solutions?.some(entry => entry.reply?.at === reply.at && entry.reply.revision === reply.revision)) {
             actions.append(el('span', 'adopted', '已采纳'));
@@ -2551,6 +2683,7 @@
           const revisionMeta = metadata(revision, thread);
           if (revision.agentId) revisionMeta.prepend(el('span', 'agent-label', 'Agent'));
           history.append(revisionMeta, previous);
+          appendImages(history, thread, revision);
         }
         row.append(history);
       }
@@ -2574,22 +2707,18 @@
       body.setAttribute('aria-label', '修改批注内容');
       body.value = latest(first).body;
       body.maxLength = 10000;
-      body.required = true;
       const footer = el('div', 'actions');
       const note = el('span', 'meta actions', '保留修改记录');
       note.prepend(iconFor('M3 5v6h6M3 11a9 9 0 1 1 2 7M12 7v5l3 2'));
       const save = el('button', 'action primary', '保存修改');
       save.type = 'submit';
-      save.disabled = true;
-      body.addEventListener('input', () => {
-        save.disabled = !body.value.trim() || body.value.trim() === latest(first).body;
-      });
-      form.addEventListener('submit', event => {
-        event.preventDefault();
-        if (!save.disabled) record('edit', body.value, null, form, first);
-      });
       footer.append(note, button('取消', cancel, 'action cancel-edit'), save);
       form.append(header, body, footer);
+      const images = imageEditor(form, body, save, footer, { current: latest(first) });
+      form.addEventListener('submit', event => {
+        event.preventDefault();
+        if (!save.disabled) record('edit', body.value, null, form, first, images);
+      });
       if (view === 'card') {
         launcher.hidden = true;
         card.replaceChildren(form, status);
@@ -2686,7 +2815,7 @@
     card.append(header);
     appendLocations(card, thread);
     appendResolution(card, thread);
-    card.append(conversation(thread), editor((body, form) => record('add', body, null, form), thread.id), status);
+    card.append(conversation(thread), editor(thread.id), status);
     const rect = visibleTarget(matches.get(thread.id))?.rect;
     if (rect) positionFloating(card, rect, pinsById.get(thread.id));
   }
@@ -2804,7 +2933,7 @@
       history.append(el('summary', '', '位置变更记录'), entries);
       content.append(history);
     }
-    content.after(editor((body, form) => record('add', body, null, form), thread.id));
+    content.after(editor(thread.id));
   }
 
   function mergeReviews(visits) {
@@ -2865,7 +2994,7 @@
     const first = firstMessage(thread);
     const { visit, item } = changes.at(-1);
     const revision = historical ? first.edits?.findLast(edit => edit.at <= visit.at) ?? first : latest(first);
-    const body = historical && revision.at > visit.at ? '首条批注已删除' : revision.body;
+    const body = historical && revision.at > visit.at ? '首条批注已删除' : excerpt(revision);
     const link = button('#' + thread.number + '　' + body, () => openThread(thread.id), 'link thread-body');
     if (modal && !threadsHere().some(entry => entry.id === thread.id)) link.disabled = true;
     row.append(link);

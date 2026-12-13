@@ -1,0 +1,100 @@
+import { pageKey, pageUrl, prototypeAt, scopesOverlap, snapshotKey, webAddress } from './model.js';
+import { discussion, discussionKey, expandPage, storedPage } from './linked-threads.js';
+import { attachmentKey } from './capture.js';
+import { imageIds, isMessage } from './message-images.js';
+
+export function exportBackup({ registry: index = { projects: [], routes: [] }, ...records }) {
+  return {
+    format: 'prototype-notes', schemaVersion: 1, exportedAt: new Date().toISOString(),
+    projects: index.projects,
+    attachments: Object.fromEntries(Object.entries(records)
+      .filter(([key]) => key.startsWith('attachment:')).map(([key, data]) => [key.slice('attachment:'.length), data])),
+    ...(index.prototypes?.length && { prototypes: index.prototypes }),
+    pages: index.routes.map(route => {
+      const page = records[pageKey(route.id)];
+      return {
+        ...route, ...expandPage(page, records, index),
+        versions: page.versions.map(item => ({ ...item, html: records[snapshotKey(page.id, item.number)] }))
+      };
+    })
+  };
+}
+
+function check(condition) {
+  if (!condition) throw new Error('备份格式不正确或内容不完整。');
+}
+
+// Restore only the records represented by a backup, never extension preferences or Agent credentials.
+export function restoreBackup(backup) {
+  check(backup?.format === 'prototype-notes' && backup.schemaVersion === 1);
+  const { projects, pages, prototypes = [], attachments = {} } = backup;
+  check(Array.isArray(pages) && pages.length && Array.isArray(projects) && Array.isArray(prototypes));
+  const validId = id => typeof id === 'string' && /^[a-z0-9-]+$/i.test(id);
+  const projectIds = new Set(projects.map(item => item.id));
+  check(projectIds.size === projects.length && projects.every(item => validId(item.id) && typeof item.name === 'string'));
+  const registry = { projects, routes: [], prototypes };
+  const records = { registry };
+  for (const [i, prototype] of prototypes.entries()) {
+    check(validId(prototype.id) && webAddress(prototype.scope) && projectIds.has(prototype.projectId));
+    check(!prototypes.slice(0, i).some(other => scopesOverlap(other.scope, prototype.scope)));
+  }
+  const linked = new Map(), owners = new Map(), threads = new Set();
+  function attachment(id, owner) {
+    const data = attachments[id];
+    check(validId(id) && typeof data === 'string' && data.length <= 1400000 && data.startsWith('data:image/webp;base64,'));
+    check(!owners.has(id) || owners.get(id) === owner);
+    owners.set(id, owner);
+    records[attachmentKey(id)] = data;
+  }
+  for (const { url, title, projectId, entryUrl, ...page } of pages) {
+    const { id, visits, versions } = page;
+    const prototype = prototypeAt(registry, url);
+    check(validId(id) && !records[pageKey(id)] && typeof title === 'string' && projectIds.has(projectId));
+    check(pageUrl(url, !!prototype) === url && url && !registry.routes.some(route => route.url === url));
+    if (entryUrl) check(prototype && pageUrl(entryUrl) === entryUrl && prototypeAt(registry, entryUrl) === prototype);
+    registry.routes.push({ id, url, title, projectId, ...(entryUrl && { entryUrl }) });
+    check(Array.isArray(page.threads) && Array.isArray(visits) && Array.isArray(versions));
+    page.versions = versions.map(({ html, ...version }, i) => {
+      check(version.number === i + 1 && typeof html === 'string' && typeof version.digest === 'string');
+      records[snapshotKey(id, version.number)] = html;
+      return version;
+    });
+    check(visits.every(visit => versions[visit.to - 1]?.number === visit.to && Number.isFinite(Date.parse(visit.at))));
+    for (const thread of page.threads) {
+      check(validId(thread.id) && Number.isInteger(thread.number) && thread.number > 0);
+      check(Array.isArray(thread.records) && thread.records.some(isMessage));
+      check((thread.positions ?? thread.records).some(item => ['area', 'quote', 'element'].includes(item.anchor?.kind)));
+      if (thread.attachmentId) attachment(thread.attachmentId, id + ':' + thread.id);
+      for (const item of thread.records) {
+        for (const revision of [item, ...item.edits ?? []]) {
+          check(Number.isFinite(Date.parse(revision.at)));
+          if (revision.imageIds) check(Array.isArray(revision.imageIds) && revision.imageIds.length <= 9);
+          if (isMessage(revision)) check(revision.body.trim() || revision.imageIds?.length);
+        }
+      }
+      for (const image of imageIds(thread.records)) attachment(image, thread.id);
+      if (!thread.positions) {
+        check(!threads.has(thread.id) && !thread.locations);
+      } else {
+        check(prototype && thread.locations.some(location => location.pageId === id));
+        const shared = discussion(thread);
+        const key = discussionKey(thread.id);
+        if (!linked.has(thread.id)) {
+          check(!threads.has(thread.id));
+          records[key] = shared;
+          linked.set(thread.id, { prototype, pages: new Set() });
+        } else check(JSON.stringify(shared) === JSON.stringify(records[key]));
+        const group = linked.get(thread.id);
+        check(group.prototype === prototype && !group.pages.has(id));
+        group.pages.add(id);
+      }
+      threads.add(thread.id);
+    }
+    records[pageKey(id)] = storedPage(page);
+  }
+  for (const [id, group] of linked) {
+    const { locations } = records[discussionKey(id)];
+    check(locations.length === group.pages.size && locations.every(location => group.pages.delete(location.pageId)));
+  }
+  return records;
+}

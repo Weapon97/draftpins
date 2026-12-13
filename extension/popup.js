@@ -1,4 +1,5 @@
 import { inPrototype, pageUrl, personalProject, sitePattern, suggestScope, webAddress, workspaceFiles } from './model.js';
+import { exportBackup } from './backup.js';
 
 const $ = id => document.getElementById(id);
 const status = $('status');
@@ -249,10 +250,11 @@ async function agentAction(type, options = {}) {
     $('agent-scope').value = sameGroup ? 'project' : 'page';
     $('agent-write').checked = Boolean(grant?.write);
     $('agent-live').checked = Boolean(grant?.live);
+    $('agent-images').checked = Boolean(grant?.images);
     $('agent-photos').checked = Boolean(grant?.photos);
     if (!grant) return;
     $('agent-access').textContent = (grant.pageId ? '页面：' : '分组：') + grant.label +
-      (grant.write ? ' · 读写' : ' · 只读') + (grant.live ? ' · 可看页面' : '') + (grant.photos ? ' · 含附图' : '');
+      (grant.write ? ' · 读写' : ' · 只读') + (grant.live ? ' · 可看页面' : '') + (grant.photos ? ' · 含附图' : '') + (grant.images ? ' · 含消息图片' : '');
   } catch (error) { $('agent-error').textContent = error.message; }
 }
 $('agent-adjust').addEventListener('click', () => {
@@ -270,7 +272,7 @@ agent.addEventListener('toggle', () => {
 $('agent-form').addEventListener('submit', async event => {
   event.preventDefault();
   await agentAction('agent-enable', { pageId: trackedPageId, projectId: trackedProjectId, scope: $('agent-scope').value,
-    live: $('agent-live').checked, write: $('agent-write').checked, photos: $('agent-photos').checked });
+    live: $('agent-live').checked, write: $('agent-write').checked, photos: $('agent-photos').checked, images: $('agent-images').checked });
   agent.scrollIntoView({ block: 'nearest' });
 });
 $('agent-retry').addEventListener('click', () => agentAction('agent-reconnect'));
@@ -360,11 +362,37 @@ $('agent-paste').addEventListener('paste', event => {
   void copyAgentConfig(event.clipboardData.getData('text/plain'));
 });
 
+$('import').addEventListener('click', async () => {
+  if ((await send({ type: 'tracked-sites' })).length) {
+    showStatus('为避免覆盖已有批注，请在未启用任何页面的浏览器配置中导入。');
+    return;
+  }
+  $('backup-file').click();
+});
+$('backup-file').addEventListener('change', async event => {
+  const [file] = event.target.files;
+  if (!file) return;
+  event.target.value = '';
+  const resource = URL.createObjectURL(file);
+  $('import').disabled = true;
+  try {
+    const count = await send({ type: 'import', resource });
+    await readPhotoPermission();
+    showStatus('已导入 ' + count + ' 个页面。请重新打开插件，并刷新原型页。');
+  } catch (error) {
+    showStatus('无法导入：' + error.message, true);
+  } finally {
+    URL.revokeObjectURL(resource);
+    $('import').disabled = false;
+  }
+});
+
 $('export').addEventListener('click', async () => {
   $('export').disabled = true;
   showStatus();
   try {
-    const backup = await send({ type: 'export' });
+    // Keep the full archive out of runtime messages when it contains many images.
+    const backup = exportBackup(await chrome.storage.local.get(null));
     const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
     const resource = URL.createObjectURL(blob);
     const link = document.createElement('a');

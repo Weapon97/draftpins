@@ -1,5 +1,5 @@
 // Lay out the saved conversation, independent of panel size, scroll position and page styles.
-globalThis.prototypeNotesImage = async function ({ mode, title, number, color, location, photo, messages }) {
+globalThis.prototypeNotesImage = async function ({ mode, title, number, color, location, photo, messages, loadImage }) {
   const width = 520, pad = 28, inner = width - pad * 2;
   const ink = '#201f1e', muted = '#65625e', rule = '#e8e6e3';
   const family = 'system-ui, "PingFang SC", "Microsoft YaHei", sans-serif';
@@ -199,7 +199,7 @@ globalThis.prototypeNotesImage = async function ({ mode, title, number, color, l
       draw.push(ctx => ctx.drawImage(image, 0, 0));
       return png(image.width, image.height, 1);
     }
-    if (mode === 'current') return annotatedImage(image, photo.bounds, messages[0]);
+    if (mode === 'current' && !messages[0].imageIds.length) return annotatedImage(image, photo.bounds, messages[0]);
   }
 
   let y = 24;
@@ -226,7 +226,7 @@ globalThis.prototypeNotesImage = async function ({ mode, title, number, color, l
       ctx.restore();
     });
     y = top + h + 6;
-    paragraph(photo.caption, 12, 17, 400, muted);
+    if (photo.caption) paragraph(photo.caption, 12, 17, 400, muted);
   }
   for (const [index, message] of messages.entries()) {
     y += 16;
@@ -238,7 +238,17 @@ globalThis.prototypeNotesImage = async function ({ mode, title, number, color, l
       box(pad, top, 3, y - top, 1, color);
       y += 6;
     }
-    paragraph(message.body, index ? 16 : 18, index ? 25 : 28, index ? 400 : 600, ink);
+    if (message.body) paragraph(message.body, index ? 16 : 18, index ? 25 : 28, index ? 400 : 600, ink);
+    for (const id of message.imageIds) {
+      if (y > 30000) throw new Error('对话太长，无法放进一张图片。');
+      const reference = new Image();
+      reference.src = await loadImage(id);
+      await reference.decode();
+      const fit = Math.min(1, inner / reference.width, 480 / reference.height);
+      const w = reference.width * fit, h = reference.height * fit, top = y + 8;
+      draw.push(ctx => ctx.drawImage(reference, pad, top, w, h));
+      y = top + h;
+    }
     y += 5;
     paragraph(message.meta, 12, 18, 400, muted);
   }

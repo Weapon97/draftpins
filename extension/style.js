@@ -158,6 +158,23 @@ h3{font-size:13px;color:var(--muted);margin:6px 0}
 .ui.capturing,.ui.agent-capturing{opacity:0}
 .capture-option{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:13px}
 .capture-option input{margin:0;accent-color:var(--ink)}
+.message-images{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 8px}
+.message-images:empty,.note:empty{display:none}
+.image-tile{position:relative;width:calc((100% - 12px)/3);aspect-ratio:1.25}
+.message-images:not(.draft-images) .image-tile:only-child{width:fit-content;max-width:100%;aspect-ratio:auto}
+.message-images:not(.draft-images) .image-tile:only-child .image-thumb img{width:auto;height:auto;max-width:100%}
+.image-thumb{display:block;width:100%;height:100%;border:1px solid var(--line);background:var(--surface);padding:0;border-radius:9px;overflow:hidden;cursor:zoom-in}
+.image-thumb:hover{border-color:var(--muted)}
+.image-thumb img{display:block;width:100%;height:100%;object-fit:cover;max-height:156px}
+.image-tile:only-child img{object-fit:contain}
+.draft-images{grid-column:1/-1;min-width:0;margin:0;flex-wrap:nowrap;overflow-x:auto;padding:4px;gap:10px}
+.draft-images .image-tile{flex:none;width:56px;height:56px}
+.draft-images .image-thumb img{object-fit:cover}
+.image-remove{position:absolute;right:-4px;top:-4px;width:19px;height:19px;border:1px solid white;background:var(--ink);color:white;border-radius:50%;font:16px/1 system-ui;padding:0}
+.image-remove:hover{background:#bc344c}
+.composer:not(.area-composer) .add-image{margin-right:auto}
+.edit-form .draft-images{margin-top:6px}
+.reply-form .actions,.edit-form>.actions{gap:5px}
 .location-photo{margin-top:10px}
 .location-photo summary{color:var(--muted);font-size:13px}
 .photo-thumb{position:relative;display:block;width:100%;margin-top:8px;border:0;padding:0;border-radius:8px;overflow:hidden;background:var(--panel);cursor:zoom-in}
@@ -284,8 +301,8 @@ textarea{resize:vertical;min-height:72px;border-radius:14px}
 .thread-card .conversation .link:hover{text-decoration:underline}
 .thread-card .reply-form{padding:11px 14px;align-items:center;gap:10px}
 .thread-card .reply-form textarea{border-radius:11px}
-.thread-card .reply-form .icon-button{width:36px;height:36px;border-radius:50%;background:var(--ink);color:white}
-.thread-card .reply-form .icon-button:enabled:hover{background:var(--ink-hover)}
+.thread-card .reply-form .primary{width:36px;height:36px;border-radius:50%;background:var(--ink);color:white}
+.thread-card .reply-form .primary:enabled:hover{background:var(--ink-hover)}
 .area-composer{padding:11px 14px 14px}
 .area-composer>.actions{justify-content:flex-end;margin-top:12px}
 .area-composer .form{border:none;padding:0;gap:14px}

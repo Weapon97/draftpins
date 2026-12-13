@@ -1,4 +1,5 @@
 import { pageUrl, prototypeAt, sitePattern } from './model.js';
+import { isMessage } from './message-images.js';
 import { captureInspection } from './capture.js';
 
 const latest = item => item.edits?.at(-1) ?? item;
@@ -12,7 +13,7 @@ function slice(items, offset = 0) {
 
 function summary(page, thread, full = false) {
   const anchor = (thread.positions ?? thread.records).findLast(item => item.anchor).anchor;
-  const messages = thread.records.filter(item => item.body);
+  const messages = thread.records.filter(isMessage);
   const first = latest(messages[0]);
   const solutions = thread.solutions ?? [];
   const text = value => full ? value : value.slice(0, 300);
@@ -25,7 +26,7 @@ function summary(page, thread, full = false) {
     pageId: page.id, version: versionOf(page), number: thread.number, color: thread.pinColor ?? 'blue',
     locations: thread.locations,
     location: (anchor.description || anchor.exact || '框选区域').slice(0, 180), dialog: anchor.layer?.title,
-    body: first.body.slice(0, 300), author: author(first), writtenIn: first.version,
+    body: first.body.slice(0, 300), imageCount: first.imageIds?.length ?? 0, author: author(first), writtenIn: first.version,
     resolved: Boolean(thread.resolution),
     status: thread.resolution ? 'resolved' : solutions.length ? 'partial' : 'open',
     resolution, solutions: solutions.map(item => ({ ...item, body: text(item.body) })),
@@ -34,7 +35,7 @@ function summary(page, thread, full = false) {
 }
 
 function conversation(page, thread, offset) {
-  const messages = thread.records.filter(item => item.body);
+  const messages = thread.records.filter(isMessage);
   const result = slice(messages, offset);
   const reviews = page.visits.flatMap(visit => {
     const review = visit.review?.find(item => item.id === thread.id);
@@ -44,7 +45,7 @@ function conversation(page, thread, offset) {
     reviews, nextOffset: result.nextOffset, messages: result.items.map(item => {
     const current = latest(item);
     return { at: item.at, pageId: current.pageId, revision: item.edits?.length ?? 0, updatedAt: current.at, version: current.version,
-      author: author(current), body: current.body, quote: item.quote };
+      author: author(current), body: current.body, imageCount: current.imageIds?.length ?? 0, quote: item.quote };
   }) };
 }
 
@@ -90,14 +91,14 @@ async function liveTarget(route, index, name, args, grant) {
   return view;
 }
 
-export async function runTool(grant, name, args, index, { getPage, recordMessage, locationImage }) {
+export async function runTool(grant, name, args, index, { getPage, recordMessage, locationImage, readImage }) {
   // Resolve membership on every request: moving a page must revoke the old group's access.
   const routes = index.routes.filter(route => grant.pageId
     ? route.id === grant.pageId && route.url === grant.url : route.projectId === grant.projectId);
   if (name === 'list_projects') {
     const ids = new Set(routes.map(route => route.projectId));
     return { projects: index.projects.filter(item => ids.has(item.id)),
-      scope: grant.pageId ? 'page' : 'project', write: grant.write, screenshots: grant.photos, live: grant.live === true };
+      scope: grant.pageId ? 'page' : 'project', write: grant.write, screenshots: grant.photos, messageImages: grant.images === true, live: grant.live === true };
   }
   if (name === 'list_pages') {
     const result = slice(routes, args.offset);
@@ -167,6 +168,14 @@ export async function runTool(grant, name, args, index, { getPage, recordMessage
   const thread = page.threads.find(item => item.number === args.number);
   if (!creating && !thread) throw new Error('找不到这条批注。');
   if (name === 'get_comment') return visible(conversation(page, thread, args.offset));
+  if (name === 'get_comment_image') {
+    if (!grant.images) throw new Error('请在插件的 Agent 协作中单独允许读取消息图片。');
+    const item = thread.records.find(record => isMessage(record) && record.at === args.at);
+    if (!item || (item.edits?.length ?? 0) !== args.revision) throw new Error('消息已变化，请重新读取对话。');
+    const id = latest(item).imageIds?.[args.index - 1];
+    if (!id) throw new Error('此消息没有这张图片。');
+    return { data: (await readImage(id)).split(',')[1], version: latest(item).version };
+  }
   if (name === 'get_screenshot') {
     if (!grant.photos) throw new Error('请在插件的 Agent 协作中单独允许读取截图。');
     const data = await locationImage(page, thread.id);
@@ -174,9 +183,10 @@ export async function runTool(grant, name, args, index, { getPage, recordMessage
   }
   if (!grant.write) throw new Error('当前仅允许读取。请在 Agent 协作中允许写入。');
   if (!version || args.version !== version) throw new Error('页面版本已变化或尚未读取，请重新确认版本。');
-  const message = { version, body: args.body, threadId: thread?.id };
+  const { images, ...targetArgs } = args;
+  const message = { version, body: args.body, images, threadId: thread?.id };
   if (creating) {
-    const target = await liveTarget(route, index, name, args, grant);
+    const target = await liveTarget(route, index, name, targetArgs, grant);
     if (target.version !== version) throw new Error('打开的标签页与最近访问版本不一致，请刷新原型页。');
     message.kind = 'create';
     message.anchor = target.anchor;

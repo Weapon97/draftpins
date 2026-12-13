@@ -1,9 +1,11 @@
 import { blankPage, blankRegistry, inPrototype, observe, pageKey, pageUrl, personalProject, pinColors,
   prototypeAt, scopesOverlap, sitePattern, snapshotKey, webAddress, workspaceFiles } from './model.js';
+import { exportBackup, restoreBackup } from './backup.js';
 import { agentLink } from './agent-link.js';
 import { runTool } from './agent-tools.js';
 import { describePosition, discussion, discussionKey, expandPage, linkThread, numberPrototype,
   removePosition, storedPage } from './linked-threads.js';
+import { imageIds, isMessage, messageContent } from './message-images.js';
 import { updateSolutions } from './solutions.js';
 import { attachmentKey, captureRegion, maxImageBytes } from './capture.js';
 
@@ -27,7 +29,7 @@ function enqueue(work) {
 
 const manageAgent = agentLink(enqueue, async (grant, name, args) => {
   const index = await registry();
-  return runTool(grant, name, args, index, { getPage, locationImage,
+  return runTool(grant, name, args, index, { getPage, locationImage, readImage,
     recordMessage: (page, message, agentId) => recordMessage(page, message, index, null, agentId) });
 });
 
@@ -131,8 +133,8 @@ async function pendingLink(tabId, prototype, index) {
 }
 
 function linkLabel(thread) {
-  const first = thread.records.find(item => item.body);
-  return { threadId: thread.id, number: thread.number, body: (first.edits?.at(-1) ?? first).body.slice(0, 120) };
+  const first = thread.records.find(isMessage);
+  return { threadId: thread.id, number: thread.number, body: (first.edits?.at(-1) ?? first).body.slice(0, 120) || '［图片］' };
 }
 
 async function enableSite(match) {
@@ -210,9 +212,18 @@ async function dispatch(message, sender) {
       id, title, url, entryUrl, threads: expandPage(pages[pageKey(id)], shared, index).threads
     }));
   }
-  if (message.type === 'visit-result' || message.type === 'result-image') {
-    const target = index.routes.find(item => item.id === message.targetId);
-    if (!target || !prototype || !inPrototype(prototype.scope, target.url)) throw new Error('此页面不在当前原型内。');
+  if (['visit-result', 'result-image', 'message-image'].includes(message.type)) {
+    const local = message.type === 'message-image' && !message.targetId;
+    const target = local ? route : index.routes.find(item => item.id === message.targetId);
+    if (!local && (!target || !prototype || !inPrototype(prototype.scope, target.url))) {
+      throw new Error('此页面不在当前原型内。');
+    }
+    if (message.type === 'message-image') {
+      const owner = await getPage(target, index);
+      const thread = owner.threads.find(item => item.id === message.threadId);
+      if (!thread || !imageIds(thread.records).has(message.imageId)) throw new Error('此消息没有这张图片。');
+      return readImage(message.imageId);
+    }
     if (message.type === 'result-image') return locationImage(await getPage(target, index), message.threadId);
     const tabs = await chrome.tabs.query({ url: sitePattern(target.url), windowId: sender.tab.windowId });
     const open = tabs.find(tab => pageUrl(tab.url, true) === target.url);
@@ -292,9 +303,10 @@ async function dispatch(message, sender) {
     if (position === -1) throw new Error('这条批注已不存在。');
     const thread = page.threads[position];
     let removeThread = message.type === 'delete-thread';
+    const removedImages = imageIds(thread.records);
     if (!removeThread) {
       // Records predate message IDs. Reject ambiguous or stale confirmations.
-      const messages = thread.records.filter(item => item.body);
+      const messages = thread.records.filter(isMessage);
       const matches = messages.filter(item => item.at === message.at);
       if (matches.length !== 1 || (matches[0].edits?.length ?? 0) !== message.revision ||
           (messages.length === 1) !== message.last) {
@@ -305,6 +317,7 @@ async function dispatch(message, sender) {
       if (item === thread.records[0]) {
         // The initial anchor, version and timestamp also describe the original attachment.
         delete item.body;
+        delete item.imageIds;
         delete item.edits;
       } else {
         thread.records.splice(thread.records.indexOf(item), 1);
@@ -312,12 +325,15 @@ async function dispatch(message, sender) {
     }
     if (!removeThread) {
       await saveThread(index, page, thread, sender.tab.id);
+      for (const id of imageIds(thread.records)) removedImages.delete(id);
+      if (removedImages.size) await store.remove([...removedImages].map(attachmentKey));
       return thread;
     }
     const ids = affectedPages(page, thread);
     if (ids.length !== message.locationCount) throw new Error('关联页面已变化，请重新确认删除。');
     const updates = await store.get(ids.map(pageKey));
-    const remove = thread.positions ? [discussionKey(thread.id)] : [];
+    const remove = [...removedImages].map(attachmentKey);
+    if (thread.positions) remove.push(discussionKey(thread.id));
     for (const saved of Object.values(updates)) {
       const local = saved.threads.find(item => item.id === thread.id);
       if (local.attachmentId) remove.push(attachmentKey(local.attachmentId));
@@ -373,18 +389,17 @@ async function dispatch(message, sender) {
 async function recordMessage(page, message, index, tabId, agentId) {
   const prototype = index.prototypes?.find(item => item.id === page.prototypeId);
   const extra = {};
-  const { kind, body, anchor, threadId } = message;
+  const { kind, anchor, threadId } = message;
   if (!['create', 'add', 'correct', 'verify', 'move', 'edit', 'link'].includes(kind)) throw new Error('无法保存这条批注。');
-  if (kind !== 'move' && kind !== 'link' && (typeof body !== 'string' || !body.trim() || body.length > 10000)) {
-    throw new Error('请输入 1–10000 字的批注。');
-  }
   if (['create', 'move', 'link'].includes(kind) && !['element', 'quote', 'area'].includes(anchor?.kind)) {
     throw new Error('请先选择页面上的位置。');
   }
   const at = new Date().toISOString();
   const record = { kind, at, version: message.version, pageId: page.id };
   if (agentId) record.agentId = agentId;
-  if (kind !== 'move' && kind !== 'link') record.body = body.trim();
+  if (!['move', 'link', 'edit'].includes(kind)) {
+    Object.assign(record, await messageContent(message, null, extra));
+  }
   if (anchor) record.anchor = anchor;
   let thread;
   if (kind === 'create') {
@@ -403,21 +418,22 @@ async function recordMessage(page, message, index, tabId, agentId) {
     thread = page.threads.find(item => item.id === threadId);
     if (!thread) throw new Error('找不到这条批注。');
     if (kind === 'edit') {
-      const first = thread.records.find(item => item.body);
+      const first = thread.records.find(isMessage);
       if (first.at !== message.at || (first.edits?.length ?? 0) !== message.revision) {
         throw new Error('这条批注已在其他标签页修改。请复制草稿，刷新后再试。');
       }
       if (agentId && (first.edits?.at(-1) ?? first).agentId !== agentId) {
         throw new Error('只能修改自己写下、未经他人改写的首条批注。');
       }
-      (first.edits ??= []).push({ at, pageId: page.id, version: message.version, body: record.body, ...(agentId && { agentId }) });
+      const content = await messageContent(message, first.edits?.at(-1) ?? first, extra);
+      (first.edits ??= []).push({ at, pageId: page.id, version: message.version, ...content, ...(agentId && { agentId }) });
     } else if (kind === 'move' && thread.positions) {
       thread.positions.push(record);
       Object.assign(thread.locations.find(item => item.pageId === page.id), describePosition(page, record));
     } else {
       if (kind === 'add' && message.quote) {
         const { at, revision } = message.quote;
-        const sources = thread.records.filter(item => item.body && item.at === at);
+        const sources = thread.records.filter(item => isMessage(item) && item.at === at);
         if (sources.length !== 1 || !Number.isInteger(revision) || revision < 0 ||
             revision > (sources[0].edits?.length ?? 0)) {
           throw new Error('引用的消息已失效，请取消引用后再发送。');
@@ -451,29 +467,26 @@ async function recordMessage(page, message, index, tabId, agentId) {
 async function locationImage(page, threadId) {
   const thread = page.threads.find(item => item.id === threadId);
   if (!thread?.attachmentId) throw new Error('这条批注没有位置截图。');
-  const key = attachmentKey(thread.attachmentId);
+  return readImage(thread.attachmentId);
+}
+
+async function readImage(id) {
+  const key = attachmentKey(id);
   const image = (await store.get(key))[key];
-  if (!image) throw new Error('未找到本机的位置截图。');
+  if (!image) throw new Error('未找到本机图片。');
   return image;
 }
 
 async function handlePopup(message, index) {
-  if (message.type === 'export') {
-    const { registry: _, ...records } = await store.get(null);
-    return {
-      format: 'prototype-notes', schemaVersion: 1, exportedAt: new Date().toISOString(),
-      projects: index.projects,
-      attachments: Object.fromEntries(Object.entries(records)
-        .filter(([key]) => key.startsWith('attachment:')).map(([key, data]) => [key.slice('attachment:'.length), data])),
-      ...(index.prototypes?.length && { prototypes: index.prototypes }),
-      pages: index.routes.map(route => {
-        const page = records[pageKey(route.id)];
-        return {
-          ...route, ...expandPage(page, records, index),
-          versions: page.versions.map(item => ({ ...item, html: records[snapshotKey(page.id, item.number)] }))
-        };
-      })
-    };
+  if (message.type === 'export') return exportBackup(await store.get(null));
+  if (message.type === 'import') {
+    if (index.routes.length) throw new Error('为避免覆盖已有批注，请在未启用任何页面的浏览器配置中导入。');
+    if (!message.resource.startsWith('blob:' + chrome.runtime.getURL(''))) throw new Error('请选择本机的备份文件。');
+    const backup = await (await fetch(message.resource)).json();
+    const records = restoreBackup(backup);
+    await store.set(records);
+    await restoreSiteScripts(records.registry);
+    return records.registry.routes.length;
   }
   const address = pageUrl(message.url, true);
   const prototype = prototypeAt(index, address);

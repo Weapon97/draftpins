@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
+import { exportBackup, restoreBackup } from '../extension/backup.js';
 
 const extension = fileURLToPath(new URL('../extension', import.meta.url));
 const preview = fileURLToPath(new URL('../test-results/preview.png', import.meta.url));
@@ -293,7 +294,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await press('看当时的位置 · V1', 'summary');
   assert.equal(await ui(function () {
     const form = this.querySelector('.drawer .reply-form');
-    return !form.querySelector('select') && form.querySelector('button').disabled;
+    return !form.querySelector('select') && form.querySelector('button[type=submit]').disabled;
   }), true, '回复不需要选择类型，空回复不能发送');
   await press('回复内容', 'textarea');
   await page.keyboard.insertText('以财务入账时间为准。');
@@ -1652,6 +1653,18 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   assert.equal(finalState['attachment:' + area.attachmentId], undefined);
   assert.deepEqual(finalState['page:' + route.id].threads.map(item => item.number), [4, 5]);
 
+  async function attachImage(type, selector = '.composer form, .edit-form') {
+    await ui(function ({ type, selector, image }) {
+      const form = this.querySelector(selector);
+      const transfer = new DataTransfer();
+      const bytes = Uint8Array.from(atob(image.split(',')[1]), c => c.charCodeAt(0));
+      transfer.items.add(new File([bytes], '参考图.webp', { type: 'image/webp' }));
+      const event = type === 'paste' ? new ClipboardEvent(type, { clipboardData: transfer, bubbles: true })
+        : new DragEvent(type, { dataTransfer: transfer, bubbles: true });
+      form.querySelector('textarea').dispatchEvent(event);
+    }, { type, selector, image: originalImage });
+  }
+
   // Link through a same-document menu, then across a full document navigation.
   await page.goto(base + '/expenses/');
   await press('批注 1', '.pin');
@@ -1668,6 +1681,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   assert.ok(await ui(function () { return Boolean(this.querySelector('.pin[aria-label="批注 1"] .chain')); }));
   await press('回复内容', '.thread-card textarea');
   await page.keyboard.insertText('订单页面也要校验。');
+  await attachImage('paste', '.thread-card .reply-form');
   await press('发送');
   await show('订单页面也要校验。');
   await press('在侧栏打开');
@@ -1682,6 +1696,12 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await press('确认关联');
   await show('关联 3 个页面');
   await show('订单页面也要校验。');
+  await until(() => ui(function () {
+    return this.querySelector('.thread-card .conversation li:last-child img')?.naturalWidth;
+  }), '关联页未显示共享消息图片');
+  const linkedBackup = exportBackup(await updatedWorker.evaluate(() => chrome.storage.local.get(null)));
+  const linkedRestore = restoreBackup(linkedBackup);
+  assert.ok(Object.keys(linkedRestore).some(key => key.startsWith('discussion:')));
   await pinHasColor(1, '#16734c');
   await page.screenshot({ path: fileURLToPath(new URL('../test-results/linked-pages.png', import.meta.url)),
     clip: await ui(function () { return this.querySelector('.thread-card').getBoundingClientRect().toJSON(); }) });
@@ -1727,4 +1747,65 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await saveActionComment('编号不复用。');
   await show('编号不复用。');
   assert.equal(await ui(function () { return this.querySelector('.target-card .num').textContent; }), '6');
+
+  // Attachments belong to the message revision, not the pin's location photo.
+  await press('关闭', '.drawer button');
+  await press('写批注', '.launcher button');
+  await page.locator('#action').click();
+  await show('新批注');
+  await press('附上位置截图（仅本机）', '.capture-option');
+  await attachImage('paste');
+  await press('保存批注');
+  await until(() => ui(function () {
+    return this.querySelector('.drawer .conversation .image-thumb img')?.naturalWidth;
+  }), '未保存纯图片批注');
+  await press('查看图片 1');
+  await page.keyboard.press('Escape');
+  await press('编辑批注');
+  await page.keyboard.insertText('确认按钮样式参考这两张图。');
+  await attachImage('drop');
+  await until(() => ui(function () {
+    const images = this.querySelectorAll('.edit-form .image-thumb img');
+    return images.length === 2 && [...images].every(image => image.naturalWidth);
+  }), '编辑时未显示原图和新增图片');
+  await page.screenshot({ path: fileURLToPath(new URL('../test-results/message-edit.png', import.meta.url)),
+    clip: await ui(function () { return this.querySelector('.edit-form').getBoundingClientRect().toJSON(); }) });
+  await press('保存修改');
+  await show('确认按钮样式参考这两张图。');
+  await press('编辑批注');
+  await press('移除图片 1', '.edit-form button');
+  await press('保存修改');
+  await show('已编辑 · 查看修改记录');
+  await press('已编辑 · 查看修改记录', 'summary');
+  await until(() => ui(function () {
+    const images = this.querySelectorAll('.drawer .edit-history img');
+    return images.length === 4 && [...images].every(image => image.naturalWidth > 0);
+  }), '历史图片应按版本保留');
+  await attachImage('paste', '.drawer .reply-form');
+  await press('关闭', '.drawer button');
+  await press('批注 7', '.pin');
+  await showCard(7);
+  await press('发送');
+  await until(() => ui(function () {
+    return this.querySelectorAll('.thread-card .conversation li > .message-images img').length === 2;
+  }), '切换浮卡后图片草稿丢失');
+  await copyPng('share-images', '复制整段对话');
+  const archived = exportBackup(await updatedWorker.evaluate(() => chrome.storage.local.get(null)));
+  const imageRestore = restoreBackup(archived);
+  const savedPhotos = imageRestore['page:' + existingEntry.id].threads.find(thread => thread.number === 7);
+  const [created, reply] = savedPhotos.records;
+  assert.equal(created.body, '');
+  assert.equal(created.edits[0].imageIds.length, 2);
+  assert.deepEqual(created.edits[1].imageIds, created.edits[0].imageIds.slice(1));
+  const ids = [...created.edits[0].imageIds, ...reply.imageIds];
+  for (const id of ids) assert.match(imageRestore['attachment:' + id], /^data:image\/webp;base64,/);
+  await press('删除首条', '.thread-card button');
+  await press('确认删除', '.reply-confirm button');
+  await showCard(7);
+  await press('删除批注', '.thread-card button');
+  await press('确认删除', '.reply-confirm button');
+  await until(async () => {
+    const data = await updatedWorker.evaluate(() => chrome.storage.local.get(null));
+    return ids.every(id => !data['attachment:' + id]);
+  }, '删除对话后不应残留图片或历史版本附件');
 });

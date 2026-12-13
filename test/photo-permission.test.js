@@ -49,7 +49,26 @@ test('已授权时新标签页可附图，关闭开关后撤回截图权限', { 
   const { data, bounds } = await capture();
   assert.match(data, /^data:image\/webp;base64,/);
   assert.deepEqual(bounds, { left: 7 / 140, top: 11 / 40, right: 89 / 140, bottom: 33 / 40 });
-  await settings.evaluate(url => chrome.runtime.sendMessage({ type: 'track', url, title: 'Orders', projectId: 'personal' }), url);
+  // Import an archive into the disposable profile before revoking the existing host permission.
+  await settings.evaluate(({ url, data }) => {
+    const at = new Date().toISOString();
+    const backup = { format: 'prototype-notes', schemaVersion: 1, projects: [{ id: 'personal', name: '我的页面' }],
+      pages: [{ id: 'orders', url, title: 'Orders', projectId: 'personal',
+        versions: [{ number: 1, digest: 'original', html: '<h1>Orders</h1>', firstSeenAt: at }],
+        visits: [{ at, to: 1, kind: 'new' }], threads: [{ id: 'thread', number: 1, records: [
+          { kind: 'create', body: '', imageIds: ['photo'], version: 1, at,
+            anchor: { kind: 'element', tag: 'h1', text: 'Orders', description: 'Orders', type: null, role: null } }
+        ] }] }], attachments: { photo: data } };
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([JSON.stringify(backup)], 'draftpins.json', { type: 'application/json' }));
+    const input = document.querySelector('#backup-file');
+    input.files = transfer.files;
+    input.dispatchEvent(new Event('change'));
+  }, { url, data });
+  await settings.waitForFunction(() => !document.querySelector('#import').disabled);
+  assert.match(await settings.locator('#status').innerText(), /已导入 1 个页面/);
+  const archive = await settings.evaluate(async () => (await chrome.runtime.sendMessage({ type: 'export' })).data);
+  assert.equal(archive.attachments[archive.pages[0].threads[0].records[0].imageIds[0]], data);
   await settings.bringToFront();
   await toggle.click();
   await settings.waitForFunction(() => !document.querySelector('#auto-photo').disabled);

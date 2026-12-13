@@ -92,9 +92,29 @@ DRAFTPINS_KEY = "<插件生成的密钥>"
 2. 使用返回的 `pageId`（来自页面列表）和 `version` 写入。控件用 `create_comment` 和 `targetId`；原文用 `create_text_comment`、`viewId`、`textId` 和片段内唯一的 `exact`；框选用 `create_area_comment`、`viewId` 和 `x,y,width,height`。
 3. 框选坐标以视口左上角为原点，单位为 CSS 像素，须在 `bounds` 内。如果截图缩放过，按 `viewport` 与 `imageSize` 的宽高比换算。切换页面、滚动、打开弹窗或重新查询后，请使用最新视图。
 
+## 给批注加图
+
+图片功能需要扩展和 MCP 都更新到 0.3.0 或更高版本。要直接运行本仓库的版本，在仓库根目录执行 `npm ci --prefix mcp`，将客户端配置中的 `command` 改成 `node`，`args` 改为只包含 `mcp/index.js` 绝对路径的数组。保留原密钥，重启客户端。
+
+- **写入**：三种 `create_*` 工具、`reply_comment` 和 `update_comment` 都接受 `images` 数组。每项为 `data:image/png;base64,…` 形式的完整数据 URL，也支持 `image/jpeg` 和 `image/webp`，不读取文件路径或外部链接。单张原图最多 5 MB，每条消息合计最多 9 张。新建和回复可不传 `body`，只发图片。
+- **编辑时追加**：先用 `get_comment` 读取最新对话。对自己有权修改的首条消息，传原始时间 `at` 和最新 `revision`。下例只追加图片，保留原文和原图；同时传 `body` 可改写正文。版本冲突时请重读对话。
+
+```js
+const first = thread.messages[0];
+await client.callTool({
+  name: 'update_comment',
+  arguments: {
+    pageId: thread.pageId, number: thread.number, version: thread.version,
+    at: first.at, revision: first.revision, images: [dataUrl]
+  }
+});
+```
+
+- **读取**：`get_comment` 的每条消息都有 `imageCount`。在「Agent 协作」单独勾选「允许读取消息图片」后，调用 `get_comment_image`，传 `pageId`、`number`、该消息的 `at`、`revision` 和从 1 开始的 `index`，逐张读取当前版本的 WebP。关联页共享消息图片。`get_screenshot` 仍只返回当前页的位置截图。
+
 ## 读写边界
 
-- 同一原型内批注编号唯一。可用 `search_comments` 搜索 `#12`，再用返回的 `pageId` 和 `number` 读取批注。跨页关联的对话只返回一次，`locations` 只列授权范围内的位置。对话和解决状态共享；读取附图、核对版本和复查记录时，请指定对应的页面。
+- 同一原型内批注编号唯一。可用 `search_comments` 搜索 `#12`，再用返回的 `pageId` 和 `number` 读取批注。跨页关联的对话只返回一次，`locations` 只列授权范围内的位置。对话和解决状态共享；读取位置截图、核对版本和复查记录时，请指定对应的页面。
 
 - Agent 可以用回复提出建议，只有用户能采纳、撤销方案、标记全部已解决或重新打开。`list_comments` 返回方案摘要和 `status`（`open` 未解决、`partial` 部分解决、`resolved` 已解决）。只有全部解决时，`resolved` 才为 `true`。
 - 用 `get_comment` 的 `solutions` 读取当前所有方案及各自的版本、时间和原回复引用（如有）。重新打开不会清空方案。`search_comments` 也会匹配历史文字，整理需求时请区分当前方案和 `resolutionHistory` 中的撤销、重新打开记录。

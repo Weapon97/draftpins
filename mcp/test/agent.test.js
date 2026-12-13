@@ -139,7 +139,7 @@ test('DraftPins: stdio MCP 与真实插件的授权、双向批注和撤销', { 
   await denied('list_pages', {}, /未连接/);
   await client.close();
   client = await start(grant.key);
-  assert.equal((await client.listTools()).tools.length, 14);
+  assert.equal((await client.listTools()).tools.length, 15);
   await popup.locator('#agent-retry').click();
   await popup.locator('#agent-state.online').waitFor();
   const pages = await read('list_pages');
@@ -184,10 +184,13 @@ test('DraftPins: stdio MCP 与真实插件的授权、双向批注和撤销', { 
   assert.equal(created.location, '退款');
   await denied('create_comment', draft, /已变化/);
   const first = (await read('get_comment', ref)).messages[0];
-  const edit = { ...ref, version, at: first.at, revision: 0, body: '已结算订单还允许退款吗？' };
+  const png = 'data:image/png;base64,' + (await page.screenshot({ clip: { x: 48, y: 118, width: 255, height: 108 } })).toString('base64');
+  const edit = { ...ref, version, at: first.at, revision: 0, body: '已结算订单还允许退款吗？', images: [png] };
   await read('update_comment', edit);
   await denied('update_comment', edit, /修改/);
   await denied('get_screenshot', ref, /单独允许/);
+  const picture = { ...ref, at: first.at, revision: 1, index: 1 };
+  await denied('get_comment_image', picture, /单独允许/);
 
   const cdp = await browser.newCDPSession(page);
   const { root } = await cdp.send('DOM.getDocument', { depth: 2, pierce: true });
@@ -207,7 +210,14 @@ test('DraftPins: stdio MCP 与真实插件的授权、双向批注和撤销', { 
   await page.mouse.click(pin.x + 10, pin.y + 8);
   await ui(function () { this.querySelector('.thread-card textarea').focus(); });
   await page.keyboard.insertText('不允许，按财务入账时间判断。');
-  await ui(function () { this.querySelector('.thread-card button[type=submit]').click(); });
+  await ui(async function () {
+    this.querySelector('.thread-card button[type=submit]').click();
+    const until = performance.now() + 4000;
+    while (!this.querySelector('.thread-card li:nth-child(2)') && performance.now() < until) {
+      await new Promise(requestAnimationFrame);
+    }
+    if (!this.querySelector('.thread-card li:nth-child(2)')) throw new Error(this.querySelector('.thread-card').innerText);
+  });
   const messages = async () => (await read('get_comment', ref)).messages;
   assert.deepEqual((await messages()).map(item => item.author), ['agent', 'user']);
   await ui(function () { this.querySelector('.thread-card textarea').focus(); });
@@ -261,12 +271,24 @@ test('DraftPins: stdio MCP 与真实插件的授权、双向批注和撤销', { 
   await popup.bringToFront();
   await popup.locator('#agent-adjust').click();
   await popup.locator('#agent-photos').check();
+  await popup.locator('#agent-images').check();
   await popup.locator('#agent-save').click();
   await popup.getByText('分组：我的页面 · 读写 · 可看页面 · 含附图').waitFor();
   await popup.locator('#agent-state.online').waitFor();
   const image = (await call('get_screenshot', userRef)).content[1];
   assert.equal(image.mimeType, 'image/webp');
   assert.equal(Buffer.from(image.data, 'base64').toString('ascii', 8, 12), 'WEBP');
+  const reference = (await call('get_comment_image', picture)).content[1];
+  assert.equal(reference.mimeType, 'image/webp');
+  await read('update_comment', { ...picture, version, images: [png] });
+  await denied('get_comment_image', picture, /已变化/);
+  assert.equal((await messages())[0].imageCount, 2);
+  assert.equal((await messages())[0].body, edit.body);
+  assert.equal((await call('get_comment_image', { ...picture, revision: 2 })).content[1].data, reference.data);
+  await denied('update_comment', { ...picture, revision: 2, version, images: [png.slice(0, 32)] }, /无法打开/);
+  await denied('update_comment', { ...picture, revision: 2, version, images: Array(8).fill(png) }, /最多/);
+  await read('update_comment', { ...picture, revision: 2, version, body: '继续保留图片。' });
+  assert.equal((await messages())[0].imageCount, 2);
   await denied('inspect_page', { pageId }, /当前标签页/);
   await page.bringToFront();
   await page.keyboard.press('Escape');
@@ -295,7 +317,9 @@ test('DraftPins: stdio MCP 与真实插件的授权、双向批注和撤销', { 
   const box = { ...observed, ...refund.rect, body: '确认退款按钮组的间距。' };
   await denied('create_area_comment', { ...box, x: 955 }, /bounds/);
   assert.equal((await read('create_area_comment', box)).location, '框选区域');
-  await read('create_comment', { ...draft, targetId: refund.targetId });
+  const imageOnly = await read('create_comment', { pageId, version, targetId: refund.targetId, images: [png] });
+  assert.equal(imageOnly.body, '');
+  assert.equal(imageOnly.imageCount, 1);
   await page.evaluate(() => { document.querySelector('p').textContent = '订单状态：已退款'; });
   await denied('create_area_comment', box, /已变化/);
   const changed = await read('inspect_page', { pageId, includeScreenshot: false });
@@ -318,6 +342,10 @@ test('DraftPins: stdio MCP 与真实插件的授权、双向批注和撤销', { 
   await denied('inspect_page', { pageId }, /允许查看当前页面/);
   await denied('create_text_comment', quote, /允许查看当前页面/);
   await read('reply_comment', { ...ref, version, body: '仅回复，不查看画面。' });
+  await read('reply_comment', { ...ref, version, images: [png] });
+  const photoReply = (await messages()).at(-1);
+  assert.equal(photoReply.body, '');
+  assert.equal(photoReply.imageCount, 1);
   await request({ type: 'agent-disable' });
   await denied('list_pages', {}, /未连接/);
   assert.equal(await worker.evaluate(async () => Boolean((await chrome.storage.local.get('agentGrant')).agentGrant)), false);
