@@ -2,6 +2,13 @@
 export const attachmentKey = id => 'attachment:' + id;
 export const maxImageBytes = 50000;
 
+// The worker serializes capture requests, including inspections and manual saves.
+let nextCapture = 0;
+export async function waitForCaptureSlot() {
+  const delay = nextCapture - performance.now();
+  if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
+}
+
 async function visibleBitmap(tab) {
   async function sameTab() {
     const [current] = await chrome.tabs.query({ active: true, windowId: tab.windowId });
@@ -12,7 +19,9 @@ async function visibleBitmap(tab) {
   chrome.tabs.onActivated.addListener(onActivate);
   let source;
   try {
+    await waitForCaptureSlot();
     if (!await sameTab() || switched) throw new Error('截图时页面已切换。');
+    nextCapture = performance.now() + 1000 / chrome.tabs.MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND;
     source = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
     if (!await sameTab() || switched) throw new Error('截图时页面已切换。');
   } catch (error) {
@@ -61,7 +70,7 @@ export async function captureInspection(tab, { viewport, bounds, masks }) {
   }
 }
 
-export async function captureRegion(tab, area) {
+export async function captureRegion(tab, area, masks = []) {
   const { x, y, width, height, viewportWidth, viewportHeight } = area;
   if (![x, y, width, height, viewportWidth, viewportHeight].every(Number.isFinite) ||
       x < 0 || y < 0 || width < 1 || height < 1 ||
@@ -81,9 +90,11 @@ export async function captureRegion(tab, area) {
     const canvas = new OffscreenCanvas(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(visibleHeight * scale)));
     const ctx = canvas.getContext('2d', { alpha: false });
     ctx.drawImage(bitmap, x * ratio, y * ratio, width * ratio, visibleHeight * ratio, 0, 0, canvas.width, canvas.height);
+    ctx.scale(canvas.width / width, canvas.height / visibleHeight);
+    ctx.fillStyle = '#e5e7eb';
+    for (const mask of masks) ctx.fillRect(mask.x - x - 2, mask.y - y - 2, mask.width + 4, mask.height + 4);
     ctx.strokeStyle = '#245ceb';
     ctx.lineWidth = 2;
-    ctx.scale(canvas.width / width, canvas.height / visibleHeight);
     const left = area.targetX - x - 1, top = area.targetY - y - 1;
     const w = area.targetWidth + 2, h = area.targetHeight + 2;
     ctx.strokeRect(left, top, w, h);

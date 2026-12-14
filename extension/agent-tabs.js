@@ -3,6 +3,7 @@ import { webAddress } from './model.js';
 // A tab ID is only unique for this browser session. Keep ownership across
 // worker restarts, but never across browser restarts or a new Agent identity.
 const tabKey = id => 'agent-tab:' + id;
+let photoTab;
 
 export function watchAgentTabs(enqueue) {
   const forget = id => enqueue(() => chrome.storage.session.remove(tabKey(id)));
@@ -10,10 +11,45 @@ export function watchAgentTabs(enqueue) {
   chrome.tabs.onReplaced.addListener((_added, removed) => forget(removed));
   // Once the user takes over, putting the tab back in the background does
   // not make it disposable again.
-  chrome.tabs.onActivated.addListener(({ tabId }) => forget(tabId));
+  chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
+    if (photoTab?.windowId === windowId) {
+      if (photoTab.activating && photoTab.id === tabId && !photoTab.activated) {
+        photoTab.activated = true;
+        return;
+      }
+      photoTab.interrupted = true;
+    }
+    forget(tabId);
+  });
   chrome.tabs.onUpdated.addListener((id, changes) => {
+    if (photoTab?.id === id && (changes.pinned || changes.url)) photoTab.interrupted = true;
     if (changes.pinned) void forget(id);
   });
+}
+
+// Only the comment's local attachment needs a visible tab. Preserve background
+// review and tab ownership unless the user switches tabs during the capture.
+export async function withVisibleTab(tab, capture) {
+  if (tab.active) return capture();
+  const [previous] = await chrome.tabs.query({ active: true, windowId: tab.windowId });
+  if (!previous || previous.id === tab.id) return;
+  photoTab = { id: tab.id, windowId: tab.windowId };
+  try {
+    const target = await chrome.tabs.get(tab.id);
+    if (photoTab.interrupted || target.active || target.pendingUrl || target.url !== tab.url ||
+        target.windowId !== tab.windowId || target.pinned !== tab.pinned) return;
+    photoTab.activating = true;
+    await chrome.tabs.update(tab.id, { active: true });
+    return await capture();
+  } finally {
+    const current = await chrome.tabs.get(tab.id).catch(() => null);
+    const attempt = photoTab;
+    photoTab = null;
+    if (attempt.activated && !attempt.interrupted && current?.active && current.windowId === tab.windowId &&
+        !current.pendingUrl && current.url === tab.url) {
+      await chrome.tabs.update(previous.id, { active: true }).catch(() => {});
+    }
+  }
 }
 
 export async function openTab(grant, url) {

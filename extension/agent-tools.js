@@ -1,8 +1,8 @@
 import { pageUrl, prototypeAt, sitePattern } from './model.js';
 import { memoIndex, memoScopes, memoTools, runMemo } from './memos.js';
 import { isMessage } from './message-images.js';
-import { captureInspection } from './capture.js';
-import { openTab, closeTab, requireAgentTab } from './agent-tabs.js';
+import { captureInspection, captureRegion, waitForCaptureSlot } from './capture.js';
+import { openTab, closeTab, requireAgentTab, withVisibleTab } from './agent-tabs.js';
 
 const latest = item => item.edits?.at(-1) ?? item;
 const versionOf = page => page.visits.at(-1)?.to ?? null;
@@ -94,6 +94,22 @@ async function liveTabs(routes, index, grant, tabId) {
   return new Map(routes.map(route => [route.id, select(route)]));
 }
 
+async function commentPhoto(tab, viewId, send) {
+  try {
+    return await withVisibleTab(tab, async () => {
+      const { area, masks } = await send('prepare-photo', { viewId });
+      const photo = await captureRegion(tab, area, masks);
+      await send('check-photo', { viewId });
+      return photo;
+    });
+  } catch {
+    // The verified anchor remains usable without screenshot permission or a stable frame.
+    return null;
+  } finally {
+    await send('finish-photo', { viewId }).catch(() => {});
+  }
+}
+
 async function liveTarget(route, index, name, args, grant) {
   if (!grant.live) throw new Error('请在 DraftPins → Agent 协作中开启「允许查看已打开的页面」。');
   const { tab, tabState } = (await liveTabs([route], index, grant, args.tabId)).get(route.id);
@@ -139,6 +155,7 @@ async function liveTarget(route, index, name, args, grant) {
   }
   const after = (await liveTabs([route], index, grant, args.tabId)).get(route.id);
   if (after.tab?.id !== tab.id || after.tabState !== tabState) throw new Error('标签页已切换，请重新查看。');
+  if (view.anchor) view.photo = await commentPhoto(tab, view.viewId, send);
   return { ...view, tabState, tabId: tab.id };
 }
 
@@ -263,10 +280,15 @@ export async function runTool(grant, name, args, index, { getPage, recordMessage
   const { images, ...targetArgs } = args;
   const message = { version, body: args.body, images, threadId: thread?.id };
   if (creating) {
+    // Wait before resolving the target so a quota delay cannot leave a stale
+    // selection or keep a background tab in front of the user.
+    await waitForCaptureSlot();
     const target = await liveTarget(route, index, name, targetArgs, grant);
     if (target.version !== version) throw new Error('打开的标签页与最近访问版本不一致，请刷新原型页。');
     message.kind = 'create';
     message.anchor = target.anchor;
+    message.image = target.photo?.data;
+    message.attachmentBounds = target.photo?.bounds;
   } else if (name === 'reply_comment') {
     message.kind = 'add';
   } else if (name === 'update_comment') {

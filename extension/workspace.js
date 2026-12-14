@@ -57,7 +57,7 @@
   const replyQuotes = new Map();
   const solutionDrafts = new Map();
   const inspection = globalThis.prototypeNotesInspection({
-    anchors, activeModal, getHost: () => host, getUI: () => shadow?.querySelector('.ui')
+    anchors, activeModal, captureArea, getHost: () => host, getUI: () => shadow?.querySelector('.ui')
   });
   let frame = 0, resolveNext = false, highlight;
 
@@ -1316,11 +1316,9 @@
     openComposer({ anchor: placement(thread).anchor, rect: match.fullRect, move: true, adjusting: true });
   }
 
-  function captureArea(draft) {
-    const box = draft.captureRect();
-    const layer = modal?.getBoundingClientRect();
+  function captureArea(box, layer) {
     // Skip pinch zoom instead of cropping against the wrong viewport.
-    if (document.hidden || visualViewport?.scale !== 1) return null;
+    if (!box || document.hidden || visualViewport?.scale !== 1) return null;
     const left = Math.max(0, layer?.left ?? 0), top = Math.max(0, layer?.top ?? 0);
     const right = Math.min(innerWidth, layer?.right ?? innerWidth), bottom = Math.min(innerHeight, layer?.bottom ?? innerHeight);
     if (!box.width || !box.height || box.right <= left || box.left >= right || box.bottom <= top || box.top >= bottom) return null;
@@ -1344,10 +1342,10 @@
     try {
       // Let the compositor paint the prototype without our editor, toolbar or pins.
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      const area = captureArea(draft);
+      const area = captureArea(draft.captureRect(), modal?.getBoundingClientRect());
       if (!area || draft !== compose) throw new Error('当前位置不可见，未附图。');
       const image = await send('capture-region', { area });
-      const after = captureArea(draft);
+      const after = captureArea(draft.captureRect(), modal?.getBoundingClientRect());
       if (draft !== compose || !after || Object.keys(area).some(key => area[key] !== after[key])) {
         throw new Error('截图时位置发生变化，未附图。');
       }

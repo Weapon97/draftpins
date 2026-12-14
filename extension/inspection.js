@@ -1,6 +1,6 @@
 // An inspection belongs to one document and one visible layer. Only opaque
 // handles and rendered information cross the extension boundary, never nodes.
-globalThis.prototypeNotesInspection = ({ anchors, activeModal, getHost, getUI }) => {
+globalThis.prototypeNotesInspection = ({ anchors, activeModal, captureArea, getHost, getUI }) => {
   const controls = 'button,a,input:not([type=hidden],[type=password]),select,textarea,summary,label,' +
     '[role=button],[role=tab],[role=menuitem],[role=checkbox],[role=switch],[role=radio],[role=link],' +
     '[role=combobox],[role=option],[role=treeitem],[role=menuitemcheckbox],[role=menuitemradio],h1,h2,h3,th';
@@ -9,9 +9,10 @@ globalThis.prototypeNotesInspection = ({ anchors, activeModal, getHost, getUI })
   const privateFields = 'input:not([type=button],[type=submit],[type=reset],[type=checkbox],[type=radio],[type=hidden]),' +
     'textarea,[contenteditable]:not([contenteditable=false]),iframe';
   const stale = '界面或控件已变化，请重新调用 inspect_page。';
-  let current, restoreTimer;
+  let current, restoreTimer, photo;
 
   function restore() {
+    photo = null;
     clearTimeout(restoreTimer);
     getUI()?.classList.remove('agent-capturing');
   }
@@ -21,7 +22,11 @@ globalThis.prototypeNotesInspection = ({ anchors, activeModal, getHost, getUI })
     current = null;
   }
 
-  document.addEventListener('visibilitychange', reset);
+  document.addEventListener('visibilitychange', () => {
+    // A temporary activation for a background comment must not consume the
+    // other targets in the same inspection. Still recheck layout at both ends.
+    if (!photo?.background) reset();
+  });
   window.addEventListener('scroll', ({ target }) => {
     if (!current) return;
     // A background tab can deliver the scroll event after the next scan has
@@ -174,7 +179,7 @@ globalThis.prototypeNotesInspection = ({ anchors, activeModal, getHost, getUI })
         !visibleBox(match.node, match.rect(), view.data.bounds)) {
       throw new Error('这段文字无法唯一定位，请重新查看或改用框选。');
     }
-    return anchor;
+    return { anchor, rect: match.rect };
   }
 
   function areaAnchor(view, { x, y, width, height }) {
@@ -184,12 +189,35 @@ globalThis.prototypeNotesInspection = ({ anchors, activeModal, getHost, getUI })
       throw new Error('选区必须在当前视图的 bounds 内，宽高至少 8 个 CSS 像素。');
     }
     const anchor = anchors.areaFrom(new DOMRect(x, y, width, height), view.layer, getHost());
-    if (!anchors.areaMatch(anchor, view.layer).rect?.()) throw new Error(stale);
-    return anchor;
+    const match = anchors.areaMatch(anchor, view.layer);
+    if (!match.rect?.()) throw new Error(stale);
+    return { anchor, rect: match.rect };
+  }
+
+  function commentTarget(view, anchor, rect) {
+    photo = { rect, background: document.hidden };
+    restoreTimer = setTimeout(reset, 4000);
+    return { version: view.version, anchor: { ...anchor, layer: view.identity }, viewId: view.viewId };
+  }
+
+  async function hideForCapture() {
+    getUI().classList.add('agent-capturing');
+    // Switching away between frames must not stall the worker's request queue.
+    await new Promise(resolve => {
+      document.addEventListener('visibilitychange', resolve, { once: true });
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        document.removeEventListener('visibilitychange', resolve);
+        resolve();
+      }));
+    });
   }
 
   async function handle(message, version) {
     const { action, viewId, targetId } = message;
+    if (action === 'finish-photo') {
+      if (photo && current?.viewId === viewId) restore();
+      return { version };
+    }
     if (action === 'finish') restore();
     if (!version) throw new Error('请等页面版本读取完成。');
     if (action === 'wait_for_element') {
@@ -205,10 +233,23 @@ globalThis.prototypeNotesInspection = ({ anchors, activeModal, getHost, getUI })
       verify(viewId, version);
       return { version };
     }
+    if (action === 'prepare-photo' || action === 'check-photo') {
+      if (!photo || document.hidden || current?.viewId !== viewId) throw new Error(stale);
+      if (action === 'prepare-photo') await hideForCapture();
+      const view = verify(viewId, version);
+      const area = captureArea(photo.rect(), view.layer?.getBoundingClientRect());
+      if (!area) throw new Error(stale);
+      if (action === 'prepare-photo') {
+        photo.area = area;
+        return { area, masks: view.masks };
+      }
+      if (Object.keys(area).some(key => area[key] !== photo.area[key])) throw new Error(stale);
+      return { version };
+    }
     if (action === 'create_text_comment' || action === 'create_area_comment') {
       const view = verify(viewId, version);
-      const anchor = action === 'create_text_comment' ? textAnchor(view, message) : areaAnchor(view, message);
-      return { version, anchor: { ...anchor, layer: view.identity } };
+      const { anchor, rect } = action === 'create_text_comment' ? textAnchor(view, message) : areaAnchor(view, message);
+      return commentTarget(view, anchor, rect);
     }
     if (['create_comment', 'click_element', 'hover_element'].includes(action)) {
       const target = current?.handles.get(targetId);
@@ -222,7 +263,7 @@ globalThis.prototypeNotesInspection = ({ anchors, activeModal, getHost, getUI })
         return { version, dispatched: true };
       }
       current.handles.delete(targetId);
-      return { version, anchor: target.anchor };
+      return commentTarget(current, target.anchor, () => target.node.getBoundingClientRect());
     }
     reset();
     const view = scan(action === 'find_element' ? message : null);
@@ -243,17 +284,9 @@ globalThis.prototypeNotesInspection = ({ anchors, activeModal, getHost, getUI })
     const result = { version, viewId: current.viewId, ...view.data };
     // Background tabs still have layout, but animation frames may be suspended.
     if (message.includeScreenshot && !document.hidden) {
-      getUI().classList.add('agent-capturing');
       // A worker restart or background tab must not strand a hidden toolbar.
       restoreTimer = setTimeout(reset, 4000);
-      await new Promise(resolve => {
-        // Switching away between frames must not stall the worker's request queue.
-        document.addEventListener('visibilitychange', resolve, { once: true });
-        requestAnimationFrame(() => requestAnimationFrame(() => {
-          document.removeEventListener('visibilitychange', resolve);
-          resolve();
-        }));
-      });
+      await hideForCapture();
       if (current?.viewId !== result.viewId) throw new Error(stale);
       result.masks = view.masks;
     }
