@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { openBridge } from '../bridge.js';
 
 test('DraftPins: stdio MCP 与真实插件的授权、双向批注和撤销', { timeout: 40000 }, async t => {
   const server = createServer((req, res) => {
@@ -20,6 +21,22 @@ test('DraftPins: stdio MCP 与真实插件的授权、双向批注和撤销', { 
   const extension = await mkdtemp(join(tmpdir(), 'draftpins-agent-'));
   t.after(() => rm(extension, { recursive: true, force: true }));
   await cp(new URL('../../extension/', import.meta.url), extension, { recursive: true });
+  // Isolate both endpoints from any real browser or MCP clients on this machine.
+  const cli = await mkdtemp(fileURLToPath(new URL('./stdio-', import.meta.url)));
+  t.after(() => rm(cli, { recursive: true, force: true }));
+  const listeners = [0, 1].map(() => createServer((_req, res) => res.writeHead(404).end()));
+  for (const listener of listeners) {
+    await new Promise(resolve => listener.listen(0, '127.0.0.1', resolve));
+    t.after(() => listener.close());
+  }
+  const ports = listeners.map(listener => listener.address().port);
+  for (const file of ['index.js', 'bridge.js']) await cp(new URL('../' + file, import.meta.url), join(cli, file));
+  for (const file of [join(cli, 'bridge.js'), join(extension, 'agent-link.js')]) {
+    const source = await readFile(file, 'utf8');
+    assert.match(source, /const ports = \[39127, 39128\];/);
+    await writeFile(file, source.replace('[39127, 39128]', JSON.stringify(ports)));
+  }
+  await Promise.all(listeners.map(listener => new Promise(resolve => listener.close(resolve))));
   const path = join(extension, 'manifest.json');
   const manifest = JSON.parse(await readFile(path, 'utf8'));
   // Pregrant screenshot access to the disposable copy; MCP access is separate.
@@ -123,16 +140,16 @@ test('DraftPins: stdio MCP 与真实插件的授权、双向批注和撤销', { 
   async function start(key) {
     const client = new Client({ name: 'draftpins-test', version: '1' });
     await client.connect(new StdioClientTransport({
-      command: process.execPath, args: [fileURLToPath(new URL('../index.js', import.meta.url))],
+      command: process.execPath, args: [join(cli, 'index.js')],
       env: { DRAFTPINS_KEY: key }
     }));
     t.after(() => client.close());
     return client;
   }
   let client = await start('0'.repeat(64));
-  const call = (name, args = {}) => client.callTool({ name, arguments: args });
-  const read = async (name, args) => {
-    const result = await call(name, args);
+  const call = (name, args = {}, via = client) => via.callTool({ name, arguments: args });
+  const read = async (name, args, via) => {
+    const result = await call(name, args, via);
     assert.ok(!result.isError, result.content[0].text);
     return JSON.parse(result.content[0].text);
   };
@@ -144,6 +161,22 @@ test('DraftPins: stdio MCP 与真实插件的授权、双向批注和撤销', { 
   await request({ type: 'agent-reconnect' });
   await denied('list_pages', {}, /未连接/);
   await client.close();
+  // An existing non-sharing listener must stay alive. Joining the second
+  // port should still work when the first one subsequently becomes free.
+  const occupy = i => new Promise(resolve => listeners[i].listen(ports[i], '127.0.0.1', resolve));
+  const release = i => new Promise(resolve => listeners[i].close(resolve));
+  await occupy(0);
+  const compatible = await start(grant.key);
+  await request({ type: 'agent-reconnect' });
+  await popup.locator('#agent-state.online').waitFor();
+  assert.equal((await read('list_pages', {}, compatible)).items.length, 1);
+  await release(0);
+  const joined = await start(grant.key);
+  assert.equal((await read('list_pages', {}, joined)).items.length, 1);
+  await joined.close();
+  await compatible.close();
+  await popup.locator('#agent-state.online').waitFor({ state: 'hidden' });
+
   client = await start(grant.key);
   assert.equal((await client.listTools()).tools.length, 21);
   await popup.locator('#agent-retry').click();
@@ -152,6 +185,16 @@ test('DraftPins: stdio MCP 与真实插件的授权、双向批注和撤销', { 
   assert.equal(pages.items.length, 1);
   const { pageId, version } = pages.items[0];
   assert.equal(version, 1);
+  const owner = client;
+  const [second, third] = await Promise.all([start(grant.key), start(grant.key)]);
+  await assert.rejects(openBridge('0'.repeat(64), ports), /密钥/);
+  const concurrent = await Promise.all([
+    read('list_pages'), read('get_versions', { pageId }, second), read('list_projects', {}, third)
+  ]);
+  assert.deepEqual(concurrent[0], pages);
+  assert.equal(concurrent[1].versions.length, 1);
+  assert.equal(concurrent[2].write, false);
+  client = second;
   const other = (await request({ type: 'setup', url })).routes.find(route => route.id !== pageId);
   await denied('list_comments', { pageId: other.id }, /未授权/);
   assert.equal((await read('get_versions', { pageId })).versions.length, 1);
@@ -189,6 +232,8 @@ test('DraftPins: stdio MCP 与真实插件的授权、双向批注和撤销', { 
   const created = await read('create_comment', draft);
   const ref = { pageId, number: created.number };
   assert.equal(created.location, '退款');
+  assert.equal((await read('get_comment', ref, owner)).messages[0].body, draft.body);
+  assert.equal((await read('list_comments', { pageId }, third)).items.length, 1);
   await denied('create_comment', draft, /已变化/);
   const first = (await read('get_comment', ref)).messages[0];
   const png = 'data:image/png;base64,' + (await page.screenshot({ clip: { x: 48, y: 118, width: 255, height: 108 } })).toString('base64');
@@ -198,6 +243,13 @@ test('DraftPins: stdio MCP 与真实插件的授权、双向批注和撤销', { 
   await denied('get_screenshot', ref, /单独允许/);
   const picture = { ...ref, at: first.at, revision: 1, index: 1 };
   await denied('get_comment_image', picture, /单独允许/);
+
+  // The original stdio process goes away. Neither survivor needs a client restart
+  // or a click on the extension's reconnect button.
+  await owner.close();
+  const afterHandoff = await Promise.all([read('get_comment', ref), read('list_comments', { pageId }, third)]);
+  assert.equal(afterHandoff[0].messages[0].body, edit.body);
+  assert.equal(afterHandoff[1].items.length, 1);
 
   const cdp = await browser.newCDPSession(page);
   const { root } = await cdp.send('DOM.getDocument', { depth: 2, pierce: true });
@@ -427,5 +479,10 @@ test('DraftPins: stdio MCP 与真实插件的授权、双向批注和撤销', { 
   await denied('list_memos', wide, /未授权/);
   await request({ type: 'agent-disable' });
   await denied('list_pages', {}, /未连接/);
+  assert.ok((await call('list_pages', {}, third)).isError);
+  await Promise.all([client.close(), third.close()]);
+  await occupy(0);
+  await occupy(1);
+  await assert.rejects(openBridge(grant.key, ports), /均被不支持共享的服务占用/);
   assert.equal(await worker.evaluate(async () => Boolean((await chrome.storage.local.get('agentGrant')).agentGrant)), false);
 });

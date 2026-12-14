@@ -3,41 +3,62 @@ import { pageUrl } from './model.js';
 // The extension dials out only after the user grants access. Both endpoints
 // prove possession of the key without putting it in a URL or sending it.
 const alarm = 'draftpins-mcp';
+const ports = [39127, 39128];
 const encoder = new TextEncoder();
 const hex = bytes => Array.from(new Uint8Array(bytes), n => n.toString(16).padStart(2, '0')).join('');
 
 export function agentLink(enqueue, run) {
-  let socket, connected = false;
+  const links = new Map();
+  let connected = false;
   const settings = async () => (await chrome.storage.local.get('agentGrant')).agentGrant;
 
-  function setConnected(value) {
+  function updateState() {
+    const value = [...links.values()].some(link => link.ready);
     if (connected === value) return;
     connected = value;
     void chrome.runtime.sendMessage({ type: 'agent-link-state', connected }).catch(() => {});
   }
 
-  function disconnect() {
-    setConnected(false);
-    socket?.close();
-    socket = null;
+  function disconnect(keepReady = false) {
+    for (const [port, link] of links) {
+      if (keepReady && link.ready) continue;
+      links.delete(port);
+      link.ws.close();
+    }
+    updateState();
   }
 
   async function connect() {
     const grant = await settings();
-    if (!grant || socket) return;
-    const ws = socket = new WebSocket('ws://127.0.0.1:39127/draftpins');
+    if (!grant) return;
+    open(grant, ports[0]);
+    if (links.get(ports[0]).legacy) open(grant, ports[1]);
+  }
+
+  function open(grant, port) {
+    if (links.has(port)) return;
+    const ws = new WebSocket('ws://127.0.0.1:' + port + '/draftpins');
+    const link = { ws, ready: false };
+    links.set(port, link);
+    const current = () => links.get(port) === link;
     const timeout = setTimeout(() => ws.close(), 5000);
     let heartbeat, expected;
     ws.onclose = () => {
       clearTimeout(timeout);
       clearInterval(heartbeat);
-      if (socket === ws) disconnect();
+      if (!current()) return;
+      links.delete(port);
+      updateState();
+      if (link.ready) {
+        // Allow another running MCP instance to take over before the next alarm.
+        setTimeout(() => void enqueue(connect), 250);
+      } else if (port === ports[0]) open(grant, ports[1]);
     };
     ws.onmessage = async event => {
-      if (socket !== ws) return;
+      if (!current()) return;
       try {
         const packet = JSON.parse(event.data);
-        if (!connected) {
+        if (!link.ready) {
           if (!expected) {
             if (typeof packet.challenge !== 'string' || !/^[a-f0-9-]{36}$/.test(packet.challenge)) return ws.close();
             const key = await crypto.subtle.importKey('raw', encoder.encode(grant.key),
@@ -50,7 +71,10 @@ export function agentLink(enqueue, run) {
             return;
           }
           if (packet.proof !== expected) return ws.close();
-          setConnected(true);
+          link.ready = true;
+          link.legacy = !packet.shared;
+          updateState();
+          if (port === ports[0] && link.legacy) open(grant, ports[1]);
           clearTimeout(timeout);
           heartbeat = setInterval(() => ws.send('{}'), 20000);
           return;
@@ -58,11 +82,11 @@ export function agentLink(enqueue, run) {
         const { id, name, args } = packet;
         if (typeof id !== 'string') return;
         const reply = await enqueue(async () => {
-          if (ws !== socket || ws.readyState !== WebSocket.OPEN) return;
+          if (!current() || ws.readyState !== WebSocket.OPEN) return;
           try { return { id, result: await run(grant, name, args) }; }
           catch (error) { return { id, error: error.message }; }
         });
-        if (ws === socket && reply) ws.send(JSON.stringify(reply));
+        if (current() && reply) ws.send(JSON.stringify(reply));
       } catch {
         ws.close();
       }
@@ -106,7 +130,7 @@ export function agentLink(enqueue, run) {
     }
     if (!grant) return null;
     if (message.type === 'agent-reconnect') {
-      if (!connected) disconnect();
+      disconnect(true);
       await connect();
     }
     const label = grant.pageId
