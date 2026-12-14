@@ -31,13 +31,44 @@ function latest({ id, entries }, scope) {
   return { memoId: id, scope, revision: entries.length, ...entries.at(-1) };
 }
 
+// Placement belongs to the page, not to a content revision. A shared memo can
+// be stuck in different places (or left in the drawer) on different pages.
+export function stickyPlacement({ pageId, x, y, scroll, color = 'yellow', collapsed = false, hidden = false }) {
+  const placed = x !== undefined || y !== undefined;
+  if ((placed && !(Number.isFinite(x) && Number.isFinite(y))) ||
+    !['yellow', 'green', 'blue', 'pink'].includes(color) ||
+    typeof collapsed !== 'boolean' || typeof hidden !== 'boolean') throw new Error('便签位置或样式无效。');
+  const spot = { pageId, ...(placed && { x, y }), color, collapsed, hidden };
+  if (scroll != null) {
+    if (!placed || typeof scroll.selector !== 'string' || !scroll.selector ||
+      !Number.isFinite(scroll.x) || !Number.isFinite(scroll.y)) throw new Error('便签的滚动位置无效。');
+    spot.scroll = { selector: scroll.selector, x: scroll.x, y: scroll.y };
+  }
+  return spot;
+}
+
+function place(memo, pageId, patch) {
+  const placements = memo.placements ??= [];
+  const at = placements.findIndex(position => position.pageId === pageId);
+  const position = stickyPlacement({ ...placements[at], ...patch, pageId });
+  if (at < 0) placements.push(position);
+  else placements[at] = position;
+}
+
 export async function memoIndex(index, route, grant) {
   const scopes = memoScopes(index, route, grant);
   if (!scopes.length) return [];
   const keys = scopes.map(scope => memoKey(scope, scope === 'page' ? route.id : prototypeAt(index, route.url).id));
   const saved = await chrome.storage.local.get(keys);
-  return keys.flatMap((key, i) => (saved[key] ?? []).map(item => latest(item, scopes[i])))
-    .sort(byPriority);
+  return keys.flatMap((key, i) => (saved[key] ?? []).map(item => {
+    const row = latest(item, scopes[i]);
+    if (!grant) {
+      row.sticky = item.placements?.find(pos => pos.pageId === route.id) ??
+        stickyPlacement({ pageId: route.id, hidden: row.scope === 'prototype' });
+      row.createdAt = item.entries[0].at;
+    }
+    return row;
+  })).sort(byPriority);
 }
 
 async function notify(route, scope, ownerId, tabId) {
@@ -106,6 +137,12 @@ export async function runMemo(index, route, name, args, { readImage, grant, tabI
     return { items, nextOffset: offset + items.length < found.length ? offset + items.length : null };
   }
   if (!memo) throw new Error('备忘录不存在或已被删除。');
+  if (name === 'place') {
+    place(memo, route.id, args.placement);
+    await store.set({ [key]: memos });
+    await notify(route, 'page', route.id, tabId);
+    return;
+  }
   const current = memo.entries.at(-1);
   const needsRevision = name === 'update_memo' || name === 'delete_memo' || (grant && name === 'get_memo_image');
   if (needsRevision && revision !== memo.entries.length) throw new Error('备忘录已变化，请重新读取。');
@@ -141,12 +178,13 @@ export async function runMemo(index, route, name, args, { readImage, grant, tabI
       imageIds: await prepareImages({ images: args.images, keepImageIds }, current, extra)
     };
     if (!validMemoEntry(entry)) throw new Error('请填写标题、正文或添加图片。标题最多 120 字，正文最多 10000 字。');
-    if (current && entry.title === current.title && entry.body === current.body && entry.pinned === current.pinned &&
-      entry.imageIds.join() === current.imageIds.join() && entry.threadIds.join() === current.threadIds.join()) {
-      throw new Error('备忘录内容没有变化。');
-    }
+    const unchanged = current && entry.title === current.title && entry.body === current.body && entry.pinned === current.pinned &&
+      entry.imageIds.join() === current.imageIds.join() && entry.threadIds.join() === current.threadIds.join();
+    const placement = !grant && args.placement;
+    if (unchanged && !placement) throw new Error('备忘录内容没有变化。');
     if (!current) memos.push(memo);
-    memo.entries.push(entry);
+    if ((!current && prototype) || placement) place(memo, route.id, placement || {});
+    if (!unchanged) memo.entries.push(entry);
     await store.set({ [key]: memos, ...extra });
     if (!grant && args.fromEditor) await store.remove([draftKey, draftImages]);
     await notify(route, scope, ownerId, tabId);

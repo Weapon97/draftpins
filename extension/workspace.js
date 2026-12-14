@@ -50,7 +50,7 @@
   const areaPath = 'M9 3H5a2 2 0 0 0-2 2v4M15 3h4a2 2 0 0 1 2 2v4M21 15v4a2 2 0 0 1-2 2h-4M9 21H5a2 2 0 0 1-2-2v-4';
   const pencilPath = 'M15 5l4 4M4 16 16.5 3.5a2.83 2.83 0 0 1 4 4L8 20l-5 1z';
   let writeButton, listButton, listLabel, listCount, eyeButton, returnButton, pickHint, pickCancel;
-  let memos, memoButton, memoCount;
+  let memos, memoButton, memoCount, stickyButton, stickyLayer;
   let grip, previousButton, nextButton, reviewButton, movingToolbar;
   let markersHidden = false;
   const eyePath = 'M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z';
@@ -200,6 +200,7 @@
 
   function resetPage() {
     generation++;
+    memos?.destroy();
     memos = null;
     threadQuery = '';
     filterColor = '';
@@ -231,6 +232,7 @@
     if (!host) return;
     launcher.querySelector('.jump-hint')?.remove();
     pins.replaceChildren();
+    stickyLayer.replaceChildren();
     composer.replaceChildren();
     card.replaceChildren();
     card.hidden = marquee.hidden = true;
@@ -274,11 +276,17 @@
     if (!memos) {
       memoCount.textContent = '';
       memos = globalThis.prototypeNotesMemos({
-        el, button, send, imageEditor, imageTile, clock, listTime, hasPrototype: Boolean(page.prototypeId),
+        el, button, iconButton, send, imageEditor, imageTile, clock, listTime, hasPrototype: Boolean(page.prototypeId),
+        stickyLayer, schedule, startPlace, showDrawer: openMemos, inModal: () => Boolean(modal),
+        showPage() {
+          markersHidden = false;
+          closeDrawer();
+        },
         isCurrent: () => active === generation,
         onIndex(count) {
           memoCount.textContent = count ? ' ' + count : '';
           memoCount.hidden = !count;
+          updateEye();
           placeToolbar();
           for (const slot of shadow.querySelectorAll('.memo-backlinks')) {
             memos.backlinks(slot, slot.dataset.thread, openMemos);
@@ -485,7 +493,18 @@
     outline = el('div', 'focus-mark');
     outline.hidden = true;
     marquee = el('div', 'marquee');
-    marquee.addEventListener('pointerdown', beginArea);
+    marquee.addEventListener('pointerdown', event => {
+      if (!pick?.memo) return beginArea(event);
+      event.preventDefault();
+    });
+    marquee.addEventListener('click', event => {
+      if (!pick?.memo) return;
+      const place = pick.memo;
+      pick = null;
+      markersHidden = false;
+      closeDrawer();
+      place(anchors.stickyPoint(event.clientX, event.clientY, host));
+    });
     for (const corner of ['nw', 'ne', 'sw', 'se']) {
       const handle = el('span', 'handle ' + corner);
       handle.addEventListener('pointerdown', event => beginArea(event, corner));
@@ -518,6 +537,10 @@
     memoButton.setAttribute('aria-label', '备忘录');
     memoCount = el('span', 'memo-count');
     memoButton.append(memoCount);
+    stickyButton = toolbarButton('贴便签', 'M5 3h14a2 2 0 0 1 2 2v10l-6 6H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM15 21v-6h6M7 10h8M11 6v8',
+      () => startPlace(memos.newSticky));
+    stickyButton.classList.add('sticky-button');
+    stickyLayer = el('div', 'sticky-layer');
     previousButton = iconButton('上一条批注', 'M15 5l-7 7 7 7', () => stepThread(-1));
     nextButton = iconButton('下一条批注', 'M9 5l7 7-7 7', () => stepThread(1));
     reviewButton = button('', () => {
@@ -547,7 +570,7 @@
     linkHint = el('span');
     pickLink = button('选择位置', () => startPick(), 'launcher-action primary');
     linkBar.append(iconFor(chainPath), linkHint, pickLink, button('取消', cancelLink, 'launcher-action'));
-    launcher.append(grip, writeButton, previousButton, listButton, nextButton, memoButton, reviewButton, eyeButton, returnButton, picker, linkBar);
+    launcher.append(grip, writeButton, previousButton, listButton, nextButton, stickyButton, memoButton, reviewButton, eyeButton, returnButton, picker, linkBar);
     composer = el('section', 'composer');
     composer.setAttribute('aria-label', '新批注');
     status = el('div', 'status');
@@ -556,7 +579,7 @@
     preview.id = 'pin-preview';
     preview.setAttribute('role', 'tooltip');
     preview.hidden = true;
-    ui.append(outline, pins, preview, drawer, banner, marquee, launcher, composer, card);
+    ui.append(outline, pins, preview, drawer, banner, marquee, launcher, composer, card, stickyLayer);
     const resize = new ResizeObserver(() => schedule());
     resize.observe(card);
     resize.observe(composer);
@@ -665,6 +688,7 @@
       if (runResolve) resolveAll();
       if (changedLayer) render();
       placeToolbar();
+      memos?.position();
       positionPins();
     });
   }
@@ -1036,6 +1060,17 @@
     } catch (error) { linkHint.textContent = error.message; }
   }
 
+  function startPlace(memo) {
+    if (syncLayer()) render();
+    if (modal) return;
+    pick = { memo };
+    highlight = null;
+    drawOutline(null);
+    pickHint.textContent = '在页面上点一下，贴便签';
+    render();
+    pickCancel.focus({ preventScroll: true });
+  }
+
   function startPick(move = false) {
     if (!version) return;
     if (syncLayer() && move) {
@@ -1135,7 +1170,7 @@
 
   function onHover(event) {
     if (drag?.id === event.pointerId) return drawOutline(dragBox(event), null, true);
-    if (!pick || pick.area || pick.pointer || !outside(event) || !(event.target instanceof Element)) return;
+    if (!pick || pick.area || pick.memo || pick.pointer || !outside(event) || !(event.target instanceof Element)) return;
     const anchor = inLayer(event.target) ? anchors.identify(event.target, modal) : null;
     const target = anchor ? anchors.elementMatch(anchor, modal) : null;
     drawOutline(target?.rect?.() ?? null);
@@ -1145,7 +1180,7 @@
 
   function onPickDown(event) {
     const target = event.target;
-    if (!pick || pick.area || !outside(event) || event.button !== 0 || !event.isPrimary || !(target instanceof Element)) return;
+    if (!pick || pick.area || pick.memo || !outside(event) || event.button !== 0 || !event.isPrimary || !(target instanceof Element)) return;
     // Pickers often open on pointerdown, mousedown or focus, before click.
     // Cancel the native press on controls, but keep native text selection elsewhere.
     if (target.closest(pickControls) || target.hasAttribute('tabindex')) event.preventDefault();
@@ -1210,6 +1245,7 @@
     if (!(event.target instanceof Element)) return;
     event.preventDefault();
     event.stopImmediatePropagation();
+    if (pick.memo) return;
     if (!inLayer(event.target) || (modal?.matches('dialog:modal') && event.target === modal &&
       ![...modal.getClientRects()].some(rect => event.clientX >= rect.left && event.clientX <= rect.right &&
         event.clientY >= rect.top && event.clientY <= rect.bottom))) {
@@ -1241,7 +1277,7 @@
     }
     if (event.key === 'Escape' && previewPin) { hidePreview(); return; }
     if (!((event.key === 'Escape' && (pick || compose)) ||
-      (event.key === 'Enter' && pick && !pick.area && !window.getSelection()?.isCollapsed))) return;
+      (event.key === 'Enter' && pick && !pick.area && !pick.memo && !window.getSelection()?.isCollapsed))) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     if (event.key === 'Enter') chooseQuote();
@@ -1458,9 +1494,19 @@
     placeToolbar();
   }
 
+  function updateEye() {
+    eyeButton.title = (markersHidden ? '显示数字标记' : '隐藏数字标记') + (memoCount.textContent ? '和便签' : '');
+    eyeButton.setAttribute('aria-label', eyeButton.title);
+    eyeButton.querySelector('path').setAttribute('d', markersHidden ? eyeOffPath : eyePath);
+  }
+
   function showSurfaces() {
     drag = null;
-    marquee.hidden = !pick?.area;
+    marquee.hidden = !pick?.area && !pick?.memo;
+    marquee.classList.toggle('placing-sticky', Boolean(pick?.memo));
+    areaButton.hidden = Boolean(pick?.memo);
+    stickyButton.hidden = Boolean(pick || revealing || linking || modal);
+    memos?.visible(!panel && !markersHidden && !modal && !pick && !compose && !revealing && !linking);
     card.hidden = !panel || view !== 'card' || Boolean(pick || compose || revealing);
     drawer.hidden = !panel || view === 'card' || Boolean(pick || compose || revealing);
     launcher.hidden = Boolean(compose || (panel && view !== 'card' && !revealing && !pick));
@@ -1473,9 +1519,7 @@
     }
     writeButton.hidden = listButton.hidden = memoButton.hidden = eyeButton.hidden = Boolean(pick || revealing || linking);
     grip.hidden = Boolean(pick || revealing || linking);
-    eyeButton.title = markersHidden ? '显示数字标记' : '隐藏数字标记';
-    eyeButton.setAttribute('aria-label', eyeButton.title);
-    eyeButton.querySelector('path').setAttribute('d', markersHidden ? eyeOffPath : eyePath);
+    updateEye();
     returnButton.hidden = !revealing || Boolean(pick);
     writeButton.disabled = Boolean(refreshing);
     picker.hidden = !pick;
@@ -2020,6 +2064,7 @@
   }
 
   function imageEditor(form, body, submit, actions, { replyTo, current, memo } = {}) {
+    const showIssue = memo?.showIssue ?? setIssue;
     const picker = el('input');
     picker.type = 'file';
     picker.multiple = true;
@@ -2059,7 +2104,7 @@
         const data = item.data ?? (memo ? memo.read(item.id) : readMessageImage(threadId, item.id));
         tray.append(imageTile(data, index, () => {
           images.splice(index, 1);
-          setIssue('');
+          showIssue('');
           renderTray();
           body.focus();
         }));
@@ -2069,9 +2114,9 @@
     }
     function attach(files) {
       if (body.disabled || !files.length) return;
-      if (images.length + files.length > 9) return setIssue('每条消息最多添加 9 张图片。');
+      if (images.length + files.length > 9) return showIssue('每条消息最多添加 9 张图片。');
       if (files.some(file => !picker.accept.split(',').includes(file.type) || file.size > 5 * 1024 * 1024)) {
-        return setIssue('请添加不超过 5 MB 的 PNG、JPEG 或 WebP 图片。');
+        return showIssue('请添加不超过 5 MB 的 PNG、JPEG 或 WebP 图片。');
       }
       for (const file of files) {
         const data = new Promise((resolve, reject) => {
@@ -2082,7 +2127,7 @@
         });
         images.push({ data });
       }
-      setIssue('');
+      showIssue('');
       renderTray();
       body.focus({ preventScroll: true });
     }

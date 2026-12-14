@@ -396,7 +396,10 @@ test('DraftPins: stdio MCP 与真实插件的授权、双向批注和撤销', { 
     const until = performance.now() + 3000;
     while (!this.querySelector('.memo-body input:checked') && performance.now() < until) await new Promise(requestAnimationFrame);
     if (!this.querySelector('.memo-body input:checked')) throw new Error('备忘录待办没有同步');
-    this.querySelector('.memo-body input').click();
+    this.querySelector('.drawer .close').click();
+    const task = this.querySelector('.sticky .memo-body input');
+    if (!task?.checked || !task.getClientRects().length) throw new Error('Agent 修改未显示在页面便签上');
+    task.click();
   });
   const userMemo = await read('get_memo', memo);
   assert.equal(userMemo.author, 'user');

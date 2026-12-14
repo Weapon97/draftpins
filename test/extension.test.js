@@ -410,7 +410,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   });
   const normalDock = await dockState();
   assert.deepEqual([normalDock.center, normalDock.bottom, normalDock.labels],
-    [360, 22, ['移动工具栏', '写批注', '本页批注 1', '备忘录', '隐藏数字标记']], '本页批注按对话计数，回复不单独计数');
+    [360, 22, ['移动工具栏', '写批注', '本页批注 1', '贴便签', '备忘录', '隐藏数字标记']], '本页批注按对话计数，回复不单独计数');
   await press('隐藏数字标记', '.launcher button');
   assert.ok(await ui(function () {
     return !this.querySelector('.pin:not([hidden])') && this.querySelector('.pin-preview').hidden &&
@@ -1935,4 +1935,101 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   const afterMemoDelete = await updatedWorker.evaluate(() => chrome.storage.local.get(null));
   assert.ok(!afterMemoDelete['attachment:' + historic]);
   assert.equal(afterMemoDelete['page:' + existingEntry.id].threads[0].number, 6);
+
+  // Positioning a memo is a view change, not a revision to its contents.
+  await press('关闭', '.drawer button');
+  await press('贴便签', '.launcher button');
+  await page.keyboard.press('Escape');
+  await press('贴便签', '.launcher button');
+  const menu = await page.locator('#orders').boundingBox();
+  await page.mouse.click(menu.x + 6, menu.y + 6);
+  await until(() => ui(function () { return this.activeElement?.matches('.sticky-editor textarea'); }), '没有在点击位置打开便签');
+  assert.equal(page.url(), base + '/expenses/', '贴便签不能触发原页面的菜单');
+  await page.keyboard.insertText('提交后要显示**审批结果**。\n- [ ] 增加审批进度入口');
+  await press('薄荷绿', '.sticky-editor button');
+  await press('保存便签');
+  const green = '.sticky[data-color=green]';
+  const stickyBox = () => ui(function (selector) {
+    const note = this.querySelector(selector + ':not(.sticky-editor)');
+    if (note?.getClientRects().length) return note.getBoundingClientRect().toJSON();
+  }, green);
+  const startNote = await until(stickyBox, '未在原型上显示便签');
+  const grip = await ui(function (selector) {
+    return this.querySelector(selector + ' .sticky-grip').getBoundingClientRect().toJSON();
+  }, green);
+  await page.mouse.move(grip.x + 8, grip.y + 12);
+  await page.mouse.down();
+  await page.mouse.move(368 + 8 + grip.x - startNote.x, 234 + 12 + grip.y - startNote.y, { steps: 6 });
+  await page.mouse.up();
+  await until(async () => {
+    const box = await stickyBox();
+    return box && Math.abs(box.x - 368) < 2 && Math.abs(box.y - 234) < 2;
+  }, '拖动便签后位置不正确');
+  await press('收起便签', green + ' button');
+  await until(async () => (await stickyBox())?.height < 50, '未收起便签');
+  await page.reload();
+  const restoredPaper = await until(stickyBox, '刷新后便签丢失');
+  assert.ok(restoredPaper.height < 50 && Math.abs(restoredPaper.x - 368) < 2 && Math.abs(restoredPaper.y - 234) < 2);
+  await press('展开便签', green + ' button');
+  await press('编辑便签', green + ' button');
+  await until(() => ui(function () { return this.activeElement?.matches('.sticky-editor textarea'); }), '不能就地编辑便签');
+  await ui(function () { this.querySelector('.sticky-editor .memo-title').focus(); });
+  await page.keyboard.insertText('提交反馈');
+  await page.screenshot({ path: fileURLToPath(new URL('../test-results/sticky-edit.png', import.meta.url)),
+    clip: await ui(function () { return this.querySelector('.sticky-editor').getBoundingClientRect().toJSON(); }) });
+  await press('保存便签');
+  await show('提交反馈');
+  await page.mouse.move(25, 25);
+  await page.screenshot({ path: fileURLToPath(new URL('../test-results/sticky-preview.png', import.meta.url)), scale: 'css' });
+  await page.evaluate(() => { document.body.style.height = '2000px'; window.scrollTo(0, 160); });
+  await until(async () => Math.abs((await stickyBox())?.y - 74) < 2, '便签没有跟随页面滚动');
+  await press('隐藏数字标记和便签', '.launcher button');
+  assert.ok(!(await stickyBox()));
+  await press('显示数字标记和便签', '.launcher button');
+  await press('在备忘录中查看', green + ' button');
+  await show('修改记录 · 1');
+  await press('从本页取下');
+  await press('贴到本页');
+  await page.mouse.click(300, 240);
+  await until(async () => Math.abs((await stickyBox())?.y - 240) < 2, '重新贴上后位置不正确');
+  const stickyBackup = exportBackup(await updatedWorker.evaluate(() => chrome.storage.local.get(null)));
+  const stickyMemo = stickyBackup.memos.find(item => item.scope === 'page');
+  assert.equal(stickyMemo.entries.length, 2);
+  assert.equal(stickyMemo.placements[0].y, 400);
+  assert.deepEqual(exportBackup(restoreBackup(stickyBackup)).memos, stickyBackup.memos);
+  assert.throws(() => restoreBackup({ ...stickyBackup, memos: [{ ...stickyMemo, placements: [{ pageId: 'invalid' }] }] }), /备份/);
+
+  // A prototype can scroll its content independently of the browser window.
+  await page.evaluate(() => {
+    const sheet = document.createElement('div');
+    sheet.id = 'scrolling-form';
+    sheet.style.cssText = 'position:fixed;top:120px;left:150px;width:550px;height:440px;overflow:auto';
+    sheet.innerHTML = '<div style="height:1800px">费用明细</div>';
+    document.body.append(sheet);
+  });
+  await press('在备忘录中查看', green + ' button');
+  await press('换个位置');
+  await page.mouse.click(260, 280);
+  await until(async () => Math.abs((await stickyBox())?.y - 280) < 2, '便签未贴到独立滚动区域');
+  await page.locator('#scrolling-form').evaluate(node => node.scrollTop = 100);
+  await until(async () => Math.abs((await stickyBox())?.y - 180) < 2, '未跟随独立区域滚动');
+  await page.locator('#scrolling-form').evaluate(node => node.scrollTop = 650);
+  await until(() => ui(function (selector) {
+    return getComputedStyle(this.querySelector(selector)).visibility === 'hidden';
+  }, green), '滚出容器后便签仍然悬浮');
+  await press('备忘录', '.launcher button');
+  await press('定位便签', '.sticky-tools button');
+  await until(() => ui(function (selector) {
+    return this.querySelector(selector).checkVisibility({ checkVisibilityCSS: true });
+  }, green), '定位便签时未恢复滚动区域');
+  await press('编辑便签', green + ' button');
+  await press('雾蓝', '.sticky-editor button');
+  await press('保存便签');
+  await until(() => ui(function () {
+    return this.querySelector('.sticky[data-color=blue]:not(.sticky-editor) h2')?.textContent === '提交反馈';
+  }), '只更换颜色也应能保存');
+  const styledMemo = exportBackup(await updatedWorker.evaluate(() => chrome.storage.local.get(null))).memos
+    .find(item => item.scope === 'page');
+  assert.equal(styledMemo.entries.length, 2);
+  assert.ok(styledMemo.placements[0].scroll.selector);
 });

@@ -196,6 +196,15 @@
       if (r.left <= box.left && r.top <= box.top && r.right >= box.right && r.bottom >= box.bottom) break;
       node = node.parentElement;
     }
+    const base = areaBase(node);
+    return {
+      kind: 'area', description: '框选区域', selector: pathTo(node, root),
+      x: (box.left - base.left) / base.width, y: (box.top - base.top) / base.height,
+      width: box.width / base.width, height: box.height / base.height
+    };
+  }
+
+  function pathTo(node, root) {
     const path = [];
     for (let part = node; part !== root; part = part.parentElement) {
       const tag = CSS.escape(part.localName);
@@ -212,12 +221,26 @@
       path.unshift(tag + ':nth-of-type(' + index + ')');
       if (part.parentElement === root) path.unshift(':scope');
     }
-    const base = areaBase(node);
-    return {
-      kind: 'area', description: '框选区域', selector: path.join(' > '),
-      x: (box.left - base.left) / base.width, y: (box.top - base.top) / base.height,
-      width: box.width / base.width, height: box.height / base.height
-    };
+    return path.join(' > ');
+  }
+
+  // Stick to the scrollable sheet rather than a field or a virtualized table row.
+  function stickyPoint(x, y, host) {
+    const point = { x: x + scrollX, y: y + scrollY, scroll: null };
+    const root = document.documentElement;
+    let node = document.elementsFromPoint(x, y).find(item => item !== host);
+    for (; node && node !== root && node !== document.body; node = node.parentElement) {
+      if (node.matches('input,textarea,select')) continue;
+      const style = getComputedStyle(node);
+      if ((node.scrollHeight > node.clientHeight && /auto|scroll/.test(style.overflowY)) ||
+          (node.scrollWidth > node.clientWidth && /auto|scroll/.test(style.overflowX))) {
+        const base = areaBase(node);
+        point.scroll = { selector: pathTo(node, root), x: x - base.left, y: y - base.top };
+        break;
+      }
+      if (style.position === 'fixed') break;
+    }
+    return point;
   }
 
   function areaBase(node) {
@@ -270,6 +293,7 @@
     if (!visible(node)) return { reason: 'hidden' };
     const rect = () => {
       const base = areaBase(node);
+      if (anchor.kind === 'point') return new DOMRect(base.left + anchor.x, base.top + anchor.y, 1, 1);
       return new DOMRect(base.left + anchor.x * base.width, base.top + anchor.y * base.height,
         anchor.width * base.width, anchor.height * base.height);
     };
@@ -294,5 +318,5 @@
   }
 
   globalThis.prototypeNotesAnchors = { label, identify, textIndex, quoteFrom, quoteMatch, elementMatch, visibleAt,
-    areaFrom, areaMatch, layerIdentity, modalBoundary };
+    areaFrom, areaMatch, stickyPoint, layerIdentity, modalBoundary };
 })();

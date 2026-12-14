@@ -1,5 +1,6 @@
 globalThis.prototypeNotesMemos = function ({
-  el, button, send, imageEditor, imageTile, clock, listTime, isCurrent, onIndex, onJump, hasPrototype
+  el, button, iconButton, send, imageEditor, imageTile, clock, listTime, isCurrent, onIndex, onJump, hasPrototype,
+  stickyLayer, schedule, startPlace, showDrawer, showPage, inModal
 }) {
   const root = el('section', 'memo-panel');
   const notice = el('div', 'memo-notice');
@@ -12,12 +13,31 @@ globalThis.prototypeNotesMemos = function ({
   const ref = ({ scope, memoId, revision }) => ({ scope, memoId, revision });
   const call = (action, args) => send('memo', { action, ...args });
   const report = error => { notice.textContent = error.message; };
+  const readImage = (item, index) => call('get_memo_image', { ...ref(item), index: index + 1 });
+  async function place(item, placement) {
+    await call('place', { ...ref(item), placement });
+    if (isCurrent()) await refresh();
+  }
+  const notes = globalThis.prototypeNotesStickies({
+    layer: stickyLayer, el, button, iconButton, label, markdown, imageTile, readImage, schedule,
+    onEdit: edit, onPlace: place,
+    onDetails(item) {
+      selected = item;
+      editing = false;
+      showDrawer();
+    },
+    async onToggle(item, body) {
+      await call('update_memo', { ...ref(item), body });
+      if (isCurrent()) await refresh();
+    }
+  });
 
   async function refresh() {
     try {
       const result = await send('memo-index');
       if (!isCurrent()) return;
       items = result;
+      notes.sync(items);
       onIndex(items.length);
       if (editing) {
         if (selected && !items.some(item => item.memoId === selected.memoId && item.revision === selected.revision)) {
@@ -25,12 +45,13 @@ globalThis.prototypeNotesMemos = function ({
         }
         return;
       }
-      if (!root.isConnected) return;
+      if (!root.isConnected || !root.getClientRects().length) return;
       if (!selected) list();
       else {
         const match = items.find(item => item.memoId === selected.memoId);
         if (!match) list();
         else if (selected.revision !== match.revision) open(match);
+        else placementTools(match);
       }
     } catch (error) { if (isCurrent()) report(error); }
   }
@@ -140,7 +161,31 @@ globalThis.prototypeNotesMemos = function ({
     return section;
   }
 
-  const readImage = (item, index) => call('get_memo_image', { ...ref(item), index: index + 1 });
+  function placementTools(item) {
+    const tools = main.querySelector('.sticky-tools');
+    if (!tools || !item) return;
+    tools.replaceChildren();
+    if (inModal()) return;
+    const post = () => startPlace(async spot => {
+      try {
+        await place(item, { ...spot, hidden: false, collapsed: false });
+        if (isCurrent()) notes.reveal(item.memoId);
+      } catch (error) { showDrawer(); report(error); }
+    });
+    if (item.sticky.hidden) {
+      tools.append(button('贴到本页', post));
+      return;
+    }
+    tools.append(button('定位便签', async () => {
+      try {
+        if (item.sticky.collapsed) await place(item, { collapsed: false });
+        if (!isCurrent()) return;
+        showPage();
+        notes.reveal(item.memoId);
+      } catch (error) { report(error); }
+    }), button('换个位置', post, 'link'), button('从本页取下', () => place(item, { hidden: true }).catch(report), 'link'));
+  }
+
   function revisionContent(item, options, historical = false) {
     const section = el('article', 'memo-entry');
     if (item.title) section.append(el('h2', '', item.title));
@@ -191,7 +236,8 @@ globalThis.prototypeNotesMemos = function ({
         save('update_memo', { ...ref(memo), pinned: !memo.pinned }), 'link'),
         button('编辑', () => edit(memo)));
       bar.append(button('‹ ' + scopes[scope] + '备忘录', list, 'link'), actions);
-      replace(bar, revisionContent(memo, memo.links));
+      replace(bar, revisionContent(memo, memo.links), el('div', 'actions sticky-tools'));
+      placementTools(items.find(row => row.memoId === memo.memoId));
       if (memo.history.length) {
         const details = el('details', 'memo-history');
         details.append(el('summary', '', '修改记录 · ' + memo.history.length));
@@ -210,25 +256,40 @@ globalThis.prototypeNotesMemos = function ({
     }
   }
 
-  async function save(action, args) {
+  async function save(action, args, inline = false) {
     const ticket = sequence;
     try {
       const result = await call(action, args);
       if (!isCurrent()) return;
       if (ticket === sequence) {
-        if (result.deleted) list();
+        if (inline) leavePaper();
+        else if (result.deleted) list();
         else await open(result);
       }
       await refresh();
     } catch (error) { report(error); }
   }
 
-  async function edit(item) {
+  function leavePaper() {
+    sequence++;
+    editing = false;
+    selected = null;
+    notes.close();
+    root.prepend(notice);
+    notice.textContent = '';
+  }
+
+  async function edit(item, spot) {
     const ticket = ++sequence;
     editing = true;
+    scope = item.scope;
+    selected = item.memoId ? item : null;
     try {
+      if (spot && item.memoId) item = await call('get_memo', ref(item));
+      if (!isCurrent() || ticket !== sequence) return;
       const [draft, options] = await Promise.all([call('draft', ref(item)), call('options', { scope })]);
       if (!isCurrent() || ticket !== sequence) return;
+      if (spot && stickyLayer.hidden) { editing = false; return; }
       const value = draft ?? item;
       const stale = value.revision !== item.revision;
       const original = stale ? item.history[value.revision - 1] : item;
@@ -262,13 +323,14 @@ globalThis.prototypeNotesMemos = function ({
       }
       const status = el('span', 'meta', draft ? '已恢复草稿' : '');
       const actions = el('div', 'actions');
-      const submit = el('button', 'action primary', '保存备忘录');
+      const submit = el('button', 'action primary', spot ? '保存便签' : '保存备忘录');
       const back = () => item.memoId && items.some(row => row.memoId === item.memoId) ? open(item) : list();
       const cancel = button('放弃草稿', async () => {
         try {
           changes++;
           await call('draft', { ...ref(item), draft: null });
-          back();
+          if (spot) leavePaper();
+          else back();
         } catch (error) { report(error); }
       }, 'delete-link');
       const tools = el('div', 'actions');
@@ -283,17 +345,22 @@ globalThis.prototypeNotesMemos = function ({
       if (options.length) form.append(choices);
       form.append(actions);
       let changes = 0, ready = false;
+      let placement = item.memoId ? undefined : spot;
       function fields() {
         return { title: title.value, body: body.value, threadIds: [...choices.querySelectorAll(':checked')].map(box => box.value),
           keepImageIds: images.filter(image => image.id).map(image => image.id) };
       }
-      async function change() {
+      function updateForm() {
         const fieldsNow = fields();
         summary.textContent = '关联批注' + (fieldsNow.threadIds.length ? ' · ' + fieldsNow.threadIds.length : '');
         const pending = additions();
         const unchanged = item.memoId && !pending.length && title.value.trim() === item.title && body.value === item.body &&
           fieldsNow.keepImageIds.join() === item.imageIds.join() && fieldsNow.threadIds.join() === item.threadIds.join();
-        submit.disabled = stale || unchanged || !(title.value.trim() || body.value.trim() || images.length);
+        submit.disabled = stale || (unchanged && !placement) || !(title.value.trim() || body.value.trim() || images.length);
+        return { fieldsNow, pending };
+      }
+      async function change() {
+        const { fieldsNow, pending } = updateForm();
         if (!ready) return;
         const changeId = ++changes;
         status.textContent = '正在保存…';
@@ -314,6 +381,7 @@ globalThis.prototypeNotesMemos = function ({
       title.addEventListener('input', change);
       choices.addEventListener('change', change);
       imageEditor(form, body, submit, tools, { memo: { draft: { body: body.value, images }, change,
+        showIssue: message => { notice.textContent = message; },
         read: id => readImage({ ...ref(item), revision: value.revision }, original.imageIds.indexOf(id)) } });
       ready = true;
       form.addEventListener('submit', async event => {
@@ -324,26 +392,41 @@ globalThis.prototypeNotesMemos = function ({
           const data = await Promise.all(additions());
           if (ticket !== sequence || !isCurrent()) return;
           await save(item.memoId ? 'update_memo' : 'create_memo', {
-            ...ref(item), ...fields(), images: data, fromEditor: true, revision: value.revision
-          });
+            ...ref(item), ...fields(), images: data, fromEditor: true, revision: value.revision, placement
+          }, Boolean(spot));
         } catch (error) { report(error); }
         finally { submit.disabled = false; }
       });
-      const heading = el('div', 'line');
-      heading.append(button('‹ 返回', back, 'link'), el('strong', '', (item.memoId ? '编辑' : '新建') + ' · ' + scopes[scope]));
-      replace(heading, form);
+      if (spot) {
+        notice.textContent = '';
+        notes.compose(item, spot, form, notice, leavePaper, patch => {
+          placement = { ...placement, ...patch };
+          updateForm();
+        });
+      } else {
+        const heading = el('div', 'line');
+        heading.append(button('‹ 返回', back, 'link'), el('strong', '', (item.memoId ? '编辑' : '新建') + ' · ' + scopes[scope]));
+        replace(heading, form);
+      }
       if (stale) {
         notice.textContent = '原备忘录已更新。请先复制草稿，放弃草稿后再编辑最新版本。';
       }
-      title.focus();
-    } catch (error) { editing = false; report(error); }
+      (spot ? body : title).focus({ preventScroll: true });
+    } catch (error) {
+      editing = false;
+      if (spot && isCurrent()) showDrawer();
+      report(error);
+    }
   }
 
-  return { refresh, backlinks, mount(parent) {
-    parent.append(root);
-    if (!editing) {
+  return {
+    refresh, backlinks, visible: notes.visible, position: notes.position, destroy: notes.destroy,
+    newSticky: spot => edit({ scope: 'page', body: '' }, spot),
+    mount(parent) {
+      parent.append(root);
+      if (editing) return;
       if (selected) open(selected);
       else list();
     }
-  } };
+  };
 };

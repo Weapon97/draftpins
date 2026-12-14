@@ -1,7 +1,7 @@
 import { pageKey, pageUrl, prototypeAt, scopesOverlap, snapshotKey, webAddress } from './model.js';
 import { discussion, discussionKey, expandPage, storedPage } from './linked-threads.js';
 import { attachmentKey } from './capture.js';
-import { memoKey, validMemoEntry } from './memos.js';
+import { memoKey, stickyPlacement, validMemoEntry } from './memos.js';
 import { imageIds, isMessage } from './message-images.js';
 
 export function exportBackup({ registry: index = { projects: [], routes: [] }, ...records }) {
@@ -102,11 +102,12 @@ export function restoreBackup(backup) {
   const memoIds = new Set();
   const memos = backup.memos ?? [];
   check(Array.isArray(memos));
-  for (const { id, scope, ownerId, entries } of memos) {
+  for (const { id, scope, ownerId, entries, placements } of memos) {
     check(validId(id) && !memoIds.has(id) && Array.isArray(entries) && entries.length);
     memoIds.add(id);
     const targets = scope === 'page' ? registry.routes : scope === 'prototype' ? prototypes : [];
-    check(targets.some(target => target.id === ownerId));
+    const owner = targets.find(target => target.id === ownerId);
+    check(owner);
     const history = entries.map(({ title, body, pinned, threadIds, imageIds, at, author }) => {
       const entry = { title, body, pinned, threadIds, imageIds, at, author };
       check(validMemoEntry(entry) && threadIds.every(validId) && new Set(threadIds).size === threadIds.length);
@@ -115,7 +116,18 @@ export function restoreBackup(backup) {
       for (const image of imageIds) attachment(image, 'memo:' + scope + ':' + id);
       return entry;
     });
-    (records[memoKey(scope, ownerId)] ??= []).push({ id, entries: history });
+    const memo = { id, entries: history };
+    if (placements !== undefined) {
+      const seen = new Set();
+      check(Array.isArray(placements));
+      memo.placements = placements.map(position => {
+        const route = registry.routes.find(item => item.id === position?.pageId);
+        check(route && !seen.has(route.id) && (scope === 'page' ? route === owner : prototypeAt(registry, route.url) === owner));
+        seen.add(route.id);
+        return stickyPlacement(position);
+      });
+    }
+    (records[memoKey(scope, ownerId)] ??= []).push(memo);
   }
   return records;
 }
