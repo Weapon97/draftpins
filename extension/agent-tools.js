@@ -37,6 +37,16 @@ function summary(page, thread, full = false) {
   };
 }
 
+function canDeleteComment(grant, thread) {
+  const [first] = thread.records;
+  // A move is a separate record, and linked discussions keep positions even
+  // after being reduced to one page. Neither is an untouched standalone pin.
+  return Boolean(grant.write && grant.agentId && first.agentId === grant.agentId &&
+    first.kind === 'create' && isMessage(first) && !first.edits?.some(edit => edit.agentId !== grant.agentId) &&
+    thread.records.length === 1 && !thread.positions && !thread.pinColor &&
+    !thread.resolution && !thread.solutions?.length && !thread.resolutionHistory?.length);
+}
+
 function conversation(page, thread, offset) {
   const messages = thread.records.filter(isMessage);
   const result = slice(messages, offset);
@@ -159,7 +169,7 @@ async function liveTarget(route, name, args, grant) {
   return { ...view, tabState, tabId: tab.id };
 }
 
-export async function runTool(grant, name, args, index, { getPage, recordMessage, locationImage, readImage }) {
+export async function runTool(grant, name, args, index, { getPage, recordMessage, deleteThread, locationImage, readImage }) {
   if (name === 'open_tab') return openTab(grant, args.url);
   if (name === 'close_tab') return closeTab(grant, args.tabId);
   // Resolve membership on every request: moving a page must revoke the old group's access.
@@ -169,6 +179,7 @@ export async function runTool(grant, name, args, index, { getPage, recordMessage
     const ids = new Set(routes.map(route => route.projectId));
     return { projects: grant.all ? index.projects : index.projects.filter(item => ids.has(item.id)),
       memos: grant.memos ?? 'off', deleteOwnMemos: grant.deleteOwnMemos === true,
+      deleteOwnComments: Boolean(grant.write && grant.agentId),
       scope: grant.all ? 'all' : grant.pageId ? 'page' : 'project', write: grant.write,
       background: grant.background === true, tabs: true, interactions: Boolean(grant.live && grant.background && grant.write),
       screenshots: grant.photos, messageImages: grant.images === true, live: grant.live === true };
@@ -257,6 +268,7 @@ export async function runTool(grant, name, args, index, { getPage, recordMessage
   if (!creating && !thread) throw new Error('找不到这条批注。');
   if (name === 'get_comment') {
     const result = visible(conversation(page, thread, args.offset));
+    result.canDelete = canDeleteComment(grant, thread);
     if (memoScopes(index, route, grant).length) {
       result.memos = (await memoIndex(index, route, grant)).filter(item => item.threadIds.includes(thread.id))
         .map(({ memoId, scope, title, revision }) => ({ memoId, scope, title, revision }));
@@ -278,6 +290,17 @@ export async function runTool(grant, name, args, index, { getPage, recordMessage
   }
   if (!grant.write) throw new Error('当前仅允许读取。');
   if (!version || args.version !== version) throw new Error('页面版本已变化或尚未读取，请重新确认版本。');
+  if (name === 'delete_comment') {
+    if (!canDeleteComment(grant, thread)) {
+      throw new Error('只能删除由 Agent 创建、未经用户修改、无回复、无跨页关联和解决记录的批注。');
+    }
+    const [first] = thread.records;
+    if (first.at !== args.at || (first.edits?.length ?? 0) !== args.revision) {
+      throw new Error('批注已变化，请用 get_comment 重新核对。');
+    }
+    await deleteThread(page, thread);
+    return { pageId: page.id, number: thread.number, deleted: true };
+  }
   const { images, ...targetArgs } = args;
   const message = { version, body: args.body, images, threadId: thread?.id };
   if (creating) {

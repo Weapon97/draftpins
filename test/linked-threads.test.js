@@ -44,3 +44,27 @@ test('MCP 跨页搜索按对话去重，单页授权只返回本页位置和附�
   assert.deepEqual(comment.locations.map(item => item.pageId), [target.id]);
   assert.doesNotMatch(JSON.stringify(comment), /orders|提交订单/);
 });
+
+test('MCP 删除不能越过人工编辑、关联位置或解决记录', async () => {
+  const grant = { projectId: 'team', write: true, agentId: 'local' };
+  const args = { pageId: routes[0].id, number: 1, version: 3, at: '2026-12-01', revision: 1 };
+  const first = { kind: 'create', at: args.at, body: '需要校验吗？', agentId: 'local',
+    anchor: { description: '提交订单' }, edits: [{ body: '需要二次校验吗？', agentId: 'local' }] };
+  const thread = { id: 'rule', number: 1, records: [first] };
+  const page = { ...routes[0], visits: [{ to: 3 }], threads: [thread] };
+  const tools = { getPage: async () => page };
+  const remove = () => runTool(grant, 'delete_comment', args, { routes }, tools);
+  for (const change of [
+    { records: [{ ...first, edits: [{ body: '已人工调整' }] }] },
+    { positions: [first], locations: [{ pageId: page.id }] },
+    { resolution: { version: 3 } },
+    { solutions: [{ body: '先校验' }] },
+    { resolutionHistory: [{ reopened: { version: 3 } }] }
+  ]) {
+    page.threads = [{ ...thread, ...change }];
+    await assert.rejects(remove(), /只能删除/);
+  }
+  page.threads = [thread];
+  grant.write = false;
+  await assert.rejects(remove(), /仅允许读取/);
+});

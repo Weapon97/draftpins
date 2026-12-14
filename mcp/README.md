@@ -163,6 +163,26 @@ await client.callTool({
 - `get_memo_image`：传 `memoId`、`revision` 和从 1 开始的 `index`，读取当前修订的一张 WebP。
 - `delete_memo`：仅在用户明确要求且备忘录由 Agent 创建、用户从未修改过时，传 `memoId` 和最新的 `revision`，永久删除该备忘录、历史和图片。关联批注保留。遇到修订冲突，先重读最新内容再决定是否继续。
 
+## 删除批注
+
+例如：「删除订单详情页上 Agent 重复写的 #12，保留 #8。」扩展和 MCP 均需 0.8.2 或更新版本。无需打开目标网页。
+
+仅在用户明确要求删除时，用 `get_comment` 核对页面、编号和内容。`canDelete: true` 表示这条批注由本机 Agent 创建，没有人工改写、移动、改色、回复、跨页关联或解决记录。多个本机客户端共享 Agent 身份。其他批注和单条回复请在插件中处理。
+
+```js
+const result = await client.callTool({ name: 'get_comment', arguments: { pageId, number: 12 } });
+const thread = JSON.parse(result.content[0].text);
+if (thread.canDelete) {
+  const { at, revision } = thread.messages[0];
+  await client.callTool({
+    name: 'delete_comment',
+    arguments: { pageId, number: thread.number, version: thread.version, at, revision }
+  });
+}
+```
+
+成功时返回 `{ pageId, number, deleted: true }`。删除会永久移除该批注、修改历史、位置截图和附图，保留关联备忘录。其他批注不改号。若页面版本或对话已变化，先重新读取并核对，不要自动重试。
+
 ## 给批注加图
 
 - **写入**：三种新建批注工具、`reply_comment` 和 `update_comment` 都接受 `images` 数组。每项为 `data:image/png;base64,…` 形式的完整数据 URL，也支持 `image/jpeg` 和 `image/webp`，不读取文件路径或外部链接。单张原图最多 5 MB，每条消息合计最多 9 张。新建和回复可不传 `body`，只发图片。
@@ -189,4 +209,4 @@ await client.callTool({
 - 用 `get_comment` 的 `solutions` 读取当前所有方案及各自的版本、时间和原回复引用（如有）。重新打开不会清空方案。`search_comments` 也会匹配历史文字，整理需求时请区分当前方案和 `resolutionHistory` 中的撤销、重新打开记录。
 - 实时截图不写入批注或备份；客户端可能按其设置将读取的内容发送给模型，请先收起敏感内容。
 - 后台查看仅限已加入 DraftPins 的普通标签页，不访问隐身窗口。回复已有批注无需打开页面。
-- Agent 只能编辑由 Agent 创建且未经你改写的首条批注，不能删除消息。
+- Agent 只能编辑由 Agent 创建且未经你改写的首条批注。[删除批注](#删除批注)还要求没有回复、跨页关联或解决记录。

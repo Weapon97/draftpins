@@ -32,6 +32,7 @@ watchAgentTabs(enqueue);
 const agentStatus = agentLink(enqueue, async (grant, name, args) => {
   const index = await registry();
   return runTool(grant, name, args, index, { getPage, locationImage, readImage,
+    deleteThread: (page, thread) => deleteThread(index, page, thread, null, 1),
     recordMessage: (page, message, agentId) => recordMessage(page, message, index, null, agentId) });
 });
 
@@ -313,51 +314,35 @@ async function dispatch(message, sender) {
     return changed;
   }
   if (message.type === 'delete-thread' || message.type === 'delete-message') {
-    const position = page.threads.findIndex(thread => thread.id === message.threadId);
-    if (position === -1) throw new Error('这条批注已不存在。');
-    const thread = page.threads[position];
-    let removeThread = message.type === 'delete-thread';
-    const removedImages = imageIds(thread.records);
-    if (!removeThread) {
-      // Records predate message IDs. Reject ambiguous or stale confirmations.
-      const messages = thread.records.filter(isMessage);
-      const matches = messages.filter(item => item.at === message.at);
-      if (matches.length !== 1 || (matches[0].edits?.length ?? 0) !== message.revision ||
-          (messages.length === 1) !== message.last) {
-        throw new Error('对话已变化，请刷新页面后重新确认。');
-      }
-      const [item] = matches;
-      removeThread = messages.length === 1;
-      if (item === thread.records[0]) {
-        // The initial anchor, version and timestamp also describe the original attachment.
-        delete item.body;
-        delete item.imageIds;
-        delete item.edits;
-      } else {
-        thread.records.splice(thread.records.indexOf(item), 1);
-      }
+    const thread = page.threads.find(item => item.id === message.threadId);
+    if (!thread) throw new Error('这条批注已不存在。');
+    if (message.type === 'delete-thread') {
+      return deleteThread(index, page, thread, sender.tab.id, message.locationCount);
     }
-    if (!removeThread) {
-      await saveThread(index, page, thread, sender.tab.id);
-      for (const id of imageIds(thread.records)) removedImages.delete(id);
-      if (removedImages.size) await store.remove([...removedImages].map(attachmentKey));
-      return thread;
+    // Records predate message IDs. Reject ambiguous or stale confirmations.
+    const messages = thread.records.filter(isMessage);
+    const matches = messages.filter(item => item.at === message.at);
+    if (matches.length !== 1 || (matches[0].edits?.length ?? 0) !== message.revision ||
+        (messages.length === 1) !== message.last) {
+      throw new Error('对话已变化，请刷新页面后重新确认。');
     }
-    const ids = affectedPages(page, thread);
-    if (ids.length !== message.locationCount) throw new Error('关联页面已变化，请重新确认删除。');
-    const updates = await store.get(ids.map(pageKey));
-    const remove = [...removedImages].map(attachmentKey);
-    if (thread.positions) remove.push(discussionKey(thread.id));
-    for (const saved of Object.values(updates)) {
-      const local = saved.threads.find(item => item.id === thread.id);
-      if (local.attachmentId) remove.push(attachmentKey(local.attachmentId));
-      if (!prototype) saved.lastThreadNumber = Math.max(saved.lastThreadNumber ?? 0, local.number);
-      removePosition(saved, thread.id);
+    if (messages.length === 1) {
+      return deleteThread(index, page, thread, sender.tab.id, message.locationCount);
     }
-    await store.set(updates);
-    if (remove.length) await store.remove(remove);
-    await notify(index, ids, thread.id, sender.tab.id, ids);
-    return null;
+    const [item] = matches;
+    const removedImages = imageIds([item]);
+    if (item === thread.records[0]) {
+      // The initial anchor, version and timestamp also describe the original attachment.
+      delete item.body;
+      delete item.imageIds;
+      delete item.edits;
+    } else {
+      thread.records.splice(thread.records.indexOf(item), 1);
+    }
+    await saveThread(index, page, thread, sender.tab.id);
+    for (const id of imageIds(thread.records)) removedImages.delete(id);
+    if (removedImages.size) await store.remove([...removedImages].map(attachmentKey));
+    return thread;
   }
   if (message.type === 'location-image') return locationImage(page, message.threadId);
   if (message.type === 'set-pin-color') {
@@ -425,6 +410,24 @@ async function firstComment(index, route, url, tab, message) {
   if (result.isNew) extra[snapshotKey(page.id, result.version)] = source;
   if (result.transition?.from) result.transition.review = page.threads.length ? null : [];
   return recordMessage(page, { ...message, version: result.version }, index, tab.id, null, extra);
+}
+
+async function deleteThread(index, page, thread, except, locationCount) {
+  const ids = affectedPages(page, thread);
+  if (ids.length !== locationCount) throw new Error('关联页面已变化，请重新确认删除。');
+  const updates = await store.get(ids.map(pageKey));
+  const remove = [...imageIds(thread.records)].map(attachmentKey);
+  if (thread.positions) remove.push(discussionKey(thread.id));
+  for (const saved of Object.values(updates)) {
+    const local = saved.threads.find(item => item.id === thread.id);
+    if (local.attachmentId) remove.push(attachmentKey(local.attachmentId));
+    if (!page.prototypeId) saved.lastThreadNumber = Math.max(saved.lastThreadNumber ?? 0, local.number);
+    removePosition(saved, thread.id);
+  }
+  await store.set(updates);
+  if (remove.length) await store.remove(remove);
+  await notify(index, ids, thread.id, except, ids);
+  return null;
 }
 
 async function recordMessage(page, message, index, tabId, agentId, extra = {}) {

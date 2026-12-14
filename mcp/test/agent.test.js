@@ -207,7 +207,10 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
 
   client = await start();
   const tools = (await client.listTools()).tools;
-  assert.equal(tools.length, 28);
+  assert.equal(tools.length, 29);
+  const deletion = tools.find(tool => tool.name === 'delete_comment');
+  assert.equal(deletion.annotations.readOnlyHint, false);
+  assert.equal(deletion.annotations.destructiveHint, true);
   assert.ok(tools.find(tool => tool.name === 'open_tab').annotations.openWorldHint);
   assert.ok(tools.find(tool => tool.name === 'close_tab').annotations.destructiveHint);
   const pages = await read('list_pages');
@@ -223,6 +226,7 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
   assert.deepEqual(concurrent[0], pages);
   assert.equal(concurrent[1].versions.length, 1);
   assert.equal(concurrent[2].write, true);
+  assert.equal(concurrent[2].deleteOwnComments, true);
   client = second;
   const other = (await request({ type: 'setup', url })).routes.find(route => route.id !== pageId);
   const activeTab = () => worker.evaluate(async () => (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0].id);
@@ -280,6 +284,9 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
   const edit = { ...ref, version, at: first.at, revision: 0, body: '已结算订单还允许退款吗？', images: [png] };
   await read('update_comment', edit);
   await denied('update_comment', edit, /修改/);
+  const remove = { ...ref, version, at: first.at, revision: 1 };
+  await denied('delete_comment', { ...remove, revision: 0 }, /已变化/);
+  await denied('delete_comment', { ...remove, version: 2 }, /版本/);
   assert.equal(created.hasScreenshot, true);
   assert.equal((await call('get_screenshot', ref)).content[1].mimeType, 'image/webp');
   const picture = { ...ref, at: first.at, revision: 1, index: 1 };
@@ -289,6 +296,7 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
   await owner.close();
   const afterHandoff = await Promise.all([read('get_comment', ref), read('list_comments', { pageId }, third)]);
   assert.equal(afterHandoff[0].messages[0].body, edit.body);
+  assert.equal(afterHandoff[0].canDelete, true);
   assert.equal(afterHandoff[1].items.length, 1);
 
   const ui = await getUI(browser, page);
@@ -310,6 +318,8 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
   });
   const messages = async () => (await read('get_comment', ref)).messages;
   assert.deepEqual((await messages()).map(item => item.author), ['agent', 'user']);
+  assert.equal((await read('get_comment', ref)).canDelete, false);
+  await denied('delete_comment', remove, /无回复/);
   await ui(function () { this.querySelector('.thread-card textarea').focus(); });
   await page.keyboard.insertText('还没发的回复');
   await read('reply_comment', { ...ref, version, body: '明白，已结算时隐藏退款入口。' });
@@ -356,6 +366,8 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
   const userRef = { pageId, number: 2 };
   const user = await read('get_comment', userRef);
   assert.ok(user.hasScreenshot);
+  assert.equal(user.canDelete, false);
+  await denied('delete_comment', { ...userRef, version, at: user.messages[0].at, revision: 0 }, /Agent 创建/);
   await denied('update_comment', { ...edit, ...userRef, at: user.messages[0].at }, /自己/);
   await popup.bringToFront();
   const image = (await call('get_screenshot', userRef)).content[1];
@@ -455,6 +467,28 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
   const imageOnly = await read('create_comment', { pageId, version, targetId: refund.targetId, images: [png] });
   assert.equal(imageOnly.body, '');
   assert.equal(imageOnly.imageCount, 1);
+  const temporary = { pageId, number: imageOnly.number };
+  const detail = await read('get_comment', temporary);
+  assert.ok(detail.canDelete && detail.hasScreenshot);
+  const removeImage = { ...temporary, version, at: detail.messages[0].at, revision: 0 };
+  await denied('delete_comment', { ...removeImage, at: first.at }, /已变化/);
+  const attachments = await worker.evaluate(async ({ pageId, number }) => {
+    const key = 'page:' + pageId;
+    const thread = (await chrome.storage.local.get(key))[key].threads.find(t => t.number === number);
+    return [thread.attachmentId, ...thread.records[0].imageIds].map(id => 'attachment:' + id);
+  }, temporary);
+  const stored = () => worker.evaluate(async keys => Object.keys(await chrome.storage.local.get(keys)), attachments);
+  assert.equal((await stored()).length, 2);
+  const pinNumbers = () => ui(async function () {
+    await new Promise(requestAnimationFrame);
+    return [...this.querySelectorAll('.pin span')].map(pin => Number(pin.textContent));
+  });
+  assert.ok((await pinNumbers()).includes(temporary.number));
+  assert.deepEqual(await read('delete_comment', removeImage, third), { ...temporary, deleted: true });
+  assert.deepEqual(await stored(), []);
+  assert.ok(!(await pinNumbers()).includes(temporary.number));
+  await denied('get_comment', temporary, /找不到/);
+  await denied('delete_comment', removeImage, /找不到/);
   await page.evaluate(() => { document.querySelector('p').textContent = '订单状态：已退款'; });
   await denied('create_area_comment', box, /已变化/);
   const changed = await read('inspect_page', { pageId, includeScreenshot: false });
@@ -465,7 +499,8 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
   assert.equal(dialog.dialog, '退款审核');
   assert.deepEqual(dialog.texts.map(row => row.text), ['确认退款']);
   await denied('create_area_comment', { ...box, viewId: dialog.viewId }, /bounds/);
-  await read('create_area_comment', { ...box, viewId: dialog.viewId, ...dialog.controls[0].rect });
+  const next = await read('create_area_comment', { ...box, viewId: dialog.viewId, ...dialog.controls[0].rect });
+  assert.equal(next.number, temporary.number + 1);
   await page.evaluate(() => document.querySelector('dialog').close());
   const saved = (await read('list_comments', { pageId })).items;
   assert.equal(saved.at(-1).dialog, '退款审核');

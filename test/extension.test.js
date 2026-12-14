@@ -1815,6 +1815,10 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await press('发送');
   await show('订单页面也要校验。');
   await press('在侧栏打开');
+  // The reply image above the palette can shift the swatches after scrolling.
+  await until(() => ui(function () {
+    return this.querySelector('.drawer .conversation li:last-child img')?.naturalWidth;
+  }), '侧栏未显示关联回复的图片');
   await press('绿色', '.pin-swatch');
   await pinHasColor(1, '#16734c');
   await press('关联其他页面');
