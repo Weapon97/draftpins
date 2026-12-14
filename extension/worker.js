@@ -199,10 +199,24 @@ async function dispatch(message, sender) {
     const key = jumpKey(sender.tab.id);
     const jump = prototype && (await chrome.storage.session.get(key))[key];
     if (jump?.pageId === route.id) await chrome.storage.session.remove(key);
-    return { ...await getPage(route, index), sourceUrl, pinColors, jump: jump?.prototypeId === prototype?.id ? jump : null,
+    const { markerStyle } = await store.get('markerStyle');
+    return { ...await getPage(route, index), sourceUrl, pinColors, markerStyle: markerStyle === 'numbers' ? 'numbers' : 'dots',
+      jump: jump?.prototypeId === prototype?.id ? jump : null,
       linking: pending ? linkLabel(pending.thread) : null };
   }
   if (!route || route.id !== message.pageId) throw new Error('页面链接已变更，请重新打开 DraftPins。');
+  if (message.type === 'marker-style') {
+    const { markerStyle } = message;
+    if (!['dots', 'numbers'].includes(markerStyle)) throw new Error('批注标记样式无效。');
+    await store.set({ markerStyle });
+    const tabs = await chrome.tabs.query({ url: trackedSites(index) });
+    for (const tab of tabs) {
+      if (tab.id !== sender.tab.id) void chrome.tabs.sendMessage(tab.id, {
+        type: 'workspace:marker-style', markerStyle
+      }).catch(() => {});
+    }
+    return;
+  }
   if (message.type === 'memo-index') return memoIndex(index, route);
   if (message.type === 'memo') return runMemo(index, route, message.action, message,
     { readImage, tabId: sender.tab.id });

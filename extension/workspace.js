@@ -49,7 +49,8 @@
   let card, areaButton, marquee, drag;
   const areaPath = 'M9 3H5a2 2 0 0 0-2 2v4M15 3h4a2 2 0 0 1 2 2v4M21 15v4a2 2 0 0 1-2 2h-4M9 21H5a2 2 0 0 1-2-2v-4';
   const pencilPath = 'M15 5l4 4M4 16 16.5 3.5a2.83 2.83 0 0 1 4 4L8 20l-5 1z';
-  let writeButton, listButton, listLabel, listCount, eyeButton, returnButton, pickHint, pickCancel;
+  let writeButton, listButton, listLabel, listCount, returnButton, pickHint, pickCancel;
+  let markerControls, eyeButton, markerMenu;
   let memos, memoButton, memoCount, stickyButton, stickyLayer;
   let grip, previousButton, nextButton, reviewButton, movingToolbar;
   let markersHidden = false;
@@ -230,6 +231,7 @@
     hidePreview();
     setIssue('');
     if (!host) return;
+    if (markerMenu.matches(':popover-open')) markerMenu.hidePopover();
     launcher.querySelector('.jump-hint')?.remove();
     pins.replaceChildren();
     stickyLayer.replaceChildren();
@@ -257,7 +259,7 @@
       if (page) resetPage();
       return false;
     }
-    const { sourceUrl: source, pinColors: colors, linking: pending, jump, ...saved } = resolved;
+    const { sourceUrl: source, pinColors: colors, markerStyle, linking: pending, jump, ...saved } = resolved;
     if (page && (page.id !== saved.id || page.prototypeId !== saved.prototypeId)) {
       resetPage();
       active = generation;
@@ -273,6 +275,7 @@
       return true;
     }
     mount();
+    pins.dataset.markerStyle = markerStyle;
     if (!memos) {
       memoCount.textContent = '';
       memos = globalThis.prototypeNotesMemos({
@@ -286,7 +289,7 @@
         onIndex(count) {
           memoCount.textContent = count ? ' ' + count : '';
           memoCount.hidden = !count;
-          updateEye();
+          updateMarkerControls();
           placeToolbar();
           for (const slot of shadow.querySelectorAll('.memo-backlinks')) {
             memos.backlinks(slot, slot.dataset.thread, openMemos);
@@ -330,6 +333,10 @@
   }
 
   chrome.runtime.onMessage.addListener((message, _sender, respond) => {
+    if (message.type === 'workspace:marker-style') {
+      if (page) setMarkers(markersHidden, message.markerStyle);
+      return;
+    }
     if (message.type === 'workspace:memos') {
       if (message.ownerId === (message.scope === 'page' ? page?.id : page?.prototypeId)) void memos?.refresh();
       return;
@@ -547,13 +554,7 @@
       transition = null;
       openReview();
     }, 'launcher-action pending-button');
-    eyeButton = toolbarButton('', eyePath, () => {
-      markersHidden = !markersHidden;
-      hidePreview();
-      showSurfaces();
-      positionPins();
-    });
-    eyeButton.classList.add('marker-toggle');
+    markerControls = createMarkerControls();
     returnButton = toolbarButton('返回批注', 'M10 5l-7 7 7 7M3 12h17', returnToThread);
     picker = el('div', 'pick');
     pickHint = el('span');
@@ -570,7 +571,7 @@
     linkHint = el('span');
     pickLink = button('选择位置', () => startPick(), 'launcher-action primary');
     linkBar.append(iconFor(chainPath), linkHint, pickLink, button('取消', cancelLink, 'launcher-action'));
-    launcher.append(grip, writeButton, previousButton, listButton, nextButton, stickyButton, memoButton, reviewButton, eyeButton, returnButton, picker, linkBar);
+    launcher.append(grip, writeButton, previousButton, listButton, nextButton, stickyButton, memoButton, reviewButton, markerControls, returnButton, picker, linkBar);
     composer = el('section', 'composer');
     composer.setAttribute('aria-label', '新批注');
     status = el('div', 'status');
@@ -584,6 +585,7 @@
     resize.observe(card);
     resize.observe(composer);
     resize.observe(launcher);
+    resize.observe(markerMenu);
     shadow.append(ui);
     modal = activeModal();
     modalIdentity = anchors.layerIdentity(modal);
@@ -622,6 +624,7 @@
       launcher.style.removeProperty('left');
       launcher.style.removeProperty('top');
     }
+    if (markerMenu.matches(':popover-open')) positionMarkerMenu();
   }
 
   function toolbarPoint(left, top) {
@@ -779,7 +782,7 @@
     return false;
   }
 
-  function pinTip(box, target, direction, node) {
+  function pinPlacement(box, target, direction, node, numbered) {
     const horizontal = direction === 'left' || direction === 'right';
     const inset = 0.5 + pinCorner + pinTipHalfWidth;
     const start = horizontal ? Math.max(box.top + inset, target.top) : Math.max(box.left + inset, target.left);
@@ -790,6 +793,7 @@
     const x = horizontal ? (direction === 'right' ? target.left + 0.5 : target.right - 0.5) : center;
     const y = horizontal ? center : (direction === 'down' ? target.top + 0.5 : target.bottom - 0.5);
     if (!anchors.visibleAt(node, x, y, host)) return null;
+    if (!numbered) return { box, footprint: [box] };
     const offset = center - (horizontal ? box.top : box.left);
     // Reserve the tip's footprint as well as the numbered body.
     const reach = pinTipDepth + 1;
@@ -799,7 +803,7 @@
       up: { left: center - reach, right: center + reach, top: box.top - reach, bottom: box.top },
       down: { left: center - reach, right: center + reach, top: box.bottom, bottom: box.bottom + reach }
     }[direction];
-    return { offset, direction, bounds };
+    return { box, tip: { offset, direction }, footprint: [box, bounds] };
   }
 
   function placePin(node, rect, width, height, occupied, boxesByElement, range, layerBounds, area) {
@@ -811,8 +815,9 @@
     const alignBottom = Math.max(inset, Math.min(maxTop, rect.bottom - height));
     const alignMiddle = Math.max(inset, Math.min(maxTop, (rect.top + rect.bottom - height) / 2));
     const compact = rect.width <= 240 && rect.height <= 48;
+    const numbered = pins.dataset.markerStyle === 'numbers';
 
-    for (const gap of [6, 10]) {
+    for (const gap of numbered ? [6, 10] : [2, 6]) {
       const left = rect.left - width - gap, right = rect.right + gap;
       const above = rect.top - height - gap, below = rect.bottom + gap;
       const positions = [
@@ -827,12 +832,12 @@
       for (const [direction, x, y] of positions) {
         if (x < inset || y < inset || x > maxLeft || y > maxTop) continue;
         const box = { left: x, top: y, right: x + width, bottom: y + height };
-        const tip = pinTip(box, rect, direction, node);
-        if (!tip || [box, tip.bounds].some(part =>
+        const candidate = pinPlacement(box, rect, direction, node, numbered);
+        if (!candidate || candidate.footprint.some(part =>
           (layerBounds && (part.left < layerBounds.left || part.right > layerBounds.right ||
             part.top < layerBounds.top || part.bottom > layerBounds.bottom)) ||
           occupied.some(other => overlaps(part, other)) || coversPageContent(part, boxesByElement, range))) continue;
-        return { box, tip };
+        return candidate;
       }
     }
     return null;
@@ -892,7 +897,7 @@
         const { width, height } = pin.getBoundingClientRect();
         const fit = edge => placePin(node, edge, width, height, occupied, boxesByElement, range, layerBounds, pin.classList.contains('area-pin'));
         const placement = (label && fit(label)) ?? fit(rect);
-        if (placement) occupied.push(placement.box, placement.tip.bounds);
+        if (placement) occupied.push(...placement.footprint);
         return { pin, placement };
       });
       for (const { pin, placement } of positions) {
@@ -901,7 +906,7 @@
         const { box, tip } = placement;
         pin.style.left = `${box.left}px`;
         pin.style.top = `${box.top}px`;
-        pin.querySelector('path').setAttribute('d', pinSilhouette(box, tip));
+        if (tip) pin.querySelector('path').setAttribute('d', pinSilhouette(box, tip));
       }
     }
     if (previewPin) positionPreview();
@@ -1265,7 +1270,13 @@
       event.stopImmediatePropagation();
       return cancelLink();
     }
-    if (event.key === 'Escape' && shadow.querySelector('.copy-options:popover-open,.photo-viewer:modal')) return;
+    if (event.key === 'Escape' && shadow.querySelector('.copy-options:popover-open,.marker-options:popover-open,.photo-viewer:modal')) return;
+    if (event.key === 'Escape' && previewPin) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      hidePreview();
+      return;
+    }
     if (event.key === 'Escape' && (drag || !card.hidden || (!drawer.hidden && drawer.querySelector('.edit-form,.resolution-form')))) {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -1275,7 +1286,6 @@
       else closeDrawer();
       return;
     }
-    if (event.key === 'Escape' && previewPin) { hidePreview(); return; }
     if (!((event.key === 'Escape' && (pick || compose)) ||
       (event.key === 'Enter' && pick && !pick.area && !pick.memo && !window.getSelection()?.isCollapsed))) return;
     event.preventDefault();
@@ -1494,10 +1504,77 @@
     placeToolbar();
   }
 
-  function updateEye() {
-    eyeButton.title = (markersHidden ? '显示数字标记' : '隐藏数字标记') + (memoCount.textContent ? '和便签' : '');
+  function createMarkerControls() {
+    const group = el('div', 'marker-controls');
+    eyeButton = toolbarButton('', eyePath, () => setMarkers(!markersHidden));
+    eyeButton.classList.add('marker-toggle');
+    const feedback = el('div', 'meta uncertain');
+    feedback.setAttribute('role', 'alert');
+    const more = iconButton('批注标记样式', 'M6 9l6 6 6-6', () => {
+      feedback.textContent = '';
+      schedule();
+    });
+    markerMenu = el('div', 'marker-options');
+    markerMenu.popover = 'auto';
+    more.popoverTargetElement = markerMenu;
+    for (const [mode, label, icon] of [
+      ['dots', '彩色圆点', 'M12 5a7 7 0 1 0 0 14 7 7 0 1 0 0-14'],
+      ['numbers', '数字编号', 'M10 4 6 20M18 4l-4 16M4 9h17M3 15h17'],
+      ['hidden', '隐藏标记', eyeOffPath]
+    ]) {
+      const item = button(label, async () => {
+        const active = generation;
+        const style = mode === 'hidden' ? pins.dataset.markerStyle : mode;
+        feedback.textContent = '';
+        if (style !== pins.dataset.markerStyle) {
+          try {
+            await send('marker-style', { markerStyle: style });
+          } catch (error) {
+            if (active === generation) feedback.textContent = '样式未保存：' + error.message;
+            return;
+          }
+          if (active !== generation) return;
+        }
+        markerMenu.hidePopover();
+        setMarkers(mode === 'hidden', style);
+      }, 'menu-option');
+      item.dataset.mode = mode;
+      item.prepend(iconFor(icon));
+      markerMenu.append(item);
+    }
+    markerMenu.append(feedback);
+    group.append(eyeButton, more, markerMenu);
+    return group;
+  }
+
+  function positionMarkerMenu() {
+    const rect = markerControls.getBoundingClientRect();
+    const left = Math.min(innerWidth - 8, rect.right) - markerMenu.offsetWidth;
+    const top = rect.top > innerHeight - rect.bottom ? rect.top - markerMenu.offsetHeight - 13 : rect.bottom + 13;
+    markerMenu.style.left = Math.max(8, left) + 'px';
+    markerMenu.style.top = Math.max(8, Math.min(innerHeight - markerMenu.offsetHeight - 8, top)) + 'px';
+  }
+
+  function setMarkers(hidden, style = pins.dataset.markerStyle) {
+    hidePreview();
+    pins.dataset.markerStyle = style;
+    if (markersHidden !== hidden) {
+      markersHidden = hidden;
+      showSurfaces();
+    } else updateMarkerControls();
+    positionPins();
+  }
+
+  function updateMarkerControls() {
+    const extra = memoCount.textContent ? '和便签' : '';
+    eyeButton.title = (markersHidden ? '显示批注标记' : '隐藏批注标记') + extra;
     eyeButton.setAttribute('aria-label', eyeButton.title);
     eyeButton.querySelector('path').setAttribute('d', markersHidden ? eyeOffPath : eyePath);
+    const mode = markersHidden ? 'hidden' : pins.dataset.markerStyle;
+    for (const item of markerMenu.querySelectorAll('button')) {
+      item.setAttribute('aria-pressed', String(item.dataset.mode === mode));
+      if (item.dataset.mode === 'hidden') item.lastChild.textContent = '隐藏标记' + extra;
+    }
   }
 
   function showSurfaces() {
@@ -1517,9 +1594,10 @@
       pickLink.hidden = here;
       pickLink.disabled = !version;
     }
-    writeButton.hidden = listButton.hidden = memoButton.hidden = eyeButton.hidden = Boolean(pick || revealing || linking);
+    writeButton.hidden = listButton.hidden = memoButton.hidden = markerControls.hidden = Boolean(pick || revealing || linking);
+    if ((markerControls.hidden || launcher.hidden) && markerMenu.matches(':popover-open')) markerMenu.hidePopover();
     grip.hidden = Boolean(pick || revealing || linking);
-    updateEye();
+    updateMarkerControls();
     returnButton.hidden = !revealing || Boolean(pick);
     writeButton.disabled = Boolean(refreshing);
     picker.hidden = !pick;
@@ -1639,8 +1717,25 @@
     if (previewPin.hidden || !previewPin.isConnected) return hidePreview();
     const box = previewPin.getBoundingClientRect();
     preview.style.left = Math.max(6, Math.min(innerWidth - preview.offsetWidth - 6, box.left)) + 'px';
-    const above = box.top - preview.offsetHeight - 8;
-    preview.style.top = (above >= 6 ? above : box.bottom + 8) + 'px';
+    const above = box.top - preview.offsetHeight - 12;
+    const top = above >= 6 ? above : Math.min(box.bottom + 12, innerHeight - preview.offsetHeight - 6);
+    preview.style.top = Math.max(6, top) + 'px';
+  }
+
+  function showPreview(pin) {
+    const thread = pin.thread;
+    if (pick || compose || (panel && ['card', 'thread'].includes(view) && threadId === thread.id)) return;
+    hidePreview();
+    previewPin = pin;
+    const text = thread.resolution && thread.solutions?.[0]?.body || excerpt(latest(firstMessage(thread)));
+    const body = el('div');
+    body.append(el('span', 'pin-summary', text.replace(/\s+/g, ' ').trim()));
+    if (linked(thread)) body.append(el('div', 'meta', '关联 ' + thread.locations.length + ' 个页面'));
+    tint(preview, thread.pinColor);
+    preview.replaceChildren(el('strong', 'pin-number', '#' + thread.number), body);
+    preview.hidden = false;
+    pin.setAttribute('aria-describedby', preview.id);
+    positionPreview();
   }
 
   function renderPins() {
@@ -1650,22 +1745,12 @@
       const pin = pinsById.get(thread.id) ?? button('', () => openThread(thread.id, true), 'pin');
       if (!pinsById.has(thread.id)) {
         pin.hidden = true;
-        pin.setAttribute('aria-label', `批注 ${thread.number}`);
         const shape = document.createElementNS(svgNS, 'svg');
         shape.setAttribute('aria-hidden', 'true');
         shape.append(document.createElementNS(svgNS, 'path'));
         pin.append(shape, el('span'));
-        const showPreview = () => {
-          if (pick || compose || (panel && ['card', 'thread'].includes(view) && threadId === thread.id)) return;
-          hidePreview();
-          previewPin = pin;
-          preview.textContent = pin.previewText;
-          preview.hidden = false;
-          pin.setAttribute('aria-describedby', preview.id);
-          positionPreview();
-        };
-        pin.addEventListener('pointerenter', e => { if (e.pointerType !== 'touch') showPreview(); });
-        pin.addEventListener('focus', showPreview);
+        pin.addEventListener('pointerenter', e => { if (e.pointerType !== 'touch') showPreview(pin); });
+        pin.addEventListener('focus', () => showPreview(pin));
         pin.addEventListener('pointerleave', hidePreview);
         pin.addEventListener('blur', hidePreview);
         pins.append(pin);
@@ -1678,8 +1763,6 @@
       pin.setAttribute('aria-label', '批注 ' + thread.number);
       pin.querySelector('span').textContent = thread.number;
       pin.dataset.color = markColor(thread.pinColor).id;
-      pin.previewText = (thread.resolution && thread.solutions?.[0]?.body || excerpt(latest(firstMessage(thread)))) +
-        (linked(thread) ? '\n关联 ' + thread.locations.length + ' 个页面' : '');
       pin.classList.toggle('area-pin', placement(thread).anchor.kind === 'area');
       pin.setAttribute('aria-current', String(panel && ['thread', 'card'].includes(view) && thread.id === threadId));
       next.set(thread.id, pin);
@@ -2253,11 +2336,22 @@
   function positionFloating(surface, rect, pin) {
     const gap = 12;
     const w = surface.offsetWidth, h = surface.offsetHeight;
-    const badge = pin && !pin.hidden ? pin.getBoundingClientRect() : null;
-    const right = Math.max(rect.right, badge?.right ?? rect.right) + gap;
-    const left = Math.min(rect.left, badge?.left ?? rect.left) - gap - w;
-    const below = Math.max(rect.bottom, badge?.bottom ?? rect.bottom) + gap;
-    const above = Math.min(rect.top, badge?.top ?? rect.top) - gap - h;
+    const bounds = [rect];
+    let badge;
+    if (surface === card) {
+      // A control and its text can have separate pins on opposite edges.
+      const nearby = { left: rect.left - gap, right: rect.right + gap, top: rect.top - gap, bottom: rect.bottom + gap };
+      for (const marker of pinsById.values()) {
+        if (marker.hidden) continue;
+        const box = marker.getBoundingClientRect();
+        if (marker === pin) badge = box;
+        if (marker === pin || overlaps(nearby, box)) bounds.push(box);
+      }
+    }
+    const right = Math.max(...bounds.map(box => box.right)) + gap;
+    const left = Math.min(...bounds.map(box => box.left)) - gap - w;
+    const below = Math.max(...bounds.map(box => box.bottom)) + gap;
+    const above = Math.min(...bounds.map(box => box.top)) - gap - h;
     const preferLeft = badge ? badge.left + badge.width / 2 < rect.left + rect.width / 2 : rect.left > innerWidth - rect.right;
     let x, y;
     if (right + w <= innerWidth - gap || left >= gap) {
@@ -2460,7 +2554,7 @@
       ['thread', '复制整段对话', 'M6 15 3 18v-4a3 3 0 0 1-2-3V6a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v1M11 9h9a3 3 0 0 1 3 3v4a3 3 0 0 1-3 3v3l-4-3h-5a3 3 0 0 1-3-3v-4a3 3 0 0 1 3-3Z'],
       ['photo', '仅复制截图', picture]
     ]) {
-      const item = button(label, () => exportImage(mode), 'copy-option');
+      const item = button(label, () => exportImage(mode), 'menu-option');
       item.prepend(iconFor(icon));
       if (mode === 'current') item.append(iconFor('M5 12l5 5L20 7'));
       if (mode === 'photo' && !thread.attachmentId) {

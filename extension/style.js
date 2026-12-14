@@ -41,8 +41,12 @@ button.link:hover:enabled{text-decoration:underline}
 .icon-button{display:grid;place-items:center;width:30px;height:30px;border:0;border-radius:8px;color:var(--ink);padding:0;background:none}
 .icon-button:not(.primary):hover{background:var(--surface)}
 .list-count,.memo-count{color:var(--muted);font-size:12px;font-weight:500;font-variant-numeric:tabular-nums}
-.marker-toggle{width:36px;justify-content:center;padding:0;color:var(--muted)}
-@media(max-width:360px){.launcher-action{padding-inline:8px;gap:5px}.marker-toggle{width:32px;padding:0}}
+.marker-controls{display:flex;align-items:center;border-radius:9px}
+.marker-controls:has(:popover-open){background:var(--surface)}
+.marker-controls .icon-button{width:22px}
+.marker-controls .icon-button svg{width:15px;height:15px}
+.marker-toggle{width:32px;justify-content:center;padding:0;color:var(--muted)}
+@media(max-width:360px){.launcher-action{padding-inline:8px;gap:5px}.marker-toggle{width:28px;padding:0}}
 .launcher-action:not(.primary):hover{background:var(--surface)}
 .launcher-action:focus-visible{outline-offset:1px}
 .pick{display:flex;align-items:center;gap:8px;min-width:0}
@@ -215,7 +219,13 @@ h3{font-size:13px;color:var(--muted);margin:6px 0}
 .thread-status .link{font-size:12px;text-decoration:underline;text-underline-offset:2px}
 .num,.pin{display:grid;place-items:center;border-radius:6px;font-weight:650;font-size:12px;min-width:24px;height:24px;padding:0 4px;background:color-mix(in srgb,var(--pin-color,var(--ink)) 12%,white);color:var(--pin-color,var(--ink))}
 .pin{--pin-fill:color-mix(in srgb,var(--pin-color,var(--ink)) 12%,white);--pin-stroke:color-mix(in srgb,var(--pin-color,var(--ink)) 46%,white);position:absolute;isolation:isolate;pointer-events:auto;min-width:20px;height:18px;line-height:1;background:none;border:0}
-.pin-preview{position:absolute;pointer-events:none;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;max-width:min(280px,calc(100vw - 12px));background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow);padding:7px 11px;white-space:pre-line;overflow-wrap:anywhere}
+[data-marker-style=dots] .pin{width:20px;height:20px;border-radius:50%;padding:0}
+[data-marker-style=dots] .pin>*{display:none}
+[data-marker-style=dots] .pin::before{content:'';width:12px;height:12px;border:2px solid white;border-radius:50%;background:var(--pin-color);box-shadow:0 1px 4px #201c1940,0 0 0 1px #201c1914}
+[data-marker-style=dots] .pin:is(:hover,:focus-visible,[aria-current=true])::before{box-shadow:0 0 0 4px color-mix(in srgb,var(--pin-color) 20%,transparent),0 1px 4px #201c1940}
+.pin-preview{position:absolute;z-index:1;pointer-events:none;display:flex;align-items:flex-start;gap:8px;width:max-content;max-width:min(320px,calc(100vw - 12px));background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow);padding:8px 11px 8px 8px;overflow-wrap:anywhere}
+.pin-number{flex:none;border-radius:6px;padding:0 6px;color:var(--pin-color);background:color-mix(in srgb,var(--pin-color) 10%,white);font-variant-numeric:tabular-nums}
+.pin-summary{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .review-item{border-top:1px solid var(--line);padding:14px 0;overflow-wrap:anywhere}
 .review-item .meta{margin:5px 0;line-height:1.65}
 .review-item .check-review{font-size:13px;min-height:30px;padding:4px 12px;margin-top:5px}
@@ -223,7 +233,7 @@ h3{font-size:13px;color:var(--muted);margin:6px 0}
 .pending-title{margin-top:6px}
 .banner,.version-notice{flex-wrap:wrap}
 .pin>svg:first-child{position:absolute;inset:0;z-index:-1;width:100%;height:100%;overflow:visible;pointer-events:none;fill:var(--pin-fill);stroke:var(--pin-stroke);stroke-width:1;stroke-linejoin:round}
-.pin:has(.chain){display:flex;align-items:center;gap:2px;padding-inline:5px}
+[data-marker-style=numbers] .pin:has(.chain){display:flex;align-items:center;gap:2px;padding-inline:5px}
 .pin .chain,.thread-meta .chain{width:12px;height:12px;flex:none;stroke-width:2.3}
 .pin:hover,.pin[aria-current=true]{--pin-fill:var(--pin-color,var(--ink));--pin-stroke:var(--pin-fill);color:#fff}
 .focus-mark{position:absolute;border:1px solid var(--pin-color,var(--ink));border-radius:4px;background:color-mix(in srgb,var(--pin-color,var(--ink)) 5%,transparent);pointer-events:none}
@@ -376,12 +386,16 @@ textarea{resize:vertical;min-height:72px;border-radius:14px}
 .copy-group:has(:popover-open),.copy-group .icon-button:not(.primary):hover{background:var(--hover)}
 .copy-group .icon-button:nth-child(2){width:22px}
 .copy-group .icon-button:nth-child(2) svg{width:15px;height:15px}
-.copy-options{position:fixed;inset:auto;margin:0;padding:5px;width:min(202px,calc(100vw - 16px));max-height:calc(100dvh - 16px);border:1px solid var(--line);border-radius:14px;color:var(--ink);background:white;box-shadow:var(--shadow);pointer-events:auto}
-.copy-option{display:flex;align-items:center;gap:10px;border:0;background:none;width:100%;border-radius:9px;padding:9px 10px;font-weight:500}
-.copy-option:first-child{background:#f6f5f4}
-.copy-option:enabled:hover{background:var(--hover)}
-.copy-option svg{width:18px;height:18px}
-.copy-option>:last-child:not(:first-child){margin-left:auto;font-size:12px}
+.copy-options,.marker-options{position:fixed;inset:auto;margin:0;padding:5px;width:min(202px,calc(100vw - 16px));max-height:calc(100dvh - 16px);border:1px solid var(--line);border-radius:14px;color:var(--ink);background:white;box-shadow:var(--shadow);pointer-events:auto}
+.menu-option{display:flex;align-items:center;gap:10px;border:0;background:none;width:100%;border-radius:9px;padding:9px 10px;font-weight:500}
+.copy-options .menu-option:first-child,.menu-option[aria-pressed=true]{background:#f6f5f4}
+.menu-option:enabled:hover{background:var(--hover)}
+.menu-option svg{width:18px;height:18px}
+.menu-option>:last-child:not(:first-child){margin-left:auto;font-size:12px}
+.marker-options{width:min(184px,calc(100vw - 16px))}
+.marker-options [data-mode=dots] svg{fill:#1456f0;stroke:none}
+.marker-options [aria-pressed=true]::after{content:'✓';margin-left:auto;font-weight:650}
+.marker-options .meta:not(:empty){padding:5px 10px}
 .copy-result{background:var(--surface);color:var(--ink);font-size:13px;padding:7px 12px;text-align:center;border-radius:8px;margin:5px 8px;overflow-wrap:anywhere}
 .copy-result .link{text-decoration:underline}
 .thread-card strong,.area-composer strong,.edit-form strong{font-weight:650;font-size:16px}

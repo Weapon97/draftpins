@@ -244,11 +244,32 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
     return !pin?.hidden && pin?.style.getPropertyValue('--pin-color') === color;
   }, { number, color }), `标注 ${number} 未显示颜色 ${color}`);
 
+  async function chooseMarkers(label) {
+    await press('批注标记样式');
+    await press(label, '.marker-options button');
+    await until(() => ui(function (label) {
+      return !this.querySelector('.marker-options:popover-open') &&
+        this.querySelector('.marker-options [aria-pressed=true]')?.textContent === label;
+    }, label), '未切换到' + label);
+  }
+
+  async function hoverPin(number) {
+    const center = await until(() => ui(function (number) {
+      const box = this.querySelector(`.pin[aria-label="批注 ${number}"]`)?.getBoundingClientRect();
+      if (box?.width) return [box.left + box.width / 2, box.top + box.height / 2];
+    }, number), '没有找到标记 #' + number);
+    await page.mouse.move(...center);
+    await until(() => ui(function (number) {
+      return this.querySelector('.pin-preview:not([hidden]) .pin-number')?.textContent === '#' + number;
+    }, number), '悬停没有显示编号 #' + number);
+    return center;
+  }
+
   const expectAnnotatedPage = (session = cdp) => until(() => ui(function () {
     return this.querySelector('.drawer').hidden && !this.querySelector('.launcher').hidden &&
       [...this.querySelectorAll('.launcher button')].some(btn => /^本页批注 \d+$/.test(btn.textContent) && btn.getClientRects().length) &&
       Boolean(this.querySelector('.pin:not([hidden])'));
-  }, null, session), '进入已有批注的页面应显示工具栏和数字标记，右侧列表应收起');
+  }, null, session), '进入已有批注的页面应显示工具栏和批注标记，右侧列表应收起');
 
   const readStorage = () => worker.evaluate(() => chrome.storage.local.get(null));
   const url = base + '/prototype';
@@ -315,29 +336,29 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   }), true, '点到原型应收起侧栏和高亮，保留批注入口和标记');
   await page.locator('#result').evaluate(node => { node.hidden = true; });
 
-  // With room beside a short target, place its bubble on the right at the text line.
+  // The default dot keeps the pin's color and click target without displaying its number.
   await page.locator('#details').evaluate(node => { node.style.marginLeft = '60px'; });
   await until(() => ui(function () {
     const marker = this.querySelector('.pin');
     const pin = marker.getBoundingClientRect();
     const target = document.querySelector('#refund').getBoundingClientRect();
-    const path = marker.querySelector('path');
-    if (marker.hidden || !path?.hasAttribute('d')) return false;
-    const outline = path.getAttribute('d');
-    return path.getBBox().x < 0 && pin.left > target.right && /^M [^Mm]+ Z$/.test(outline) &&
-      Math.abs((pin.top + pin.bottom) / 2 - (target.top + target.bottom) / 2) < 1;
-  }), '右侧气泡和短控件居中对齐，左尖角与主体共用一条封闭轮廓');
-  const pinCenter = await ui(function () {
-    const box = this.querySelector('.pin').getBoundingClientRect();
-    return [box.left + box.width / 2, box.top + box.height / 2];
-  });
-  await page.mouse.move(...pinCenter);
+    const dot = getComputedStyle(marker, '::before');
+    return pin.left > target.right && dot.backgroundColor === 'rgb(22, 115, 76)' && dot.borderRadius === '50%' &&
+      !marker.querySelector('span').getClientRects().length && !marker.querySelector('svg').getClientRects().length &&
+      marker.getAttribute('aria-label') === '批注 1' && this.querySelector('.pin-preview').hidden;
+  }), '默认只显示与批注同色的圆点');
+  const pinCenter = await hoverPin(1);
   assert.ok(await ui(function () {
-    const preview = this.querySelector('.pin-preview');
-    return !preview.hidden && preview.textContent === '已结算订单不能退款。' && this.querySelector('.drawer').hidden;
+    return this.querySelector('.pin-summary').textContent === '已结算订单不能退款。' && this.querySelector('.drawer').hidden;
   }));
   await page.screenshot({ path: join(fileURLToPath(new URL('../test-results', import.meta.url)), 'hover-preview.png'),
     clip: { x: 50, y: 90, width: 540, height: 225 } });
+  await page.mouse.move(30, 30);
+  assert.ok(await ui(function () { return this.querySelector('.pin-preview').hidden; }));
+  await ui(function () { this.querySelector('.pin').focus(); });
+  await show('#1');
+  await page.keyboard.press('Escape');
+  assert.ok(await ui(function () { return this.querySelector('.pin-preview').hidden; }));
   await page.mouse.click(...pinCenter);
   await show('以财务入账时间为准。');
   assert.ok(await ui(function () {
@@ -345,6 +366,19 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
       !this.querySelector('.thread-card').hidden;
   }));
   await press('关闭', '.thread-card button');
+
+  // With room beside a short target, place its numbered bubble on the right at the text line.
+  await chooseMarkers('数字编号');
+  await until(() => ui(function () {
+    const marker = this.querySelector('.pin');
+    const pin = marker.getBoundingClientRect();
+    const target = document.querySelector('#refund').getBoundingClientRect();
+    const path = marker.querySelector('path');
+    if (marker.hidden || !path?.hasAttribute('d') || !marker.querySelector('span').getClientRects().length) return false;
+    const outline = path.getAttribute('d');
+    return path.getBBox().x < 0 && pin.left > target.right && /^M [^Mm]+ Z$/.test(outline) &&
+      Math.abs((pin.top + pin.bottom) / 2 - (target.top + target.bottom) / 2) < 1;
+  }), '右侧气泡和短控件居中对齐，左尖角与主体共用一条封闭轮廓');
   await page.screenshot({ path: sidePinPreview, clip: { x: 80, y: 199, width: 180, height: 62 } });
   await page.locator('#details').evaluate(node => node.removeAttribute('style'));
 
@@ -410,8 +444,8 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   });
   const normalDock = await dockState();
   assert.deepEqual([normalDock.center, normalDock.bottom, normalDock.labels],
-    [360, 22, ['移动工具栏', '写批注', '本页批注 1', '贴便签', '备忘录', '隐藏数字标记']], '本页批注按对话计数，回复不单独计数');
-  await press('隐藏数字标记', '.launcher button');
+    [360, 22, ['移动工具栏', '写批注', '本页批注 1', '贴便签', '备忘录', '隐藏批注标记', '批注标记样式']], '本页批注按对话计数，回复不单独计数');
+  await chooseMarkers('隐藏标记');
   assert.ok(await ui(function () {
     return !this.querySelector('.pin:not([hidden])') && this.querySelector('.pin-preview').hidden &&
       this.querySelector('.drawer').hidden;
@@ -420,10 +454,9 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await show('已结算订单不能退款。');
   await press('关闭', '.drawer button');
   assert.ok(await ui(function () { return !this.querySelector('.pin:not([hidden])'); }));
-  await press('显示数字标记', '.launcher button');
+  await press('显示批注标记', '.launcher button');
   await pinHasColor(1, '#16734c');
-  await page.mouse.move(680, 170);
-  await page.screenshot({ path: launcherPreview });
+  assert.ok(await ui(function () { return this.querySelector('.pin span').getClientRects().length; }), '临时隐藏应保留数字样式');
   await press('写批注', '.launcher button');
   await show('点一下要批注的位置，或拖选一段文字');
   assert.deepEqual(await dockState(), { ...normalDock, labels: ['框选区域', '取消'] }, '选位时原工具栏切换为提示、框选和取消');
@@ -444,9 +477,18 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   assert.ok(moved.every(value => value >= 12), '手柄不能移出屏幕');
   await page.reload();
   await expectAnnotatedPage();
+  assert.ok(await ui(function () { return this.querySelector('.pin span').getClientRects().length; }), '刷新后应保留数字样式');
   assert.deepEqual(await gripPoint(), moved, '刷新后应保留工具栏的位置');
+  await chooseMarkers('彩色圆点');
   await page.mouse.dblclick(...moved);
   assert.deepEqual(await dockState(), normalDock, '双击手柄应回到底部中央');
+  await page.mouse.move(680, 170);
+  await page.screenshot({ path: launcherPreview });
+  await press('批注标记样式');
+  await show('彩色圆点');
+  await page.screenshot({ path: fileURLToPath(new URL('../test-results/marker-options.png', import.meta.url)) });
+  await page.keyboard.press('Escape');
+  assert.deepEqual(await dockState(), normalDock, 'Esc 应只收起样式菜单');
   // The launcher has to stand apart from dark prototypes as well as white ones.
   const darkPage = await page.addStyleTag({ content: 'body{background:#1d1c1b;color:#fefefe}main{background:#2b2927}' });
   await page.screenshot({ path: darkLauncherPreview });
@@ -650,6 +692,12 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await press('上一条批注', '.launcher button');
   await showCard(4);
   await show('2 / 3');
+  await until(() => ui(function () {
+    const card = this.querySelector('.thread-card').getBoundingClientRect();
+    const other = this.querySelector('.pin[aria-label="批注 5"]').getBoundingClientRect();
+    return other.width && (card.right <= other.left || card.left >= other.right ||
+      card.bottom <= other.top || card.top >= other.bottom);
+  }), '打开控件的浮卡不应挡住同一表头的划词标记');
   await page.screenshot({ path: fileURLToPath(new URL('../test-results/step-preview.png', import.meta.url)) });
   await page.locator('#scope-drawer').evaluate(sheet => {
     sheet.style.overflow = 'auto';
@@ -836,7 +884,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await show('没找到匹配的批注');
   await until(() => ui(function () {
     return this.querySelector('.pin[aria-label="批注 1"]').hidden;
-  }), '筛选后仍显示不同颜色的数字标记');
+  }), '筛选后仍显示其他颜色的标记');
   await press('只看紫色');
   await press('1', '.thread .num');
   await show('V2 中继续适用。');
@@ -974,7 +1022,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   assert.ok(await ui(function () {
     return this.querySelector('.drawer').hidden && this.querySelector('.banner').hidden &&
       !this.querySelector('.pin:not([hidden])');
-  }), '原位置已失效，只保留待复查入口，不显示错位的数字或自动展开侧栏');
+  }), '原位置已失效，只保留待复查入口，不显示错位的标记或自动展开侧栏');
   await page.screenshot({ path: fileURLToPath(new URL('../test-results/pending-preview.png', import.meta.url)) });
   await press('1 条待复查', '.launcher button');
   await show('待复查 · 1 条批注');
@@ -1064,7 +1112,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
     range.selectNodeContents(document.querySelector('main > p'));
     const quote = range.getBoundingClientRect(), box = pin.getBoundingClientRect();
     return box.right <= quote.left || box.left >= quote.right || box.bottom <= quote.top || box.top >= quote.bottom;
-  }), '划词批注的数字标记不盖住所选文字');
+  }), '划词批注的标记不盖住所选文字');
   await press('批注 1', '.pin');
 
   const oldRequirements = (await readStorage()).registry.routes.find(item => item.title === '需求说明');
@@ -1756,6 +1804,15 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
     return this.querySelector('.thread-card:not([hidden]) .linked-pages')?.innerText.includes('关联 3 个页面');
   }, null, linkedSession), '跨页跳转没有打开对应的批注');
   await page.bringToFront();
+  await chooseMarkers('数字编号');
+  await until(() => ui(function () {
+    return this.querySelector('.pin[aria-label="批注 1"] .chain')?.getClientRects().length;
+  }, null, linkedSession), '数字样式和关联图标没有同步到已打开的页面');
+  await chooseMarkers('彩色圆点');
+  await until(() => ui(function () {
+    const pin = this.querySelector('.pin[aria-label="批注 1"]');
+    return pin.getClientRects().length && !pin.querySelector('.chain').getClientRects().length;
+  }, null, linkedSession), '切回圆点后关联图标应隐藏');
   await press('取消关联');
   await press('确认取消关联');
   await until(() => ui(function () {
@@ -1770,6 +1827,8 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await show('关联 2 个页面');
   await page.goto(base + '/expenses/');
   await pinHasColor(1, '#16734c');
+  await hoverPin(1);
+  await show('关联 2 个页面');
   await page.screenshot({ path: fileURLToPath(new URL('../test-results/linked-pin.png', import.meta.url)),
     clip: { x: 60, y: 60, width: 600, height: 290 } });
   await press('批注 1', '.pin');
@@ -1790,9 +1849,11 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await saveActionComment('编号不复用。');
   await show('编号不复用。');
   assert.equal(await ui(function () { return this.querySelector('.target-card .num').textContent; }), '6');
+  await press('关闭', '.drawer button');
+  await hoverPin(6);
+  await show('编号不复用。');
 
   // Attachments belong to the message revision, not the pin's location photo.
-  await press('关闭', '.drawer button');
   await press('写批注', '.launcher button');
   await page.locator('#action').click();
   await show('新批注');
@@ -1830,7 +1891,8 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await showCard(7);
   await press('发送');
   await until(() => ui(function () {
-    return this.querySelectorAll('.thread-card .conversation li > .message-images img').length === 2;
+    const images = this.querySelectorAll('.thread-card .conversation li > .message-images img');
+    return images.length === 2 && [...images].every(image => image.naturalWidth > 0);
   }), '切换浮卡后图片草稿丢失');
   await copyPng('share-images', '复制整段对话');
   const archived = exportBackup(await updatedWorker.evaluate(() => chrome.storage.local.get(null)));
@@ -1951,7 +2013,8 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   const green = '.sticky[data-color=green]';
   const stickyBox = () => ui(function (selector) {
     const note = this.querySelector(selector + ':not(.sticky-editor)');
-    if (note?.getClientRects().length) return note.getBoundingClientRect().toJSON();
+    // New papers are inserted before their saved position is applied on the next frame.
+    if (note?.style.left && note.getClientRects().length) return note.getBoundingClientRect().toJSON();
   }, green);
   const startNote = await until(stickyBox, '未在原型上显示便签');
   const grip = await ui(function (selector) {
@@ -1983,9 +2046,9 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await page.screenshot({ path: fileURLToPath(new URL('../test-results/sticky-preview.png', import.meta.url)), scale: 'css' });
   await page.evaluate(() => { document.body.style.height = '2000px'; window.scrollTo(0, 160); });
   await until(async () => Math.abs((await stickyBox())?.y - 74) < 2, '便签没有跟随页面滚动');
-  await press('隐藏数字标记和便签', '.launcher button');
+  await press('隐藏批注标记和便签', '.launcher button');
   assert.ok(!(await stickyBox()));
-  await press('显示数字标记和便签', '.launcher button');
+  await press('显示批注标记和便签', '.launcher button');
   await press('在备忘录中查看', green + ' button');
   await show('修改记录 · 1');
   await press('从本页取下');
