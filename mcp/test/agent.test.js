@@ -40,7 +40,7 @@ document.querySelector('.form-item button').onclick = () => document.querySelect
 document.querySelector('#choose button').onmouseenter = () => document.querySelector('#options').hidden = false;
 </script>`;
 
-test('DraftPins: 本机多个无密钥 stdio MCP 与真实插件的授权、双向批注和撤销', { timeout: 40000 }, async t => {
+test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载恢复', { timeout: 50000 }, async t => {
   const server = createServer((req, res) => {
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     if (req.url === '/orders/billing') return res.end(billing);
@@ -103,28 +103,15 @@ test('DraftPins: 本机多个无密钥 stdio MCP 与真实插件的授权、双�
     else await target.screenshot({ path: join(dir, name + '.png'), clip: { x: 34, y: 44, width: 625, height: 560 } });
   };
   await popup.locator('#agent > summary').click();
-  await popup.locator('#agent-form').waitFor();
-  const permissions = popup.locator('#agent-form input[type=checkbox]');
-  const checked = () => permissions.evaluateAll(inputs => inputs.map(input => input.checked));
-  assert.deepEqual(await checked(), [true, true, true, true]);
-  assert.equal(await popup.locator('#agent-scope').inputValue(), 'page');
-  assert.equal(await popup.locator('#agent-memos').inputValue(), 'off');
-  const full = popup.locator('#agent-full');
-  assert.ok(!await full.isChecked());
+  await popup.getByText('等待客户端连接', { exact: true }).waitFor();
+  assert.equal(await popup.locator('#agent input[type=checkbox]').count(), 0);
+  assert.doesNotMatch(await popup.locator('#agent').innerText(), /授权|重新连接|开启本机协作/);
+  assert.deepEqual(await request({ type: 'agent-status' }), { connected: false });
   await shot('agent-setup');
-  await full.check();
-  await popup.locator('#agent-full-cancel').click();
-  assert.ok(!await full.isChecked());
-  assert.equal(await request({ type: 'agent-status' }), null);
-  for (const option of await permissions.all()) await option.uncheck();
-  await popup.locator('#agent-save').click();
-  await popup.locator('#agent-connected').waitFor();
   const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
   const args = ['-y', '--prefer-online', pkg.name + '@latest'];
-  const storedGrant = () => worker.evaluate(async () => (await chrome.storage.local.get('agentGrant')).agentGrant);
-  const grant = await storedGrant();
-  assert.equal(grant.local, true);
-  assert.ok(!('key' in grant));
+  const agentId = await worker.evaluate(async () => (await chrome.storage.local.get('agentId')).agentId);
+  assert.ok(agentId);
   const selector = popup.locator('#agent-client');
   const clipboard = () => popup.evaluate(() => navigator.clipboard.readText());
   assert.equal(await selector.inputValue(), 'codex');
@@ -181,7 +168,7 @@ test('DraftPins: 本机多个无密钥 stdio MCP 与真实插件的授权、双�
   await paste('{"mcpServers":[]}');
   await popup.getByText('配置和 mcpServers', { exact: false }).waitFor();
   assert.equal(await clipboard(), '{"mcpServers":[]}');
-  assert.ok(!JSON.stringify(await request({ type: 'export' })).includes(grant.agentId));
+  assert.ok(!JSON.stringify(await request({ type: 'export' })).includes(agentId));
 
   async function start() {
     const client = new Client({ name: 'draftpins-test', version: '1' });
@@ -191,13 +178,7 @@ test('DraftPins: 本机多个无密钥 stdio MCP 与真实插件的授权、双�
     t.after(() => client.close());
     return client;
   }
-  // An upgrade preserves the old selections without giving every local program access.
-  await request({ type: 'agent-disable' });
-  await worker.evaluate(async grant => {
-    delete grant.local;
-    await chrome.storage.local.set({ agentGrant: { ...grant, key: 'legacy' } });
-  }, grant);
-  let client = await start();
+  let client;
   const call = (name, args = {}, via = client) => via.callTool({ name, arguments: args });
   const read = async (name, args, via) => {
     const result = await call(name, args, via);
@@ -209,17 +190,6 @@ test('DraftPins: 本机多个无密钥 stdio MCP 与真实插件的授权、双�
     assert.equal(result.isError, true);
     assert.match(result.content[0].text, reason);
   };
-  assert.ok((await request({ type: 'agent-reconnect' })).needsConfirmation);
-  assert.deepEqual(await storedGrant(), { ...grant, local: false });
-  await denied('list_pages', {}, /未连接/);
-  await client.close();
-  await popup.locator('#agent > summary').click();
-  await popup.locator('#agent > summary').click();
-  await popup.getByText('需重新授权').waitFor();
-  assert.deepEqual(await checked(), [false, false, false, false]);
-  await popup.locator('#agent-save').click();
-  await popup.locator('#agent-connected').waitFor();
-  assert.deepEqual(await storedGrant(), grant);
   // An existing non-sharing listener must stay alive. Joining the second
   // port should still work when the first one subsequently becomes free.
   const occupy = i => new Promise(resolve => listeners[i].listen(ports[i], '127.0.0.1', resolve));
@@ -228,12 +198,11 @@ test('DraftPins: 本机多个无密钥 stdio MCP 与真实插件的授权、双�
   const compatible = await start();
   // A gateway may make its first tool call before the extension reconnects.
   const firstCall = read('list_pages', {}, compatible);
-  await request({ type: 'agent-reconnect' });
+  assert.equal((await firstCall).items.length, 2);
   await popup.locator('#agent-state.online').waitFor();
-  assert.equal((await firstCall).items.length, 1);
   await release(0);
   const joined = await start();
-  assert.equal((await read('list_pages', {}, joined)).items.length, 1);
+  assert.equal((await read('list_pages', {}, joined)).items.length, 2);
   await joined.close();
   await compatible.close();
   await popup.locator('#agent-state.online').waitFor({ state: 'hidden' });
@@ -243,11 +212,10 @@ test('DraftPins: 本机多个无密钥 stdio MCP 与真实插件的授权、双�
   assert.equal(tools.length, 28);
   assert.ok(tools.find(tool => tool.name === 'open_tab').annotations.openWorldHint);
   assert.ok(tools.find(tool => tool.name === 'close_tab').annotations.destructiveHint);
-  await popup.locator('#agent-retry').click();
-  await popup.locator('#agent-state.online').waitFor();
   const pages = await read('list_pages');
-  assert.equal(pages.items.length, 1);
-  const { pageId, version } = pages.items[0];
+  await popup.locator('#agent-state.online').waitFor();
+  assert.equal(pages.items.length, 2);
+  const { pageId, version } = pages.items.find(row => row.title === '订单详情');
   assert.equal(version, 1);
   const owner = client;
   const [second, third] = await Promise.all([start(), start()]);
@@ -256,7 +224,7 @@ test('DraftPins: 本机多个无密钥 stdio MCP 与真实插件的授权、双�
   ]);
   assert.deepEqual(concurrent[0], pages);
   assert.equal(concurrent[1].versions.length, 1);
-  assert.equal(concurrent[2].write, false);
+  assert.equal(concurrent[2].write, true);
   client = second;
   const other = (await request({ type: 'setup', url })).routes.find(route => route.id !== pageId);
   const activeTab = () => worker.evaluate(async () => (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0].id);
@@ -269,52 +237,25 @@ test('DraftPins: 本机多个无密钥 stdio MCP 与真实插件的授权、双�
     assert.equal(await activeTab(), original);
     return { opened, tabId };
   }
-  // Even a read-only connection can open links. Navigation alone doesn't
-  // grant access to the destination, or allow closing the user's own tabs.
-  assert.ok(!('tabIds' in pages.items[0]));
+  // Navigation alone never enrolls a page or makes a user's tab disposable.
   for (const address of ['javascript:alert(1)', 'file:///tmp/test', 'chrome://settings', '/orders', 'https://u:p@example.org/']) {
     await denied('open_tab', { url: address }, /HTTP/);
   }
   const link = new URL('/untracked?src=prd#/details', url).href;
   const external = await openTab(link);
-  await denied('list_pages', { tabId: external.tabId }, /允许查看/);
-  assert.equal((await read('list_pages')).items.length, 1);
+  assert.deepEqual((await read('list_pages', { tabId: external.tabId })).items, []);
+  await denied('inspect_page', { pageId, tabId: external.tabId }, /不匹配/);
+  assert.equal((await read('list_pages')).items.length, 2);
   assert.ok((await read('close_tab', { tabId: external.tabId })).closed);
   await denied('close_tab', { tabId: external.tabId }, /只能关闭/);
-  await denied('list_comments', { pageId: other.id }, /未授权/);
+  await denied('list_comments', { pageId: crypto.randomUUID() }, /未加入 DraftPins/);
   assert.equal((await read('get_versions', { pageId })).versions.length, 1);
-  assert.equal((await read('list_projects')).write, false);
   const targets = () => read('list_targets', { pageId, query: '退款' });
-  assert.equal((await read('list_projects')).live, false);
-  await denied('inspect_page', { pageId }, /允许查看已打开的页面/);
-  await denied('list_targets', { pageId }, /允许查看已打开的页面/);
-  // An existing 0.6 grant only covered the foreground tab.
-  await worker.evaluate(async grant => {
-    delete grant.background;
-    await chrome.storage.local.set({ agentGrant: { ...grant, live: true } });
-  }, grant);
-  assert.equal((await read('list_projects')).background, false);
-  await denied('inspect_page', { pageId }, /原授权仅限前台/);
-  await popup.locator('#agent-adjust').click();
-  assert.deepEqual(await checked(), [false, false, false, false]);
-  await popup.locator('#agent-live').check();
-  await popup.locator('#agent-save').click();
-  await popup.locator('#agent-state.online').waitFor();
-  await denied('inspect_page', { pageId: other.id }, /未授权/);
+  await popup.locator('#agent > summary').click();
+  await shot('agent-connected');
   await page.bringToFront();
   const draft = { pageId, version, body: '已结算订单是否允许退款？', targetId: (await targets()).items[0].targetId };
-  await denied('click_element', { pageId, version, tabId: await activeTab(), targetId: draft.targetId }, /只读/);
-  await denied('create_comment', draft, /仅允许读取/);
-  await popup.bringToFront();
-  await popup.locator('#agent-adjust').click();
-  await popup.locator('#agent-write').check();
-  await popup.locator('#agent-scope').selectOption('project');
-  await popup.locator('#agent-save').click();
-  await popup.getByText('分组：我的页面 · 读写').waitFor();
-  await popup.locator('#agent-state.online').waitFor();
-  await shot('agent-connected');
-  assert.equal((await read('list_pages')).items.length, 2);
-  await page.bringToFront();
+  await denied('click_element', { pageId, version, tabId: await activeTab(), targetId: draft.targetId }, /open_tab/);
   await page.evaluate(() => document.querySelector('dialog').showModal());
   await denied('create_comment', draft, /已变化/);
   assert.deepEqual((await targets()).items.map(item => item.label), ['确认退款']);
@@ -333,9 +274,9 @@ test('DraftPins: 本机多个无密钥 stdio MCP 与真实插件的授权、双�
   const edit = { ...ref, version, at: first.at, revision: 0, body: '已结算订单还允许退款吗？', images: [png] };
   await read('update_comment', edit);
   await denied('update_comment', edit, /修改/);
-  await denied('get_screenshot', ref, /单独允许/);
+  assert.equal(created.hasScreenshot, true);
+  assert.equal((await call('get_screenshot', ref)).content[1].mimeType, 'image/webp');
   const picture = { ...ref, at: first.at, revision: 1, index: 1 };
-  await denied('get_comment_image', picture, /单独允许/);
 
   // The original stdio process goes away. Neither survivor needs a client restart
   // or a click on the extension's reconnect button.
@@ -410,14 +351,7 @@ test('DraftPins: 本机多个无密钥 stdio MCP 与真实插件的授权、双�
   const user = await read('get_comment', userRef);
   assert.ok(user.hasScreenshot);
   await denied('update_comment', { ...edit, ...userRef, at: user.messages[0].at }, /自己/);
-  await denied('get_screenshot', userRef, /单独允许/);
   await popup.bringToFront();
-  await popup.locator('#agent-adjust').click();
-  await popup.locator('#agent-photos').check();
-  await popup.locator('#agent-images').check();
-  await popup.locator('#agent-save').click();
-  await popup.getByText('分组：我的页面 · 读写 · 含后台页面 · 含附图').waitFor();
-  await popup.locator('#agent-state.online').waitFor();
   const image = (await call('get_screenshot', userRef)).content[1];
   assert.equal(image.mimeType, 'image/webp');
   assert.equal(Buffer.from(image.data, 'base64').toString('ascii', 8, 12), 'WEBP');
@@ -530,32 +464,13 @@ test('DraftPins: 本机多个无密钥 stdio MCP 与真实插件的授权、双�
   const saved = (await read('list_comments', { pageId })).items;
   assert.equal(saved.at(-1).dialog, '退款审核');
   await popup.bringToFront();
-  await popup.locator('#agent-adjust').click();
-  await popup.locator('#agent-live').uncheck();
-  await popup.locator('#agent-save').click();
-  await popup.locator('#agent-state.online').waitFor();
-  await denied('inspect_page', { pageId }, /允许查看已打开的页面/);
-  await denied('create_text_comment', quote, /允许查看已打开的页面/);
   await read('reply_comment', { ...ref, version, body: '仅回复，不查看画面。' });
   await read('reply_comment', { ...ref, version, images: [png] });
   const photoReply = (await messages()).at(-1);
   assert.equal(photoReply.body, '');
   assert.equal(photoReply.imageCount, 1);
-  // Existing comment grants do not cover memos, even with write and image access.
-  await denied('list_memos', { pageId }, /未授权/);
-  const access = async (level, scope = 'project', images = false) => {
-    await popup.locator('#agent-adjust').click();
-    await popup.locator('#agent-memos').selectOption(level);
-    await popup.locator('#agent-scope').selectOption(scope);
-    await popup.locator('#agent-images').setChecked(images);
-    await popup.locator('#agent-write').uncheck();
-    await popup.locator('#agent-save').click();
-    await popup.locator('#agent-state.online').waitFor();
-    assert.equal((await read('list_projects')).memos, level);
-  };
-  await access('read');
-  await denied('create_memo', { pageId, title: '测试' }, /仅允许读取/);
-  await access('write');
+  assert.equal((await read('list_projects')).memos, 'write');
+  await denied('list_memos', { pageId, scope: 'prototype' }, /memoScopes/);
   await page.bringToFront();
   await ui(function () { this.querySelector('.launcher [aria-label="备忘录"]').click(); });
   const data = { pageId, title: '退款规则', body: '- [ ] 对齐口径', images: [png], commentNumbers: [ref.number] };
@@ -571,9 +486,8 @@ test('DraftPins: 本机多个无密钥 stdio MCP 与真实插件的授权、双�
   const memo = { pageId, memoId: note.memoId, revision: note.revision };
   assert.equal((await read('get_comment', ref)).memos[0].memoId, memo.memoId);
   assert.equal((await read('list_memos', { pageId, query: '口径' })).items.length, 1);
-  await denied('get_memo_image', { ...memo, index: 1 }, /单独允许/);
+  assert.equal((await call('get_memo_image', { ...memo, index: 1 })).content[1].mimeType, 'image/webp');
   await denied('get_memo', { ...memo, pageId: other.id }, /不存在/);
-  await denied('delete_memo', memo, /单独允许/);
   await denied('update_memo', { ...memo, commentNumbers: [999] }, /不存在/);
   const revised = await read('update_memo', { ...memo, pinned: true, images: [png], body: '- [x] 对齐口径' });
   assert.equal(revised.imageCount, 2);
@@ -597,66 +511,37 @@ test('DraftPins: 本机多个无密钥 stdio MCP 与真实插件的授权、双�
   const wide = { pageId, scope: 'prototype' };
   const shared = await read('create_memo', { ...wide, title: '通用规则' });
   assert.equal((await read('list_memos', { ...wide, pageId: other.id })).items[0].memoId, shared.memoId);
-  await access('read', 'page');
-  await denied('list_memos', wide, /未授权/);
-  await denied('list_memos', { pageId: other.id }, /未授权/);
   assert.equal((await read('get_memo', memo)).pinned, true);
-  await access('delete', 'project', true);
   await denied('delete_memo', memo, /已变化/);
   const latestMemo = { ...memo, revision: userMemo.revision };
   assert.equal((await call('get_memo_image', { ...latestMemo, index: 2 })).content[1].mimeType, 'image/webp');
   const trimmed = await read('update_memo', { ...latestMemo, keepImageIndexes: [2], commentNumbers: [] });
   assert.equal(trimmed.imageCount, 1);
   assert.deepEqual((await read('get_comment', ref)).memos, []);
-  assert.ok((await read('delete_memo', { ...memo, revision: trimmed.revision })).deleted);
-  await denied('get_memo', memo, /不存在/);
-  assert.equal((await read('list_memos', { pageId })).items.length, 0);
+  // Agent edits cannot erase the protection of a human revision.
+  await denied('delete_memo', { ...memo, revision: trimmed.revision }, /用户从未修改/);
+  assert.deepEqual(await read('get_memo', memo), trimmed);
   await request({ type: 'update-page', url: url + '/other', pageId: other.id, title: '其他页面', projectName: '单独分组' });
-  await denied('list_memos', wide, /未授权/);
 
-  // Full access is explicit, includes future pages, and can be narrowed again.
-  const restricted = await storedGrant();
-  await full.check();
-  await shot('agent-full-review');
-  assert.deepEqual(await storedGrant(), restricted);
-  await popup.locator('#agent-full-save').click();
-  await popup.getByText('全量授权 · 已连接').waitFor();
-  await shot('agent-full');
   const all = await read('list_projects', {}, third);
   assert.equal(all.scope, 'all');
   assert.equal(all.projects.length, 2);
   assert.ok(all.background && all.live && all.write && all.screenshots && all.messageImages);
-  assert.equal(all.memos, 'delete');
+  assert.ok(all.deleteOwnMemos);
   assert.equal((await read('list_memos', wide)).items[0].memoId, shared.memoId);
   await request({ type: 'track', url: new URL('/added', url).href, title: '新增页面', projectName: '新增分组' });
   const added = (await read('list_pages')).items.find(row => row.title === '新增页面');
   assert.equal(added.tabState, 'closed');
   const noteOnNewPage = await read('create_memo', { pageId: added.pageId, title: '检查权限' });
   assert.ok((await read('delete_memo', { pageId: added.pageId, memoId: noteOnNewPage.memoId, revision: 1 })).deleted);
-  await full.uncheck();
-  await popup.getByText('已连接', { exact: true }).waitFor();
-  assert.deepEqual(await storedGrant(), restricted);
-  await denied('list_memos', wide, /未授权/);
-  await denied('get_versions', { pageId: added.pageId }, /未授权/);
-  assert.equal((await read('list_pages', {}, third)).items.length, 1);
-  await full.check();
-  await popup.locator('#agent-full-save').click();
-  await popup.getByText('全量授权 · 已连接').waitFor();
-  await popup.locator('#agent-disable').click();
-  await popup.getByText('未开启', { exact: true }).waitFor();
-  await denied('list_pages', {}, /未连接/);
-  assert.ok((await call('list_pages', {}, third)).isError);
-  // Full access can also start from an untracked page without tracking it.
+  // Connection status is independent of the active tab.
   const unrelated = await browser.newPage();
   await unrelated.goto(new URL('/untracked', url).href);
   await popup.reload();
   await popup.locator('#page').waitFor();
   await popup.bringToFront();
   await popup.locator('#agent > summary').click();
-  await popup.locator('#agent-empty').waitFor();
-  await full.check();
-  await popup.locator('#agent-full-save').click();
-  await popup.getByText('全量授权 · 已连接').waitFor();
+  await popup.getByText('已连接', { exact: true }).waitFor();
   assert.equal((await read('list_pages')).items.length, 3);
   // The newly discovered prototype route isn't registered until the content
   // script loads. The requested hash route must survive the round trip.
@@ -672,14 +557,28 @@ test('DraftPins: 本机多个无密钥 stdio MCP 与真实插件的授权、双�
   await denied('close_tab', { tabId: child.tabId }, /接手/);
   await child.opened.close();
   await exerciseBilling({ browser, openTab, url, read, denied, activeTab, popup, third });
-  await full.uncheck();
-  await popup.getByText('未开启', { exact: true }).waitFor();
-  await denied('list_pages', {}, /未连接/);
+
+  // Reload with a legacy identity while both stdio processes stay alive.
+  await worker.evaluate(async agentId => {
+    await chrome.storage.local.remove('agentId');
+    await chrome.storage.local.set({ agentGrant: { agentId, key: 'legacy', local: false } });
+  }, agentId);
+  await unrelated.goto('chrome://extensions');
+  const reloaded = browser.waitForEvent('serviceworker');
+  await unrelated.evaluate(async id => {
+    await chrome.developerPrivate.updateProfileConfiguration({ inDeveloperMode: true });
+    await chrome.developerPrivate.reload(id, { failQuietly: true });
+  }, new URL(settings).host);
+  const fresh = await reloaded;
+  assert.equal((await read('get_comment', ref)).messages[0].author, 'agent');
+  assert.deepEqual(await fresh.evaluate(() => chrome.storage.local.get(['agentId', 'agentGrant'])), { agentId });
+  await unrelated.goto(settings);
+  await unrelated.locator('#agent-state.online').waitFor();
   await Promise.all([client.close(), third.close()]);
+  await unrelated.getByText('等待客户端连接', { exact: true }).waitFor();
   await occupy(0);
   await occupy(1);
   await assert.rejects(openBridge(ports), /均被不支持共享的服务占用/);
-  assert.equal(await storedGrant(), undefined);
 });
 
 async function getUI(browser, page) {

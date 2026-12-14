@@ -69,6 +69,10 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   t.after(() => rm(temp, { recursive: true, force: true }));
   const unpacked = join(temp, 'extension');
   await cp(extension, unpacked, { recursive: true });
+  // Never connect the disposable profile to a real DraftPins process.
+  const linkPath = join(unpacked, 'agent-link.js');
+  const linkSource = await readFile(linkPath, 'utf8');
+  await writeFile(linkPath, linkSource.replace('[39127, 39128]', JSON.stringify([server.address().port])));
   const manifestPath = join(unpacked, 'manifest.json');
   const manifest = JSON.parse(await readFile(manifestPath, 'utf-8'));
   manifest.host_permissions = ['http://127.0.0.1/*'];

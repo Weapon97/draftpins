@@ -111,10 +111,10 @@ async function commentPhoto(tab, viewId, send) {
 }
 
 async function liveTarget(route, index, name, args, grant) {
-  if (!grant.live) throw new Error('请在 DraftPins → Agent 协作中开启「允许查看已打开的页面」。');
+  if (!grant.live) throw new Error('当前连接不支持查看页面。');
   const { tab, tabState } = (await liveTabs([route], index, grant, args.tabId)).get(route.id);
   if (!tab) {
-    if (!grant.background) throw new Error('原授权仅限前台。请在「Agent 协作 → 调整权限」中确认允许查看已打开的页面并更新授权，或切回该页。');
+    if (!grant.background) throw new Error('当前连接仅限前台，请切回该页。');
     if (tabState === 'multiple') throw new Error('该页面有多个后台标签页。请指定目标 tabId，或将目标页切到前台。');
     if (tabState === 'unavailable') throw new Error('浏览器已暂停或卸载该标签页，请先激活一次。');
     if (args.tabId !== undefined) throw new Error('指定标签页与该页面不匹配或尚未加载，请用 list_pages 核对 tabId 和 pageId。');
@@ -168,13 +168,14 @@ export async function runTool(grant, name, args, index, { getPage, recordMessage
   if (name === 'list_projects') {
     const ids = new Set(routes.map(route => route.projectId));
     return { projects: grant.all ? index.projects : index.projects.filter(item => ids.has(item.id)),
-      memos: grant.memos ?? 'off', scope: grant.all ? 'all' : grant.pageId ? 'page' : 'project', write: grant.write,
+      memos: grant.memos ?? 'off', deleteOwnMemos: grant.deleteOwnMemos === true,
+      scope: grant.all ? 'all' : grant.pageId ? 'page' : 'project', write: grant.write,
       background: grant.background === true, tabs: true, interactions: Boolean(grant.live && grant.background && grant.write),
       screenshots: grant.photos, messageImages: grant.images === true, live: grant.live === true };
   }
   if (name === 'list_pages') {
     const specific = args.tabId !== undefined;
-    if (specific && !grant.live) throw new Error('请在 DraftPins → Agent 协作中开启「允许查看已打开的页面」。');
+    if (specific && !grant.live) throw new Error('当前连接不支持查看页面。');
     const result = specific ? { items: routes, nextOffset: null } : slice(routes, args.offset);
     const tabs = grant.live ? await liveTabs(result.items, index, grant, args.tabId) : null;
     if (specific) result.items = routes.filter(route => {
@@ -210,7 +211,7 @@ export async function runTool(grant, name, args, index, { getPage, recordMessage
     return result;
   }
   const route = routes.find(item => item.id === args.pageId);
-  if (!route && !(name === 'search_comments' && !args.pageId)) throw new Error('页面不存在或未授权。');
+  if (!route && !(name === 'search_comments' && !args.pageId)) throw new Error('页面未加入 DraftPins，请用 list_pages 核对页面。');
   if (memoTools.includes(name)) return runMemo(index, route, name, args, { readImage, grant });
   if (name === 'list_comments' || name === 'search_comments') {
     const query = args.query?.toLowerCase();
@@ -263,7 +264,7 @@ export async function runTool(grant, name, args, index, { getPage, recordMessage
     return result;
   }
   if (name === 'get_comment_image') {
-    if (!grant.images) throw new Error('请在插件的 Agent 协作中单独允许读取消息图片。');
+    if (!grant.images) throw new Error('当前连接不支持读取消息图片。');
     const item = thread.records.find(record => isMessage(record) && record.at === args.at);
     if (!item || (item.edits?.length ?? 0) !== args.revision) throw new Error('消息已变化，请重新读取对话。');
     const id = latest(item).imageIds?.[args.index - 1];
@@ -271,11 +272,11 @@ export async function runTool(grant, name, args, index, { getPage, recordMessage
     return { data: (await readImage(id)).split(',')[1], version: latest(item).version };
   }
   if (name === 'get_screenshot') {
-    if (!grant.photos) throw new Error('请在插件的 Agent 协作中单独允许读取截图。');
+    if (!grant.photos) throw new Error('当前连接不支持读取截图。');
     const data = await locationImage(page, thread.id);
     return { data: data.split(',')[1], version: (thread.positions ?? thread.records)[0].version };
   }
-  if (!grant.write) throw new Error('当前仅允许读取。请在 Agent 协作中允许写入。');
+  if (!grant.write) throw new Error('当前仅允许读取。');
   if (!version || args.version !== version) throw new Error('页面版本已变化或尚未读取，请重新确认版本。');
   const { images, ...targetArgs } = args;
   const message = { version, body: args.body, images, threadId: thread?.id };

@@ -4,16 +4,11 @@
 
 ## 连接客户端
 
-在同一台电脑上安装 [Node.js](https://nodejs.org/) 22 或更新版本和 [DraftPins 浏览器扩展](https://github.com/Weapon97/draftpins#安装) 0.8.0 或更新版本。客户端会通过 `npx` 自动启动 MCP 服务，不用手动运行命令或关联项目文件夹。
+在同一台电脑上安装 [Node.js](https://nodejs.org/) 22 或更新版本和 [DraftPins 浏览器扩展](https://github.com/Weapon97/draftpins#安装)。自动连接需要扩展和 MCP 均为 0.8.1 或更新版本。
 
-打开 **DraftPins → Agent 协作**，选择一种授权方式：
+打开 **DraftPins → Agent 协作**，选择客户端并复制配置。使用 [Magpie](#magpie) 时只需复制一次启动命令。也可以分别配置客户端：[Codex](#codex) · [Cursor](#cursor) · [Claude Code](#claude-code) · [VS Code](#vs-code)。客户端通过 stdio 启动 MCP，无需密钥。保存后[检查连接](#检查连接)。下方示例中，`~` 表示你的用户主目录。
 
-- **单页或分组**：在已开启批注的原型页选择范围，核对权限，点「开启本机协作」。默认勾选查看页面、写批注和回复、读取位置截图及消息图片。只查批注和版本时，取消这四项。备忘录权限单独选择。
-- **全量授权**：打开开关并确认。所有分组中已有和新增的 DraftPins 页面都将开放全部权限，包括后台查看、图片读取和备忘录删除。关闭开关恢复之前的授权；原来没有授权则断开。点「撤销授权」会清除所有授权。
-
-展开「连接 AI 客户端」。使用 [Magpie](#magpie) 时只需复制一次启动命令。也可以分别配置客户端：[Codex](#codex) · [Cursor](#cursor) · [Claude Code](#claude-code) · [VS Code](#vs-code)。保存后[检查连接](#检查连接)。
-
-**请仅在可信的电脑上开启。** DraftPins 只监听 `127.0.0.1`，不再使用密钥。能连接本机端口的程序默认可以在后台打开网页、关闭 Agent 新开的标签页，并使用你授予的读写权限。下方示例中，`~` 表示你的用户主目录。
+**请只在可信的电脑上使用。** 连接后可以读写所有分组中已加入 DraftPins 的页面，包括以后新增的页面。普通浏览记录和未加入的页面不会出现在列表中。扩展只连接本机回环地址；多客户端通过本机进程间通信共享连接，不再对 TCP 开放工具转发。本机连接无法区分同一系统用户运行的不同程序。
 
 使用 JSON 的客户端，选好名称后按文件内容操作：
 
@@ -88,17 +83,17 @@ args = ["-y", "--prefer-online", "draftpins-mcp@latest"]
 
 > 用 DraftPins 列出你能访问的页面和版本号，先不要写批注。
 
-插件显示「已连接」且返回了你授权的页面，就可以开始了。如果一直显示「待连接」，确认客户端已启动 `draftpins`，再点插件里的「重新连接」。
+插件显示「已连接」就可以开始了。「等待客户端连接」表示当前没有连接，不影响手动批注。浏览器和客户端可以按任意顺序启动。首次调用或断线后调用时，MCP 最多等待 8 秒。若提示暂时不可用，打开安装了 DraftPins 的浏览器，确认扩展和 MCP 已启动即可。
 
-**升级到 0.8.0**：重启该 MCP，重新加载扩展并刷新原型页。已允许后台查看和写批注时，可直接在 Agent 新开的原型页交互。0.6.0 已有的查看权限仍限前台。如需后台查看，在「调整权限」里勾选「允许查看已打开的页面」并更新授权，也可以选择全量授权。从更早版本升级时，请移除 `draftpins` 的 `DRAFTPINS_KEY` 环境变量，按上面的示例更新启动参数并重新授权。
+**从旧版升级**：重新加载扩展，刷新原型页，重启各客户端的 MCP。已经使用上方的 `@latest` 启动命令的客户端无需重新配置。旧版的单页、分组和读写限制不再生效，保留原 Agent 身份。若仍配置了 `DRAFTPINS_KEY`，可移除。
 
 **运行仓库中的版本**：在仓库根目录执行 `npm ci --prefix mcp`，将客户端配置中的 `command` 改为 `node`，`args` 改为只包含 `mcp/index.js` 绝对路径的数组，然后重启该 MCP。
 
 ### 同时连接多个客户端
 
-每个客户端或网关会话都可以通过 stdio 启动自己的 DraftPins 进程。分别调用 `list_pages`，确认每个客户端都能看到授权页面。
+每个客户端或网关会话都可以通过 stdio 启动自己的 DraftPins 进程。分别调用 `list_pages`，确认每个客户端都能看到已加入的页面。
 
-- **共享授权**：客户端共用一份浏览器授权和 Agent 身份。允许写入时，各客户端可以互相编辑本次授权下创建且未经你改写的首条批注。调整权限或撤销授权会同时影响所有客户端。
+- **共享身份**：各客户端可以互相编辑由 Agent 创建且未经你改写的首条批注。要停止协作，请在各客户端或网关中停用 DraftPins MCP。
 - **自动接管**：第一个实例负责连接扩展，其他实例通过本机连接转发请求。负责连接的实例退出时，剩余实例自动接管；最后一个退出时释放端口。断线时未收到结果的写入不会自动重发，重试前先查保存结果。
 - **端口冲突**：若 `127.0.0.1:39127` 已被不支持共享的旧实例或其他程序占用，新版 MCP 和扩展会使用 `127.0.0.1:39128`。这两个端口用于本机 WebSocket 通信，不是 MCP 客户端要填写的 HTTP 地址。两个端口都被不兼容的程序占用时，请先确认占用进程。
 
@@ -109,12 +104,12 @@ args = ["-y", "--prefer-online", "draftpins-mcp@latest"]
 Agent 用已有的文档工具提取链接。只要连接了本机 MCP，就可以开关标签页，无需额外授权。
 
 - **打开**：对每个链接调用 `open_tab({url})`，使用完整的 HTTP(S) 地址，保留查询参数和路由片段。返回的 `tabId` 标识新开的后台页，不代表页面已经加载。
-- **核对**：加载后调用 `list_pages({tabId})`，用实际匹配的 `pageId` 和 `tabId` 查看并批注。已启用整套原型时，范围内的新路由会自动登记。若加载后仍未匹配，请检查跳转后的页面是否已启用批注并允许后台查看，勿反复开页。
-- **关闭**：按用户要求调用 `close_tab({tabId})`。只传本任务用 `open_tab` 得到的编号。手动打开的页、用户切到过或固定过的页，以及撤销协作前打开的页都不能关闭。
+- **核对**：加载后调用 `list_pages({tabId})`，用实际匹配的 `pageId` 和 `tabId` 查看并批注。已启用整套原型时，范围内的新路由会自动登记。若加载后仍未匹配，请检查跳转后的页面是否已启用批注，勿反复开页。
+- **关闭**：按用户要求调用 `close_tab({tabId})`。只传本任务用 `open_tab` 得到的编号。手动打开的页、用户切到过或固定过的页都不能关闭。
 
 ### 查看和批注
 
-1. 先用 `list_projects` 查看权限。`scope: "all"` 表示全量授权，`background: true` 表示可以查看后台页。按 `list_pages` 的 `nextOffset` 翻页，根据标题和分组选取 `pageId`，无需限定 `current: true`。
+1. 先用 `list_projects` 查看分组和可用功能。`scope: "all"` 表示所有 DraftPins 页面，`background: true` 表示可以查看后台页。按 `list_pages` 的 `nextOffset` 翻页，根据标题和分组选取 `pageId`，无需限定 `current: true`。
 2. 对 `tabState` 为 `current` 或 `background` 的页面调用 `inspect_page`，读取当前视口的文字、控件状态和坐标。弹窗打开时只返回弹窗内容。后台不截屏，默认请求会在 `screenshotError` 中说明原因，仍可直接批注。传 `includeScreenshot: false` 可仅请求结构。需要截图时将页面切到前台，如缺少截图权限再点一次工具栏里的 DraftPins。
 3. 写批注时传入页面的 `pageId` 和最新 `version`。控件用 `create_comment` 和 `targetId`；原文用 `create_text_comment`、`viewId`、`textId` 和片段内唯一的 `exact`；框选用 `create_area_comment`、`viewId` 和 `x,y,width,height`。坐标以视口左上角为原点，单位为 CSS 像素，范围须在 `bounds` 内。若截图缩放过，按 `viewport` 与 `imageSize` 的宽高比换算。目标页滚动、切换前后台、打开弹窗或重新查询后，请使用最新视图。
 
@@ -136,7 +131,7 @@ await client.callTool({
 
 `query` 按控件标签包含的文字查找。`where` 中的条件须同时精确匹配，可指定 `type`、`dialog`、`section`、`card`、`form`、`group`、`field`、`column` 和 `row`。表头不可见时，按返回的列名（如「第1列」）查找。仅查询当前可见区域；弹窗打开时只查当前弹窗。检查 `items`，用 `nextOffset` 翻页。缺少 `targetId` 表示无法唯一锚定，改用可确认的原文或区域批注，不按顺序猜测。
 
-**进入弹窗**：当 `list_projects` 返回 `interactions: true`（允许后台查看和写批注）时，可操作 `open_tab` 新开、用户还未切到或固定过的后台原型。每一步都传相同的 `pageId`、`tabId`，执行动作时附最新的 `version`。
+**进入弹窗**：当 `list_projects` 返回 `interactions: true`时，可操作 `open_tab` 新开、用户还未切到或固定过的后台原型。每一步都传相同的 `pageId`、`tabId`，执行动作时附最新的 `version`。
 
 1. 用 `click_element` 和上一步确认的 `targetId` 点击「编辑」。结果 `dispatched: true` 仅表示发送了点击。
 2. 调用 `wait_for_element`，传 `query: '是否计费'` 和 `where: { dialog: '修改收费' }`。结果格式同 `find_element`，默认等 3 秒，`timeoutMs` 范围为 100–8000。根据返回的 `checked` 判断是否需要切换。
@@ -149,9 +144,9 @@ await client.callTool({
 
 ## 管理备忘录
 
-在 **DraftPins → Agent 协作 → 备忘录权限** 选择只读、读写或含删除的读写权限。默认关闭，独立于批注写入权限。读写权限可编辑用户和 Agent 写的备忘录；草稿仅在浏览器里可见。
+例如告诉助手：「把第 6 条批注的结论整理成本页备忘录，列出待确认的文案。」Agent 可以编辑用户和 Agent 写的备忘录，草稿仅在浏览器里可见。
 
-例如告诉助手：「把第 6 条批注的结论整理成本页备忘录，列出待确认的文案。」先用 `list_projects` 查看 `memos` 权限，再从 `list_pages` 取得 `pageId` 和 `memoScopes`。以下操作均传 `pageId`，`scope` 默认为 `page`。全量授权或授权分组覆盖整个原型及其全部页面时，才能传 `prototype`，从其中任意一页访问同一批备忘录。
+从 `list_pages` 取得 `pageId` 和 `memoScopes`。以下操作均传 `pageId`，`scope` 默认为 `page`。启用整套原型后，可传 `prototype` 从其中任意一页访问同一批备忘录。
 
 ```js
 await client.callTool({
@@ -165,8 +160,8 @@ await client.callTool({
 - `list_memos`：可传 `query` 搜索标题和正文，按置顶和更新时间排序，传 `offset` 续查。用 `get_memo` 和 `memoId` 读取全文、关联编号、`imageCount` 和 `revision`。关联批注的 `get_comment` 也会返回可见的备忘录。
 - `create_memo`：标题（最多 120 字）、正文（最多 10000 字）和图片至少提供一项。无需打开原型页或传页面版本。
 - `update_memo`：传 `memoId` 和最新的 `revision`，只修改指定字段。`commentNumbers` 替换关联编号，传 `[]` 解除全部关联。`images` 按下方格式追加图片，`keepImageIndexes` 指定要保留的原图序号（从 1 开始），省略则保留全部原图。编辑保留修改记录。
-- `get_memo_image`：另需允许读取消息图片。传 `memoId`、`revision` 和从 1 开始的 `index`，读取当前修订的一张 WebP。
-- `delete_memo`：仅在用户明确要求且允许删除时，传 `memoId` 和最新的 `revision`，永久删除该备忘录、历史和图片。关联批注保留。遇到修订冲突，先重读最新内容再决定是否继续。
+- `get_memo_image`：传 `memoId`、`revision` 和从 1 开始的 `index`，读取当前修订的一张 WebP。
+- `delete_memo`：仅在用户明确要求且备忘录由 Agent 创建、用户从未修改过时，传 `memoId` 和最新的 `revision`，永久删除该备忘录、历史和图片。关联批注保留。遇到修订冲突，先重读最新内容再决定是否继续。
 
 ## 给批注加图
 
@@ -184,14 +179,14 @@ await client.callTool({
 });
 ```
 
-- **读取**：`get_comment` 的每条消息都有 `imageCount`。在「Agent 协作」单独勾选「允许读取消息图片」后，调用 `get_comment_image`，传 `pageId`、`number`、该消息的 `at`、`revision` 和从 1 开始的 `index`，逐张读取当前版本的 WebP。关联页共享消息图片。`get_screenshot` 仍只返回当前页的位置截图。
+- **读取**：`get_comment` 的每条消息都有 `imageCount`。调用 `get_comment_image`，传 `pageId`、`number`、该消息的 `at`、`revision` 和从 1 开始的 `index`，逐张读取当前版本的 WebP。关联页共享消息图片。`get_screenshot` 仍只返回当前页的位置截图。
 
 ## 读写边界
 
-- 同一原型内批注编号唯一。可用 `search_comments` 搜索 `#12`，再用返回的 `pageId` 和 `number` 读取批注。跨页关联的对话只返回一次，`locations` 只列授权范围内的位置。对话和解决状态共享；读取位置截图、核对版本和复查记录时，请指定对应的页面。
+- 同一原型内批注编号唯一。可用 `search_comments` 搜索 `#12`，再用返回的 `pageId` 和 `number` 读取批注。跨页关联的对话只返回一次，`locations` 只列 DraftPins 中的位置。对话和解决状态共享；读取位置截图、核对版本和复查记录时，请指定对应的页面。
 
 - Agent 可以用回复提出建议，只有用户能采纳、撤销方案、标记全部已解决或重新打开。`list_comments` 返回方案摘要和 `status`（`open` 未解决、`partial` 部分解决、`resolved` 已解决）。只有全部解决时，`resolved` 才为 `true`。
 - 用 `get_comment` 的 `solutions` 读取当前所有方案及各自的版本、时间和原回复引用（如有）。重新打开不会清空方案。`search_comments` 也会匹配历史文字，整理需求时请区分当前方案和 `resolutionHistory` 中的撤销、重新打开记录。
-- 按页或分组授权时，查看已打开的页面、写入批注和读取已有附图分别授权。实时截图不写入批注或备份；客户端可能按其设置将读取的内容发送给模型，请先收起敏感内容。
-- 后台查看仅限已授权的普通标签页，不访问隐身窗口。回复已有批注不需要查看页面的权限。
-- Agent 只能编辑本次授权下自己创建且未经你改写的首条批注，不能删除消息。点「撤销授权」会断开所有本机客户端。
+- 实时截图不写入批注或备份；客户端可能按其设置将读取的内容发送给模型，请先收起敏感内容。
+- 后台查看仅限已加入 DraftPins 的普通标签页，不访问隐身窗口。回复已有批注无需打开页面。
+- Agent 只能编辑由 Agent 创建且未经你改写的首条批注，不能删除消息。

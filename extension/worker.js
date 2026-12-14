@@ -30,7 +30,7 @@ function enqueue(work) {
 }
 
 watchAgentTabs(enqueue);
-const manageAgent = agentLink(enqueue, async (grant, name, args) => {
+const agentStatus = agentLink(enqueue, async (grant, name, args) => {
   const index = await registry();
   return runTool(grant, name, args, index, { getPage, locationImage, readImage,
     recordMessage: (page, message, agentId) => recordMessage(page, message, index, null, agentId) });
@@ -172,7 +172,7 @@ function routeTitle(url, prototype) {
 async function dispatch(message, sender) {
   const index = await registry();
   if (sender.url === chrome.runtime.getURL('popup.html')) {
-    if (message.type.startsWith('agent-')) return manageAgent(message, index);
+    if (message.type === 'agent-status') return agentStatus();
     if (message.type === 'tracked-sites') return trackedSites(index);
     if (message.type === 'restore-site-scripts') return restoreSiteScripts(index);
     return handlePopup(message, index);

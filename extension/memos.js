@@ -83,10 +83,9 @@ async function notify(route, scope, ownerId, tabId) {
 export async function runMemo(index, route, name, args, { readImage, grant, tabId }) {
   const store = chrome.storage.local;
   const { scope = 'page', memoId, revision } = args;
-  if (!memoScopes(index, route, grant).includes(scope)) throw new Error('未授权该范围的备忘录，请检查 Agent 协作设置。');
+  if (!memoScopes(index, route, grant).includes(scope)) throw new Error('该页面不支持此备忘录范围，请检查 list_pages 返回的 memoScopes。');
   if (grant) {
     if (!memoTools.includes(name)) throw new Error('未知备忘录操作。');
-    if (name === 'delete_memo' && grant.memos !== 'delete') throw new Error('请单独允许删除备忘录。');
     if (['create_memo', 'update_memo'].includes(name) && grant.memos === 'read') throw new Error('备忘录仅允许读取。');
   }
   const prototype = scope === 'prototype' && prototypeAt(index, route.url);
@@ -154,6 +153,11 @@ export async function runMemo(index, route, name, args, { readImage, grant, tabI
     return grant ? { data: data.split(',')[1], version: revision } : data;
   }
   if (name === 'delete_memo') {
+    // A later Agent edit must not make a user's revision disposable.
+    if (grant && grant.memos !== 'delete' &&
+        (!grant.deleteOwnMemos || memo.entries.some(entry => entry.author !== 'agent'))) {
+      throw new Error('Agent 只能删除由 Agent 创建且用户从未修改过的备忘录。');
+    }
     await store.set({ [key]: memos.filter(item => item !== memo) });
     await store.remove([draftKey, draftImages, ...[...imageIds(memo.entries)].map(attachmentKey)]);
     await notify(route, scope, ownerId, tabId);

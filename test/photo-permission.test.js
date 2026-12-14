@@ -14,6 +14,10 @@ test('已授权时新标签页可附图，关闭开关后撤回截图权限', { 
   const dir = await mkdtemp(join(tmpdir(), 'draftpins-photo-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   await cp(new URL('../extension/', import.meta.url), dir, { recursive: true });
+  // Never connect the disposable profile to a real DraftPins process.
+  const linkPath = join(dir, 'agent-link.js');
+  const linkSource = await readFile(linkPath, 'utf8');
+  await writeFile(linkPath, linkSource.replace('[39127, 39128]', JSON.stringify([server.address().port])));
   const path = join(dir, 'manifest.json');
   const manifest = JSON.parse(await readFile(path, 'utf8'));
   // Seed a previously accepted host grant in a disposable Chromium profile.

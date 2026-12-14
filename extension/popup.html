@@ -65,75 +65,28 @@
     </div>
   </div>
   <details id="agent">
-    <summary>Agent 协作<span id="agent-state">未开启</span></summary>
-    <div class="fields">
-      <div id="agent-full-setting">
-        <label for="agent-full">全量授权<input type="checkbox" role="switch" id="agent-full" aria-describedby="agent-full-help"></label>
-        <p class="hint" id="agent-full-help">对所有分组和今后新增的页面开放全部权限。</p>
+    <summary>Agent 协作<span id="agent-state" role="status">等待客户端连接</span></summary>
+    <div id="agent-install">
+      <label for="agent-client">连接 AI 客户端</label>
+      <div class="agent-config-row">
+        <select id="agent-client" aria-label="AI 客户端" aria-describedby="agent-destination">
+          <option value="codex">Codex</option>
+          <option value="magpie">Magpie</option>
+          <option value="cursor">Cursor</option>
+          <option value="claude">Claude Code</option>
+          <option value="copilot">VS Code · Copilot</option>
+          <option value="json">其他（通用 JSON）</option>
+        </select>
+        <button id="agent-config" class="primary" type="button">复制配置</button>
       </div>
-      <div id="agent-full-review" hidden>
-        <p>能连接本机端口的程序都可在后台打开网页、操作和关闭 Agent 新开的原型页。所有原型均允许后台查看、前台截图、读取图片、写批注和回复，以及读写和删除备忘录。</p>
-        <div>
-          <button type="button" id="agent-full-cancel" class="secondary">取消</button>
-          <button type="button" id="agent-full-save" class="primary">确认全量授权</button>
-        </div>
-      </div>
-      <div id="agent-connected" hidden>
-        <p id="agent-access"></p>
-        <details id="agent-install">
-          <summary>连接 AI 客户端</summary>
-          <div class="agent-config-row">
-            <select id="agent-client" aria-label="AI 客户端" aria-describedby="agent-destination">
-              <option value="codex">Codex</option>
-              <option value="magpie">Magpie</option>
-              <option value="cursor">Cursor</option>
-              <option value="claude">Claude Code</option>
-              <option value="copilot">VS Code · Copilot</option>
-              <option value="json">其他（通用 JSON）</option>
-            </select>
-            <button id="agent-config" class="primary" type="button">复制配置</button>
-          </div>
-          <p class="hint" id="agent-destination"></p>
-          <details id="agent-merge" hidden>
-            <summary>已有配置？合并后复制</summary>
-            <p class="hint">把原文件全文粘贴到下方。插件只在本机更新 draftpins，将合并结果复制到剪贴板，不保存原文。</p>
-            <input id="agent-paste" aria-label="粘贴原配置并复制合并结果" placeholder="在这里粘贴原配置" autocomplete="off" readonly>
-          </details>
-          <p class="hint" id="agent-feedback" role="status"></p>
-          <p class="hint">需 Node.js 22+。多个客户端可同时连接。</p>
-        </details>
-        <div class="agent-buttons">
-          <button id="agent-retry">重新连接</button>
-          <button id="agent-adjust" aria-controls="agent-form" aria-expanded="false">调整权限</button>
-          <button id="agent-disable">撤销授权</button>
-        </div>
-      </div>
-      <form class="fields" id="agent-form" hidden>
-        <label>允许本机 Agent 访问<select id="agent-scope">
-          <option value="page">仅当前页</option>
-          <option value="project">所在分组</option>
-        </select></label>
-        <p class="hint">仅在可信电脑上开启。能连接本机端口的程序可在后台打开网页、关闭 Agent 新开的标签页，并使用以下权限。</p>
-        <div class="agent-permission">
-          <label><input id="agent-live" type="checkbox" aria-describedby="live-help">允许查看已打开的页面</label>
-          <p class="hint" id="live-help">前台和后台都能读取文字和控件。实时截图仅限前台，请先收起敏感内容。</p>
-        </div>
-        <div class="agent-permission">
-          <label><input id="agent-write" type="checkbox" aria-describedby="write-help">允许写批注和回复</label>
-          <p class="hint" id="write-help">可随消息附图。允许查看页面后，可新建批注并在 Agent 新开的原型页交互。新建批注时会自动截取标注位置，后台页会短暂切到前台。所有 Agent 共用同一身份。</p>
-        </div>
-        <label>备忘录权限<select id="agent-memos">
-          <option value="off">不允许</option>
-          <option value="read">只读</option>
-          <option value="write">读取、新建和编辑</option>
-          <option value="delete">读取、新建、编辑和删除</option>
-        </select></label>
-        <label><input id="agent-photos" type="checkbox">允许读取批注的位置截图</label>
-        <label><input id="agent-images" type="checkbox">允许读取消息图片（含关联页、备忘录）</label>
-        <button id="agent-save" class="primary">开启本机协作</button>
-      </form>
-      <p class="hint" id="agent-empty" hidden>如需仅授权单页或分组，请在已开启批注的页面上设置。</p>
-      <p class="hint" id="agent-error" role="alert"></p>
+      <p class="hint" id="agent-destination"></p>
+      <details id="agent-merge" hidden>
+        <summary>已有配置？合并后复制</summary>
+        <p class="hint">把原文件全文粘贴到下方。插件只在本机更新 draftpins，将合并结果复制到剪贴板，不保存原文。</p>
+        <input id="agent-paste" aria-label="粘贴原配置并复制合并结果" placeholder="在这里粘贴原配置" autocomplete="off" readonly>
+      </details>
+      <p class="hint" id="agent-feedback" role="status"></p>
+      <p class="hint">需 Node.js 22+。配置一次，之后自动连接。多个客户端可同时使用已加入 DraftPins 的页面。</p>
     </div>
   </details>
   <p id="status" role="status">正在读取页面…</p>

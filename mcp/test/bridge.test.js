@@ -33,6 +33,9 @@ test('共享桥接隔离请求，允许大图，断线后不重发写入', { tim
 
   const base = 'ws://' + address + ':' + port + '/draftpins/local';
   for (const [url, options] of [
+    [base + '/relay', {}],
+    [base + '/auto', {}],
+    [base + '/auto', { origin: 'https://example.org' }],
     [base + '/relay', { origin: 'https://example.org' }],
     [base + '/relay', { origin }],
     [base, { origin: 'https://example.org' }],
@@ -62,10 +65,44 @@ test('共享桥接隔离请求，允许大图，断线后不重发写入', { tim
   socket.terminate();
   await rejected;
 
-  const restored = await browser(port);
-  const reading = relay.call('list_comments', {});
-  const message = await next(restored);
+  const reading = owner.call('list_comments', {});
+  const restored = new WebSocket(base + '/auto', { origin });
+  const messages = [];
+  const ready = Promise.withResolvers();
+  restored.on('message', raw => {
+    messages.push(JSON.parse(raw));
+    if (messages.length === 2) ready.resolve();
+  });
+  await ready.promise;
+  assert.equal(messages[0].ready, 'draftpins-local-v2');
+  const message = messages[1];
   assert.equal(message.name, 'list_comments');
   restored.send(JSON.stringify({ id: message.id, result: [] }));
   assert.deepEqual(await reading, []);
+});
+
+test('浏览器未打开时提示打开浏览器，超时后新请求仍能等待连接', { timeout: 12000 }, async t => {
+  const reservation = createServer();
+  reservation.listen(0, address);
+  await once(reservation, 'listening');
+  const { port } = reservation.address();
+  await new Promise(resolve => reservation.close(resolve));
+  const owner = await openBridge([port]);
+  t.after(() => owner.close());
+  const relay = await openBridge([port]);
+  t.after(() => relay.close());
+  await assert.rejects(relay.call('reply_comment', {}), /暂时不可用，请打开安装了 DraftPins 的浏览器/);
+  const reading = relay.call('list_pages', {});
+  const socket = new WebSocket('ws://' + address + ':' + port + '/draftpins/local/auto', { origin });
+  const received = [];
+  socket.on('message', raw => {
+    const message = JSON.parse(raw);
+    if (!message.id) return;
+    received.push(message.name);
+    socket.send(JSON.stringify({ id: message.id, result: [] }));
+  });
+  assert.deepEqual(await reading, []);
+  assert.deepEqual(received, ['list_pages']);
+  socket.send('{}');
+  assert.deepEqual(await next(socket), { pong: true });
 });

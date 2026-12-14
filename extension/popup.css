@@ -54,7 +54,7 @@ label { display: grid; gap: 4px; font-size: 13px; font-weight: 500; }
 input, select { border: 1px solid var(--stroke); border-radius: 10px; min-height: 36px; width: 100%; padding: 6px 9px; background: #fff; font-size: 13px; }
 input::placeholder { color: var(--muted); }
 .photo-setting { margin-top: 10px; padding: 10px 2px 2px; border-top: 1px solid var(--line); }
-.photo-setting label, #agent-full-setting label { display: flex; align-items: center; justify-content: space-between; min-height: 32px; cursor: pointer; font-weight: 600; }
+.photo-setting label { display: flex; align-items: center; justify-content: space-between; min-height: 32px; cursor: pointer; font-weight: 600; }
 .photo-setting .hint { margin-top: 2px; }
 input[role=switch] { appearance: none; flex: none; width: 34px; height: 20px; min-height: 0; margin: 0; padding: 2px; border-radius: 12px; background: var(--stroke); cursor: pointer; }
 input[role=switch]::after { content: ""; display: block; width: 14px; height: 14px; border-radius: 50%; background: white; }
@@ -67,17 +67,11 @@ input[role=switch]:disabled { opacity: .55; }
 #status:empty { display: none; }
 #status.error { color: #b52722; }
 #agent { padding-top: 6px; margin-top: 10px; border-top: 1px solid var(--line); }
-#agent-state { margin-left: auto; color: var(--muted); font-size: 12px; }
+#agent-state { margin-left: auto; display: flex; align-items: center; gap: 5px; color: var(--muted); font-size: 12px; }
+#agent-state::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #aaa6a1; }
 #agent-state.online { color: #16734c; }
-#agent-full-setting { margin: 0 2px; }
-#agent-full-review { padding: 12px; background: var(--surface); border-radius: 12px; font-size: 13px; }
-#agent-full-review > div { display: flex; gap: 8px; margin-top: 12px; }
-#agent-full-cancel { flex: none; min-width: 72px; }
-#agent-full-review:not([hidden]) ~ :is(#agent-connected, #agent-form, #agent-empty) { display: none; }
-#agent-connected { display: grid; gap: 7px; background: var(--surface); padding: 12px; border-radius: 12px; }
-#agent-access { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
-.agent-buttons { display: flex; gap: 8px; justify-content: space-between; }
-#agent-install { margin: 0; }
+#agent-state.online::before { background: currentColor; }
+#agent-install { background: var(--surface); padding: 12px; border-radius: 12px; }
 #agent-install summary { min-height: 28px; padding: 2px; }
 .agent-config-row { display: flex; gap: 8px; margin: 6px 0 8px; }
 .agent-config-row select { flex: 1; min-width: 0; }
@@ -87,14 +81,6 @@ input[role=switch]:disabled { opacity: .55; }
 #agent-install .hint:last-child { margin-top: 6px; }
 #agent-feedback { margin-top: 6px; color: #16734c; }
 #agent-feedback.error { color: #a32927; }
-#agent-error { color: #a32927; }
-#agent-error:empty { display: none; }
-.agent-buttons button { border: 0; background: none; padding: 3px; font-size: 12px; font-weight: 550; }
-#agent-disable { color: #a32927; }
-#agent-form { padding: 0 2px; gap: 8px; }
-.agent-permission .hint { margin: 3px 0 2px 22px; }
-#agent-form label:has(input) { display: flex; align-items: center; gap: 7px; font-weight: 400; }
-#agent-form input { accent-color: var(--ink); width: 15px; height: 15px; padding: 0; margin: 0; min-height: 0; }
 #agent-feedback:empty { display: none; }
 footer { padding: 8px 16px; border-top: 1px solid var(--line); display: flex; justify-content: space-between; align-items: center; color: var(--muted); font-size: 12px; }
 footer button { padding: 3px 0; border: 0; background: none; color: var(--ink); font-weight: 600; }

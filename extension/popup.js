@@ -15,7 +15,6 @@ const address = url && new URL(url);
 const defaultTitle = (tab?.title?.trim() || address?.hostname || '').slice(0, 100);
 let isTracked = false;
 let trackedPageId;
-let trackedProjectId;
 let busy = false;
 
 function showStatus(text = '', error = false) {
@@ -123,7 +122,6 @@ async function saveSettings(settings) {
       project.add(new Option(projectName, route.projectId), project.options.length - 1);
     }
     project.value = route.projectId;
-    trackedProjectId = route.projectId;
     $('title').value = title;
     $('project-name').value = '';
     updatePageSettings();
@@ -219,100 +217,15 @@ $('restore-sites').addEventListener('click', async () => {
   }
 });
 
-const agent = $('agent');
 const feedback = $('agent-feedback');
-const fullSwitch = $('agent-full');
-const fullReview = $('agent-full-review');
-let fullAccess = false;
-function agentConnection(connected) {
-  $('agent-state').textContent = (fullAccess ? '全量授权 · ' : '') + (connected ? '已连接' : '待连接');
-  $('agent-state').classList.toggle('online', connected);
-  if (connected) $('agent-install').open = false;
-  $('agent-retry').hidden = connected;
+function agentConnection({ connected }) {
+  const state = $('agent-state');
+  state.textContent = connected ? '已连接' : '等待客户端连接';
+  state.classList.toggle('online', connected);
 }
 chrome.runtime.onMessage.addListener(message => {
-  if (message.type === 'agent-link-state' && !$('agent-connected').hidden) agentConnection(message.connected);
+  if (message.type === 'agent-link-state') agentConnection(message);
 });
-async function agentAction(type, options = {}) {
-  feedback.textContent = '';
-  $('agent-error').textContent = '';
-  try {
-    const grant = await send({ type, ...options });
-    const active = grant && !grant.needsConfirmation;
-    fullAccess = grant?.all === true;
-    fullSwitch.checked = fullAccess;
-    fullReview.hidden = true;
-    $('agent-full-help').textContent = !fullAccess ? '对所有分组和今后新增的页面开放全部权限。' :
-      grant.restoresPrevious ? '关闭后恢复之前的授权范围和权限。' : '关闭后，所有 Agent 将断开连接。';
-    agentConnection(Boolean(grant?.connected));
-    if (!active) $('agent-state').textContent = grant ? '需重新授权' : '未开启';
-    $('agent-connected').hidden = !active;
-    $('agent-empty').hidden = Boolean(active || trackedPageId);
-    $('agent-form').hidden = Boolean(active) || !trackedPageId;
-    $('agent-adjust').hidden = fullAccess || !trackedPageId;
-    $('agent-adjust').setAttribute('aria-expanded', 'false');
-    $('agent-install').open = Boolean(active && !grant.connected && type !== 'agent-reconnect');
-    if (fullAccess) {
-      $('agent-access').textContent = '所有分组及新增页面 · 全部读写权限，含后台查看和删除备忘录';
-      return;
-    }
-    $('agent-save').textContent = active ? '更新授权范围' : '开启本机协作';
-    const group = [...project.options].find(option => option.value === trackedProjectId);
-    $('agent-scope').options[1].textContent = '整个分组 · ' + (group?.textContent ?? '');
-    const sameGroup = grant?.projectId && grant.projectId === trackedProjectId;
-    $('agent-scope').value = sameGroup ? 'project' : 'page';
-    $('agent-memos').value = grant?.memos ?? 'off';
-    for (const permission of ['write', 'live', 'images', 'photos']) {
-      $('agent-' + permission).checked = !grant || grant[permission] === true;
-    }
-    if (!active) return;
-    $('agent-access').textContent = (grant.pageId ? '页面：' : '分组：') + grant.label +
-      (grant.write ? ' · 读写' : ' · 只读') + (grant.live ? (grant.background ? ' · 含后台页面' : ' · 仅看前台') : '') +
-      (grant.photos ? ' · 含附图' : '') + (grant.images ? ' · 含消息图片' : '') +
-      (grant.memos && grant.memos !== 'off' ? ' · 备忘录：' + $('agent-memos').selectedOptions[0].text : '');
-  } catch (error) {
-    fullSwitch.checked = fullAccess;
-    fullReview.hidden = true;
-    $('agent-error').textContent = error.message;
-  }
-}
-async function setFullAccess(enabled) {
-  fullSwitch.disabled = $('agent-full-save').disabled = $('agent-full-cancel').disabled = true;
-  await agentAction('agent-full', { enabled });
-  fullSwitch.disabled = $('agent-full-save').disabled = $('agent-full-cancel').disabled = false;
-  agent.scrollIntoView({ block: 'nearest' });
-}
-fullSwitch.addEventListener('change', () => {
-  if (fullAccess) return setFullAccess(false);
-  fullReview.hidden = !fullSwitch.checked;
-  agent.scrollIntoView({ block: 'nearest' });
-});
-$('agent-full-cancel').addEventListener('click', () => {
-  fullSwitch.checked = false;
-  fullReview.hidden = true;
-  fullSwitch.focus();
-});
-$('agent-full-save').addEventListener('click', () => setFullAccess(true));
-$('agent-adjust').addEventListener('click', () => {
-  $('agent-install').open = false;
-  const form = $('agent-form');
-  form.hidden = !form.hidden;
-  $('agent-adjust').setAttribute('aria-expanded', String(!form.hidden));
-  if (!form.hidden) form.scrollIntoView({ block: 'nearest' });
-});
-agent.addEventListener('toggle', () => {
-  if (agent.open) {
-    agentAction('agent-status').then(() => agent.scrollIntoView({ block: 'nearest' }));
-  }
-});
-$('agent-form').addEventListener('submit', async event => {
-  event.preventDefault();
-  await agentAction('agent-enable', { pageId: trackedPageId, projectId: trackedProjectId, scope: $('agent-scope').value,
-    memos: $('agent-memos').value, live: $('agent-live').checked, write: $('agent-write').checked, photos: $('agent-photos').checked, images: $('agent-images').checked });
-  agent.scrollIntoView({ block: 'nearest' });
-});
-$('agent-retry').addEventListener('click', () => agentAction('agent-reconnect'));
-$('agent-disable').addEventListener('click', () => agentAction('agent-disable'));
 const agentClient = $('agent-client');
 const destinations = {
   codex: '添加到 ~/.codex/config.toml，再重启 Codex。已有 DraftPins 时替换原配置。',
@@ -450,7 +363,6 @@ try {
     const state = await send({ type: 'setup' });
     isTracked = Boolean(state.route || state.prototype);
     trackedPageId = state.route?.id;
-    trackedProjectId = state.route?.projectId;
     $('page').hidden = false;
     $('tracked').hidden = !isTracked;
     $('open').hidden = !isTracked;
@@ -486,7 +398,7 @@ try {
     updatePageSettings();
     showStatus();
   }
-  await agentAction('agent-status');
+  agentConnection(await send({ type: 'agent-status' }));
 } catch (error) {
   showStatus(error.message, true);
 }
