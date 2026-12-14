@@ -101,7 +101,7 @@
           <option value="page">仅当前页</option>
           <option value="project">所在分组</option>
         </select></label>
-        <p class="hint">默认只把批注和版本记录提供给你的 AI 客户端。</p>
+        <p class="hint">只需查批注和版本？取消下方全部勾选，备忘录选「不允许」。</p>
         <div class="agent-permission">
           <label><input id="agent-live" type="checkbox" aria-describedby="live-help">允许查看当前页面</label>
           <p class="hint" id="live-help">可按需读取当前标签页的文字、控件和实时截图。请先收起敏感内容。</p>
@@ -110,8 +110,14 @@
           <label><input id="agent-write" type="checkbox" aria-describedby="write-help">允许写批注和回复</label>
           <p class="hint" id="write-help">可随消息添加图片。新建需同时允许查看页面。只能修改自己写的首条批注。</p>
         </div>
+        <label>备忘录权限<select id="agent-memos">
+          <option value="off">不允许</option>
+          <option value="read">只读</option>
+          <option value="write">读取、新建和编辑</option>
+          <option value="delete">读取、新建、编辑和删除</option>
+        </select></label>
         <label><input id="agent-photos" type="checkbox">允许读取批注的位置截图</label>
-        <label><input id="agent-images" type="checkbox">允许读取消息图片（含关联页共享的图片）</label>
+        <label><input id="agent-images" type="checkbox">允许读取消息图片（含关联页、备忘录）</label>
         <button id="agent-save" class="primary">授权并生成配置</button>
       </form>
       <p class="hint" id="agent-empty" hidden>在已开启批注的页面上设置授权。</p>

@@ -1,12 +1,15 @@
 import { pageKey, pageUrl, prototypeAt, scopesOverlap, snapshotKey, webAddress } from './model.js';
 import { discussion, discussionKey, expandPage, storedPage } from './linked-threads.js';
 import { attachmentKey } from './capture.js';
+import { memoKey, validMemoEntry } from './memos.js';
 import { imageIds, isMessage } from './message-images.js';
 
 export function exportBackup({ registry: index = { projects: [], routes: [] }, ...records }) {
   return {
     format: 'prototype-notes', schemaVersion: 1, exportedAt: new Date().toISOString(),
     projects: index.projects,
+    memos: ['page', 'prototype'].flatMap(scope => (scope === 'page' ? index.routes : index.prototypes ?? [])
+      .flatMap(({ id }) => (records[memoKey(scope, id)] ?? []).map(memo => ({ scope, ownerId: id, ...memo })))),
     attachments: Object.fromEntries(Object.entries(records)
       .filter(([key]) => key.startsWith('attachment:')).map(([key, data]) => [key.slice('attachment:'.length), data])),
     ...(index.prototypes?.length && { prototypes: index.prototypes }),
@@ -95,6 +98,24 @@ export function restoreBackup(backup) {
   for (const [id, group] of linked) {
     const { locations } = records[discussionKey(id)];
     check(locations.length === group.pages.size && locations.every(location => group.pages.delete(location.pageId)));
+  }
+  const memoIds = new Set();
+  const memos = backup.memos ?? [];
+  check(Array.isArray(memos));
+  for (const { id, scope, ownerId, entries } of memos) {
+    check(validId(id) && !memoIds.has(id) && Array.isArray(entries) && entries.length);
+    memoIds.add(id);
+    const targets = scope === 'page' ? registry.routes : scope === 'prototype' ? prototypes : [];
+    check(targets.some(target => target.id === ownerId));
+    const history = entries.map(({ title, body, pinned, threadIds, imageIds, at, author }) => {
+      const entry = { title, body, pinned, threadIds, imageIds, at, author };
+      check(validMemoEntry(entry) && threadIds.every(validId) && new Set(threadIds).size === threadIds.length);
+      check(['agent', 'user'].includes(author) && typeof at === 'string' && Number.isFinite(Date.parse(at)));
+      check(new Set(imageIds).size === imageIds.length);
+      for (const image of imageIds) attachment(image, 'memo:' + scope + ':' + id);
+      return entry;
+    });
+    (records[memoKey(scope, ownerId)] ??= []).push({ id, entries: history });
   }
   return records;
 }

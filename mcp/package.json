@@ -1,7 +1,7 @@
 {
   "name": "draftpins-mcp",
-  "version": "0.3.0",
-  "description": "Read, create and reply to DraftPins browser annotations from a local MCP client.",
+  "version": "0.4.0",
+  "description": "Review prototypes, annotate browser pages and manage DraftPins memos from a local MCP client.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Weapon97/draftpins.git",

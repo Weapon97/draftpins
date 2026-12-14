@@ -48,22 +48,28 @@ async function encodeImage(data) {
   }
 }
 
-export async function messageContent({ body, images = [], keepImageIds }, current, extra) {
+export async function prepareImages({ images = [], keepImageIds }, current, extra) {
   const existing = current?.imageIds ?? [];
   const kept = keepImageIds ?? existing;
   if (!Array.isArray(kept) || new Set(kept).size !== kept.length || kept.some(id => !existing.includes(id))) {
     throw new Error('原图片已变化，请重新编辑。');
   }
   if (!Array.isArray(images) || images.length + kept.length > 9) throw new Error('每条消息最多添加 9 张图片。');
-  if (body === undefined && images.length) body = current?.body ?? '';
-  if (typeof body !== 'string' || body.length > 10000 || !(body.trim() || kept.length || images.length)) {
-    throw new Error('请输入批注或添加图片，文字最多 10000 字。');
-  }
   const ids = [...kept];
   for (const data of images) {
     const id = crypto.randomUUID();
     extra[attachmentKey(id)] = await encodeImage(data);
     ids.push(id);
+  }
+  return ids;
+}
+
+export async function messageContent(message, current, extra) {
+  const ids = await prepareImages(message, current, extra);
+  let { body } = message;
+  if (body === undefined && message.images?.length) body = current?.body ?? '';
+  if (typeof body !== 'string' || body.length > 10000 || !(body.trim() || ids.length)) {
+    throw new Error('请输入批注或添加图片，文字最多 10000 字。');
   }
   return { body: body.trim(), ...(ids.length && { imageIds: ids }) };
 }

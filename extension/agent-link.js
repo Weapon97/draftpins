@@ -97,6 +97,7 @@ export function agentLink(enqueue, run) {
         key: grant?.key ?? hex(crypto.getRandomValues(new Uint8Array(32))),
         agentId: grant?.agentId ?? crypto.randomUUID(),
         ...(group ? { projectId: route.projectId } : { pageId: route.id, url: route.url }),
+        memos: ['read', 'write', 'delete'].includes(message.memos) ? message.memos : 'off',
         write: message.write === true, photos: message.photos === true, images: message.images === true, live: message.live === true
       };
       disconnect();
@@ -112,6 +113,6 @@ export function agentLink(enqueue, run) {
       ? index.routes.find(item => item.id === grant.pageId && item.url === grant.url)?.title
       : index.projects.find(item => item.id === grant.projectId)?.name;
     return { connected, label: label ?? '原授权范围已失效', pageId: grant.pageId, projectId: grant.projectId,
-      write: grant.write, photos: grant.photos, images: grant.images === true, live: grant.live === true };
+      memos: grant.memos ?? 'off', write: grant.write, photos: grant.photos, images: grant.images === true, live: grant.live === true };
   };
 }

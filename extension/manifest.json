@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "DraftPins",
   "description": "在在线 HTML 上标记口头规则，刷新时追踪版本变化。",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "minimum_chrome_version": "120",
   "permissions": ["activeTab", "alarms", "scripting", "storage", "unlimitedStorage"],
   "optional_host_permissions": ["<all_urls>"],

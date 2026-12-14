@@ -1,4 +1,5 @@
 import { pageUrl, prototypeAt, sitePattern } from './model.js';
+import { memoIndex, memoScopes, memoTools, runMemo } from './memos.js';
 import { isMessage } from './message-images.js';
 import { captureInspection } from './capture.js';
 
@@ -98,7 +99,8 @@ export async function runTool(grant, name, args, index, { getPage, recordMessage
   if (name === 'list_projects') {
     const ids = new Set(routes.map(route => route.projectId));
     return { projects: index.projects.filter(item => ids.has(item.id)),
-      scope: grant.pageId ? 'page' : 'project', write: grant.write, screenshots: grant.photos, messageImages: grant.images === true, live: grant.live === true };
+      memos: grant.memos ?? 'off', scope: grant.pageId ? 'page' : 'project', write: grant.write,
+      screenshots: grant.photos, messageImages: grant.images === true, live: grant.live === true };
   }
   if (name === 'list_pages') {
     const result = slice(routes, args.offset);
@@ -106,7 +108,8 @@ export async function runTool(grant, name, args, index, { getPage, recordMessage
     result.items = await Promise.all(result.items.map(async route => {
       const page = await getPage(route, index);
       return { pageId: route.id, title: route.title, projectId: route.projectId,
-        version: versionOf(page), comments: page.threads.length, current: current?.url === route.url };
+        memoScopes: memoScopes(index, route, grant), version: versionOf(page),
+        comments: page.threads.length, current: current?.url === route.url };
     }));
     return result;
   }
@@ -131,6 +134,7 @@ export async function runTool(grant, name, args, index, { getPage, recordMessage
   }
   const route = routes.find(item => item.id === args.pageId);
   if (!route && !(name === 'search_comments' && !args.pageId)) throw new Error('页面不存在或未授权。');
+  if (memoTools.includes(name)) return runMemo(index, route, name, args, { readImage, grant });
   if (name === 'list_comments' || name === 'search_comments') {
     const query = args.query?.toLowerCase();
     const rows = [], seen = new Set();
@@ -167,7 +171,14 @@ export async function runTool(grant, name, args, index, { getPage, recordMessage
   const creating = ['create_comment', 'create_text_comment', 'create_area_comment'].includes(name);
   const thread = page.threads.find(item => item.number === args.number);
   if (!creating && !thread) throw new Error('找不到这条批注。');
-  if (name === 'get_comment') return visible(conversation(page, thread, args.offset));
+  if (name === 'get_comment') {
+    const result = visible(conversation(page, thread, args.offset));
+    if (memoScopes(index, route, grant).length) {
+      result.memos = (await memoIndex(index, route, grant)).filter(item => item.threadIds.includes(thread.id))
+        .map(({ memoId, scope, title, revision }) => ({ memoId, scope, title, revision }));
+    }
+    return result;
+  }
   if (name === 'get_comment_image') {
     if (!grant.images) throw new Error('请在插件的 Agent 协作中单独允许读取消息图片。');
     const item = thread.records.find(record => isMessage(record) && record.at === args.at);

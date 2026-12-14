@@ -2,9 +2,10 @@ import { blankPage, blankRegistry, inPrototype, observe, pageKey, pageUrl, perso
   prototypeAt, scopesOverlap, sitePattern, snapshotKey, webAddress, workspaceFiles } from './model.js';
 import { exportBackup, restoreBackup } from './backup.js';
 import { agentLink } from './agent-link.js';
+import { memoIndex, runMemo } from './memos.js';
 import { runTool } from './agent-tools.js';
 import { describePosition, discussion, discussionKey, expandPage, linkThread, numberPrototype,
-  removePosition, storedPage } from './linked-threads.js';
+  removePosition, storedPage, threadPages } from './linked-threads.js';
 import { imageIds, isMessage, messageContent } from './message-images.js';
 import { updateSolutions } from './solutions.js';
 import { attachmentKey, captureRegion, maxImageBytes } from './capture.js';
@@ -202,15 +203,13 @@ async function dispatch(message, sender) {
       linking: pending ? linkLabel(pending.thread) : null };
   }
   if (!route || route.id !== message.pageId) throw new Error('页面链接已变更，请重新打开 DraftPins。');
+  if (message.type === 'memo-index') return memoIndex(index, route);
+  if (message.type === 'memo') return runMemo(index, route, message.action, message,
+    { readImage, tabId: sender.tab.id });
   if (message.type === 'prototype-threads') {
     if (!prototype) throw new Error('当前页没有启用整个原型。');
     const routes = index.routes.filter(item => inPrototype(prototype.scope, item.url));
-    const pages = await store.get(routes.map(item => pageKey(item.id)));
-    const keys = Object.values(pages).flatMap(page => page.threads.filter(t => t.positions).map(t => discussionKey(t.id)));
-    const shared = keys.length ? await store.get([...new Set(keys)]) : {};
-    return routes.map(({ id, title, url, entryUrl }) => ({
-      id, title, url, entryUrl, threads: expandPage(pages[pageKey(id)], shared, index).threads
-    }));
+    return threadPages(index, routes, store);
   }
   if (['visit-result', 'result-image', 'message-image'].includes(message.type)) {
     const local = message.type === 'message-image' && !message.targetId;

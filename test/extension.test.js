@@ -410,7 +410,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   });
   const normalDock = await dockState();
   assert.deepEqual([normalDock.center, normalDock.bottom, normalDock.labels],
-    [360, 22, ['移动工具栏', '写批注', '本页批注 1', '隐藏数字标记']], '本页批注按对话计数，回复不单独计数');
+    [360, 22, ['移动工具栏', '写批注', '本页批注 1', '备忘录', '隐藏数字标记']], '本页批注按对话计数，回复不单独计数');
   await press('隐藏数字标记', '.launcher button');
   assert.ok(await ui(function () {
     return !this.querySelector('.pin:not([hidden])') && this.querySelector('.pin-preview').hidden &&
@@ -1851,4 +1851,88 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
     const data = await updatedWorker.evaluate(() => chrome.storage.local.get(null));
     return ids.every(id => !data['attachment:' + id]);
   }, '删除对话后不应残留图片或历史版本附件');
+
+  await press('备忘录', '.launcher button');
+  await press('＋ 新建');
+  await until(() => ui(function () { return this.activeElement?.matches('.memo-title'); }), '未打开新建备忘录');
+  await page.keyboard.insertText('提交前检查');
+  await page.keyboard.press('Tab');
+  await page.keyboard.insertText('确认后显示**审批结果**，不可重复提交。\n- [ ] 校对按钮文案');
+  await attachImage('paste', '.memo-form');
+  await press('关联批注', '.memo-choices summary');
+  await ui(function () { this.querySelector('.memo-choices input').click(); });
+  await show('草稿已保存');
+  await page.screenshot({ path: fileURLToPath(new URL('../test-results/memo-edit.png', import.meta.url)),
+    clip: await ui(function () { return this.querySelector('.drawer').getBoundingClientRect().toJSON(); }) });
+  const draftBackup = exportBackup(await updatedWorker.evaluate(() => chrome.storage.local.get(null)));
+  assert.deepEqual(draftBackup.memos, []);
+  assert.ok(!JSON.stringify(draftBackup).includes('提交前检查'));
+  await page.reload();
+  await press('备忘录', '.launcher button');
+  await press('＋ 新建');
+  await show('已恢复草稿');
+  await press('保存备忘录');
+  await show('提交前检查');
+  await until(() => ui(function () { return this.querySelector('.memo-entry img')?.naturalWidth; }), '图片草稿未恢复');
+  assert.equal(await ui(function () { return this.querySelector('.memo-body strong').textContent; }), '审批结果');
+  await press('置顶');
+  await show('取消置顶');
+  await ui(function () { this.querySelector('.memo-body input').click(); });
+  await show('修改记录 · 2');
+  assert.ok(await ui(function () { return this.querySelector('.memo-body input').checked; }));
+  await press('#6  编号不复用。', '.memo-links button');
+  await showCard(6);
+  await press('备忘录 · 提交前检查', '.memo-backlinks button');
+  await press('编辑', '.memo-main button');
+  await show('编辑 · 本页');
+  await press('移除图片 1', '.memo-form button');
+  await press('保存备忘录');
+  await show('修改记录 · 3');
+  await press('修改记录 · 3', '.memo-history summary');
+  await until(() => ui(function () {
+    return !this.querySelector('.memo-main > .memo-entry img') && this.querySelector('.memo-history img')?.naturalWidth;
+  }), '历史图片未保留');
+  await press('‹ 本页备忘录');
+  await press('搜索标题或正文', '.memo-panel input[type=search]');
+  await page.keyboard.insertText('不存在的关键词');
+  await show('没有匹配的备忘录');
+  await press('清空搜索', '.memo-panel button');
+  await show('已完成 1/1');
+  await press('整个原型', '.memo-panel button');
+  await press('＋ 新建');
+  await until(() => ui(function () { return this.activeElement?.matches('.memo-title'); }), '未打开原型备忘录');
+  await page.keyboard.insertText('费用审批 · 评审结论');
+  await page.keyboard.press('Tab');
+  await page.keyboard.insertText('订单和首页沿用**同一套审批规则**。\n\n## 上线前确认\n- [x] 统一提交入口的文案\n- [ ] 补充重复提交时的提示\n- [ ] 和财务确认退款权限');
+  await press('关联批注', '.memo-choices summary');
+  await ui(function () {
+    for (const box of [...this.querySelectorAll('.memo-choices input')].slice(0, 2)) box.click();
+  });
+  await press('保存备忘录');
+  await show('费用审批 · 评审结论');
+  assert.equal(await ui(function () { return this.querySelectorAll('.memo-links button').length; }), 2);
+  await page.screenshot({ path: fileURLToPath(new URL('../test-results/memo-preview.png', import.meta.url)),
+    clip: await ui(function () { return this.querySelector('.drawer').getBoundingClientRect().toJSON(); }) });
+  const memoBackup = exportBackup(await updatedWorker.evaluate(() => chrome.storage.local.get(null)));
+  const restoredMemos = restoreBackup(memoBackup);
+  assert.deepEqual(exportBackup(restoredMemos).memos, memoBackup.memos);
+  const savedMemo = memoBackup.memos.find(item => item.scope === 'page');
+  const historic = savedMemo.entries[0].imageIds[0];
+  assert.ok(restoredMemos['attachment:' + historic]);
+  assert.throws(() => restoreBackup({ ...memoBackup, memos: [{ ...savedMemo, ownerId: 'invalid' }] }), /备份/);
+  await page.locator('#orders').click();
+  await press('备忘录 1', '.launcher button');
+  await show('还没有备忘录');
+  await press('整个原型', '.memo-panel button');
+  await show('费用审批 · 评审结论');
+  await page.locator('#home').click();
+  await press('备忘录 2', '.launcher button');
+  await show('提交前检查');
+  await ui(function () { this.querySelector('.memo-row').click(); });
+  await press('删除', '.memo-main button');
+  await press('确认删除', '.memo-main button');
+  await show('还没有备忘录');
+  const afterMemoDelete = await updatedWorker.evaluate(() => chrome.storage.local.get(null));
+  assert.ok(!afterMemoDelete['attachment:' + historic]);
+  assert.equal(afterMemoDelete['page:' + existingEntry.id].threads[0].number, 6);
 });

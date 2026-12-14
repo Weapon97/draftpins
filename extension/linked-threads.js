@@ -53,6 +53,15 @@ export function expandPage(page, records, index) {
   return page;
 }
 
+export async function threadPages(index, routes, store) {
+  const pages = await store.get(routes.map(item => pageKey(item.id)));
+  const keys = Object.values(pages).flatMap(page => page.threads.filter(t => t.positions).map(t => discussionKey(t.id)));
+  const shared = keys.length ? await store.get([...new Set(keys)]) : {};
+  return routes.map(({ id, title, url, entryUrl }) => ({
+    id, title, url, entryUrl, threads: expandPage(pages[pageKey(id)], shared, index).threads
+  }));
+}
+
 export function discussion(thread) {
   const { positions, attachmentId, attachmentBounds, locations, ...shared } = thread;
   shared.locations = locations.map(({ title, ...item }) => item);

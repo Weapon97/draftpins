@@ -56,7 +56,7 @@ export function sitePattern(url) {
 
 export const snapshotKey = (id, version) => `snapshot:${id}:${version}`;
 export const pageKey = id => `page:${id}`;
-export const workspaceFiles = ['anchors.js', 'inspection.js', 'review.js', 'diff.js', 'style.js', 'share.js', 'workspace.js'];
+export const workspaceFiles = ['anchors.js', 'inspection.js', 'review.js', 'diff.js', 'style.js', 'share.js', 'memo-panel.js', 'workspace.js'];
 export const personalProject = { id: 'personal', name: '我的页面' };
 export const pinColors = [
   { id: 'blue', label: '蓝色', value: '#1456f0' },

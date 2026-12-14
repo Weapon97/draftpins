@@ -248,13 +248,14 @@ async function agentAction(type, options = {}) {
     $('agent-scope').options[1].textContent = '整个分组 · ' + (group?.textContent ?? '');
     const sameGroup = grant?.projectId && grant.projectId === trackedProjectId;
     $('agent-scope').value = sameGroup ? 'project' : 'page';
-    $('agent-write').checked = Boolean(grant?.write);
-    $('agent-live').checked = Boolean(grant?.live);
-    $('agent-images').checked = Boolean(grant?.images);
-    $('agent-photos').checked = Boolean(grant?.photos);
+    $('agent-memos').value = grant?.memos ?? 'off';
+    for (const permission of ['write', 'live', 'images', 'photos']) {
+      $('agent-' + permission).checked = !grant || grant[permission] === true;
+    }
     if (!grant) return;
     $('agent-access').textContent = (grant.pageId ? '页面：' : '分组：') + grant.label +
-      (grant.write ? ' · 读写' : ' · 只读') + (grant.live ? ' · 可看页面' : '') + (grant.photos ? ' · 含附图' : '') + (grant.images ? ' · 含消息图片' : '');
+      (grant.write ? ' · 读写' : ' · 只读') + (grant.live ? ' · 可看页面' : '') + (grant.photos ? ' · 含附图' : '') + (grant.images ? ' · 含消息图片' : '') +
+      (grant.memos && grant.memos !== 'off' ? ' · 备忘录：' + $('agent-memos').selectedOptions[0].text : '');
   } catch (error) { $('agent-error').textContent = error.message; }
 }
 $('agent-adjust').addEventListener('click', () => {
@@ -272,7 +273,7 @@ agent.addEventListener('toggle', () => {
 $('agent-form').addEventListener('submit', async event => {
   event.preventDefault();
   await agentAction('agent-enable', { pageId: trackedPageId, projectId: trackedProjectId, scope: $('agent-scope').value,
-    live: $('agent-live').checked, write: $('agent-write').checked, photos: $('agent-photos').checked, images: $('agent-images').checked });
+    memos: $('agent-memos').value, live: $('agent-live').checked, write: $('agent-write').checked, photos: $('agent-photos').checked, images: $('agent-images').checked });
   agent.scrollIntoView({ block: 'nearest' });
 });
 $('agent-retry').addEventListener('click', () => agentAction('agent-reconnect'));

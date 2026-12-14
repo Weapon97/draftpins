@@ -6,7 +6,7 @@
 
 在同一台电脑上安装 [Node.js](https://nodejs.org/) 22 或更新版本和 [DraftPins 浏览器扩展](https://github.com/Weapon97/draftpins#安装) 0.2.0 或更新版本。客户端会通过 `npx` 自动启动 MCP 服务，不用手动运行命令或关联项目文件夹。
 
-1. 在已启用批注的原型页，点 **DraftPins → Agent 协作**，选择要授权的页面。默认只能查批注和版本。要让助手在原型上标注，勾选「允许查看当前页面」和「允许写批注和回复」。
+1. 在已启用批注的原型页，点 **DraftPins → Agent 协作**，选择要授权的页面。新授权默认勾选查看页面、写批注和回复、读取位置截图及消息图片。只查批注和版本时，取消这四项。备忘录权限单独选择。
 2. 点「授权并生成配置」，展开「连接 AI 客户端」。已有授权可直接复制配置，或点「调整权限」。
 3. 只选一个客户端：[Codex](#codex) · [Cursor](#cursor) · [Claude Code](#claude-code) · [VS Code](#vs-code)。保存后[检查连接](#检查连接)。
 
@@ -92,11 +92,32 @@ DRAFTPINS_KEY = "<插件生成的密钥>"
 2. 使用返回的 `pageId`（来自页面列表）和 `version` 写入。控件用 `create_comment` 和 `targetId`；原文用 `create_text_comment`、`viewId`、`textId` 和片段内唯一的 `exact`；框选用 `create_area_comment`、`viewId` 和 `x,y,width,height`。
 3. 框选坐标以视口左上角为原点，单位为 CSS 像素，须在 `bounds` 内。如果截图缩放过，按 `viewport` 与 `imageSize` 的宽高比换算。切换页面、滚动、打开弹窗或重新查询后，请使用最新视图。
 
+## 管理备忘录
+
+扩展和 MCP 均需 0.4.0 或更高版本。[本地运行方式](#给批注加图)。在 **DraftPins → Agent 协作 → 备忘录权限** 选择只读、读写或含删除的读写权限。默认关闭，独立于批注写入权限。读写权限可编辑用户和 Agent 写的备忘录；草稿仅在浏览器里可见。
+
+例如告诉助手：「把第 6 条批注的结论整理成本页备忘录，列出待确认的文案。」先用 `list_projects` 查看 `memos` 权限，再从 `list_pages` 取得 `pageId` 和 `memoScopes`。以下操作均传 `pageId`，`scope` 默认为 `page`。只有授权分组覆盖整个原型及其全部页面，才能传 `prototype`，从其中任意一页访问同一批备忘录。
+
+```js
+await client.callTool({
+  name: 'create_memo',
+  arguments: {
+    pageId, title: '提交前检查', body: '- [ ] 校对按钮文案', commentNumbers: [6], pinned: true
+  }
+});
+```
+
+- `list_memos`：可传 `query` 搜索标题和正文，按置顶和更新时间排序，传 `offset` 续查。用 `get_memo` 和 `memoId` 读取全文、关联编号、`imageCount` 和 `revision`。关联批注的 `get_comment` 也会返回可见的备忘录。
+- `create_memo`：标题（最多 120 字）、正文（最多 10000 字）和图片至少提供一项。无需打开原型页或传页面版本。
+- `update_memo`：传 `memoId` 和最新的 `revision`，只修改指定字段。`commentNumbers` 替换关联编号，传 `[]` 解除全部关联。`images` 按下方格式追加图片，`keepImageIndexes` 指定要保留的原图序号（从 1 开始），省略则保留全部原图。编辑保留修改记录。
+- `get_memo_image`：另需允许读取消息图片。传 `memoId`、`revision` 和从 1 开始的 `index`，读取当前修订的一张 WebP。
+- `delete_memo`：仅在用户明确要求且允许删除时，传 `memoId` 和最新的 `revision`，永久删除该备忘录、历史和图片。关联批注保留。遇到修订冲突，先重读最新内容再决定是否继续。
+
 ## 给批注加图
 
 图片功能需要扩展和 MCP 都更新到 0.3.0 或更高版本。要直接运行本仓库的版本，在仓库根目录执行 `npm ci --prefix mcp`，将客户端配置中的 `command` 改成 `node`，`args` 改为只包含 `mcp/index.js` 绝对路径的数组。保留原密钥，重启客户端。
 
-- **写入**：三种 `create_*` 工具、`reply_comment` 和 `update_comment` 都接受 `images` 数组。每项为 `data:image/png;base64,…` 形式的完整数据 URL，也支持 `image/jpeg` 和 `image/webp`，不读取文件路径或外部链接。单张原图最多 5 MB，每条消息合计最多 9 张。新建和回复可不传 `body`，只发图片。
+- **写入**：三种新建批注工具、`reply_comment` 和 `update_comment` 都接受 `images` 数组。每项为 `data:image/png;base64,…` 形式的完整数据 URL，也支持 `image/jpeg` 和 `image/webp`，不读取文件路径或外部链接。单张原图最多 5 MB，每条消息合计最多 9 张。新建和回复可不传 `body`，只发图片。
 - **编辑时追加**：先用 `get_comment` 读取最新对话。对自己有权修改的首条消息，传原始时间 `at` 和最新 `revision`。下例只追加图片，保留原文和原图；同时传 `body` 可改写正文。版本冲突时请重读对话。
 
 ```js

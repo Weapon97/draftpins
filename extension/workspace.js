@@ -50,6 +50,7 @@
   const areaPath = 'M9 3H5a2 2 0 0 0-2 2v4M15 3h4a2 2 0 0 1 2 2v4M21 15v4a2 2 0 0 1-2 2h-4M9 21H5a2 2 0 0 1-2-2v-4';
   const pencilPath = 'M15 5l4 4M4 16 16.5 3.5a2.83 2.83 0 0 1 4 4L8 20l-5 1z';
   let writeButton, listButton, listLabel, listCount, eyeButton, returnButton, pickHint, pickCancel;
+  let memos, memoButton, memoCount;
   let grip, previousButton, nextButton, reviewButton, movingToolbar;
   let markersHidden = false;
   const eyePath = 'M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z';
@@ -199,6 +200,7 @@
 
   function resetPage() {
     generation++;
+    memos = null;
     threadQuery = '';
     filterColor = '';
     filterStatus = 'all';
@@ -254,7 +256,7 @@
       return false;
     }
     const { sourceUrl: source, pinColors: colors, linking: pending, jump, ...saved } = resolved;
-    if (page && page.id !== saved.id) {
+    if (page && (page.id !== saved.id || page.prototypeId !== saved.prototypeId)) {
       resetPage();
       active = generation;
     }
@@ -269,6 +271,27 @@
       return true;
     }
     mount();
+    if (!memos) {
+      memoCount.textContent = '';
+      memos = globalThis.prototypeNotesMemos({
+        el, button, send, imageEditor, imageTile, clock, listTime, hasPrototype: Boolean(page.prototypeId),
+        isCurrent: () => active === generation,
+        onIndex(count) {
+          memoCount.textContent = count ? ' ' + count : '';
+          memoCount.hidden = !count;
+          placeToolbar();
+          for (const slot of shadow.querySelectorAll('.memo-backlinks')) {
+            memos.backlinks(slot, slot.dataset.thread, openMemos);
+          }
+        },
+        async onJump(link) {
+          if (link.pageId !== page.id) return send('visit-result', { targetId: link.pageId, threadId: link.threadId });
+          if (modal && !inLayer(matches.get(link.threadId)?.node)) throw new Error('请先关闭弹窗，再查看这条批注。');
+          jumpToLocation(link);
+        }
+      });
+    }
+    void memos.refresh();
     if (intent === 'view') {
       panel = true;
       if (view === 'card') view = 'thread';
@@ -299,6 +322,10 @@
   }
 
   chrome.runtime.onMessage.addListener((message, _sender, respond) => {
+    if (message.type === 'workspace:memos') {
+      if (message.ownerId === (message.scope === 'page' ? page?.id : page?.prototypeId)) void memos?.refresh();
+      return;
+    }
     if (message.type === 'workspace:jump' && message.pageId === page?.id) {
       jumpToLocation(message);
       return;
@@ -487,6 +514,10 @@
     listLabel = el('span', '', layerListLabel());
     listCount = el('span', 'list-count');
     listButton.append(listLabel, listCount);
+    memoButton = toolbarButton('备忘录', 'M5 3h14a2 2 0 0 1 2 2v10l-6 6H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM15 21v-6h6M8 8h8M8 12h4', openMemos);
+    memoButton.setAttribute('aria-label', '备忘录');
+    memoCount = el('span', 'memo-count');
+    memoButton.append(memoCount);
     previousButton = iconButton('上一条批注', 'M15 5l-7 7 7 7', () => stepThread(-1));
     nextButton = iconButton('下一条批注', 'M9 5l7 7-7 7', () => stepThread(1));
     reviewButton = button('', () => {
@@ -516,7 +547,7 @@
     linkHint = el('span');
     pickLink = button('选择位置', () => startPick(), 'launcher-action primary');
     linkBar.append(iconFor(chainPath), linkHint, pickLink, button('取消', cancelLink, 'launcher-action'));
-    launcher.append(grip, writeButton, previousButton, listButton, nextButton, reviewButton, eyeButton, returnButton, picker, linkBar);
+    launcher.append(grip, writeButton, previousButton, listButton, nextButton, memoButton, reviewButton, eyeButton, returnButton, picker, linkBar);
     composer = el('section', 'composer');
     composer.setAttribute('aria-label', '新批注');
     status = el('div', 'status');
@@ -957,6 +988,21 @@
     if (!card.hidden) closeDrawer();
     if (version) startPick();
     else openPageComments();
+  }
+
+  function openMemos() {
+    panel = true;
+    view = 'memos';
+    highlight = null;
+    drawOutline(null);
+    render();
+  }
+
+  function appendMemos(parent, thread) {
+    const slot = el('div', 'memo-backlinks');
+    slot.dataset.thread = thread.id;
+    memos.backlinks(slot, thread.id, openMemos);
+    parent.append(slot);
   }
 
   function openPageComments() {
@@ -1425,7 +1471,7 @@
       pickLink.hidden = here;
       pickLink.disabled = !version;
     }
-    writeButton.hidden = listButton.hidden = eyeButton.hidden = Boolean(pick || revealing || linking);
+    writeButton.hidden = listButton.hidden = memoButton.hidden = eyeButton.hidden = Boolean(pick || revealing || linking);
     grip.hidden = Boolean(pick || revealing || linking);
     eyeButton.title = markersHidden ? '显示数字标记' : '隐藏数字标记';
     eyeButton.setAttribute('aria-label', eyeButton.title);
@@ -1496,6 +1542,7 @@
       tabs.setAttribute('aria-label', '批注视图');
       for (const [name, text, active] of [
         ['threads', '批注', view === 'thread' || view === 'threads' || view === 'search-preview'],
+        ['memos', '备忘录', view === 'memos'],
         ['history', '版本历史', view === 'history' || view === 'version' || view === 'review']
       ]) {
         const tab = button(text, () => {
@@ -1519,6 +1566,7 @@
       drawer.replaceChildren(header, navigationRow, content, status);
       if (inlineNotice) navigationRow.after(inlineNotice);
       if (view === 'threads') renderThreads();
+      else if (view === 'memos') memos.mount(content);
       else if (view === 'thread') renderThread();
       else if (view === 'search-preview') renderSearchPreview();
       else if (view === 'history') renderHistory();
@@ -1971,7 +2019,7 @@
     else load();
   }
 
-  function imageEditor(form, body, submit, actions, { replyTo, current } = {}) {
+  function imageEditor(form, body, submit, actions, { replyTo, current, memo } = {}) {
     const picker = el('input');
     picker.type = 'file';
     picker.multiple = true;
@@ -1985,11 +2033,16 @@
     const tray = el('div', 'message-images draft-images');
     if (replyTo) actions.after(tray);
     else body.after(tray);
-    const draft = replyDrafts.get(replyTo) ?? { body: body.value, images: (current?.imageIds ?? []).map(id => ({ id })) };
+    const draft = memo?.draft ?? replyDrafts.get(replyTo) ?? { body: body.value, images: (current?.imageIds ?? []).map(id => ({ id })) };
     body.value = draft.body;
     const images = draft.images;
     function update() {
       draft.body = body.value;
+      if (memo) {
+        add.disabled = images.length >= 9;
+        memo.change();
+        return;
+      }
       if (replyTo) {
         if (draft.body || images.length) replyDrafts.set(replyTo, draft);
         else replyDrafts.delete(replyTo);
@@ -2003,7 +2056,7 @@
     function renderTray() {
       tray.replaceChildren();
       images.forEach((item, index) => {
-        const data = item.data ?? readMessageImage(threadId, item.id);
+        const data = item.data ?? (memo ? memo.read(item.id) : readMessageImage(threadId, item.id));
         tray.append(imageTile(data, index, () => {
           images.splice(index, 1);
           setIssue('');
@@ -2829,6 +2882,7 @@
     header.append(title, tools);
     card.append(header);
     appendLocations(card, thread);
+    appendMemos(card, thread);
     appendResolution(card, thread);
     card.append(conversation(thread), editor(thread.id), status);
     const rect = visibleTarget(matches.get(thread.id))?.rect;
@@ -2904,6 +2958,7 @@
     }, 'link'), tools);
     content.append(nav, confirm);
     appendLocations(content, thread);
+    appendMemos(content, thread);
     appendResolution(content, thread);
 
     const current = placement(thread);
