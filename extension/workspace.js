@@ -943,7 +943,11 @@
   }
 
   function tint(node, id) {
-    node.style.setProperty('--pin-color', markColor(id).value);
+    const color = markColor(id);
+    node.style.setProperty('--pin-color', color.value);
+    // Bright yellow works as a dot, but needs darker ink for numbers and exports.
+    node.style.setProperty('--pin-accent', color.fill ?? color.value);
+    node.style.setProperty('--pin-on-accent', color.fill ? 'var(--ink)' : 'white');
   }
 
   function drawOutline(rect, pinColor, handles = false) {

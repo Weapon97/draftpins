@@ -117,7 +117,7 @@ Agent 用已有的文档工具提取链接。只要连接了本机 MCP，就可�
 
 ### 按优先级标色
 
-例如：「审阅退款流程，按优先级标色。」未另行指定配色时，高用红色 `red`、中用橙色 `orange`、低用绿色 `green`。也可指定蓝色 `blue` 或紫色 `purple`。扩展和 MCP 均需 0.8.3 或更新版本。
+例如：「审阅退款流程，按优先级标色。」未另行指定配色时，高用红色 `red`、中用黄色 `yellow`、低用绿色 `green`。也可指定蓝色 `blue`、橙色 `orange` 或紫色 `purple`。黄色需要扩展和 MCP 均为 0.8.4 或更新版本，已有橙色批注保留原色。
 
 三种新建批注工具都接受可选的 `color`，省略时仍为蓝色。`list_projects` 的 `commentColors` 列出支持的颜色，批注列表、搜索结果和详情都返回当前 `color`。
 
@@ -134,7 +134,7 @@ await client.callTool({
 const { at, revision } = thread.messages[0];
 await client.callTool({
   name: 'update_comment',
-  arguments: { pageId: thread.pageId, number: thread.number, version: thread.version, at, revision, color: 'orange' }
+  arguments: { pageId: thread.pageId, number: thread.number, version: thread.version, at, revision, color: 'yellow' }
 });
 ```
 

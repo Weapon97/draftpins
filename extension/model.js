@@ -61,6 +61,7 @@ export const personalProject = { id: 'personal', name: '我的页面' };
 export const pinColors = [
   { id: 'blue', label: '蓝色', value: '#1456f0' },
   { id: 'green', label: '绿色', value: '#16734c' },
+  { id: 'yellow', label: '黄色', value: '#806400', fill: '#f4ca16' },
   { id: 'orange', label: '橙色', value: '#aa4a12' },
   { id: 'red', label: '红色', value: '#bc344c' },
   { id: 'purple', label: '紫色', value: '#7547bd' }

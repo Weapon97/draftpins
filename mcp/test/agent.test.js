@@ -208,7 +208,7 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
   client = await start();
   const tools = (await client.listTools()).tools;
   assert.equal(tools.length, 29);
-  const colors = ['blue', 'green', 'orange', 'red', 'purple'];
+  const colors = ['blue', 'green', 'yellow', 'orange', 'red', 'purple'];
   for (const name of ['create_comment', 'create_text_comment', 'create_area_comment', 'update_comment']) {
     const schema = tools.find(tool => tool.name === name).inputSchema;
     assert.deepEqual(schema.properties.color.enum, colors);
@@ -280,7 +280,7 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
   await page.waitForSelector('html > [popover]:popover-open', { state: 'attached' });
   draft.targetId = (await targets()).items[0].targetId;
   await denied('create_comment', { ...draft, version: 2 }, /版本/);
-  await denied('create_comment', { ...draft, color: 'yellow' }, /color/);
+  await denied('create_comment', { ...draft, color: 'pink' }, /color/);
   const created = await read('create_comment', { ...draft, color: 'red' });
   const ref = { pageId, number: created.number };
   assert.equal(created.location, '退款');
@@ -688,8 +688,9 @@ async function exerciseBilling({ browser, openTab, url, read, denied, activeTab,
   await denied('click_element', await find('提交'), /提交/);
   const edit = { section: '收费管理', card: '在住房间', column: '操作', row: { 房间号: '102' } };
   await find('编辑', { card: '空置房间' });
-  const placed = await read('create_comment', { ...await find('编辑', edit), body: '核对 102 的收费标准', color: 'red' });
+  const placed = await read('create_comment', { ...await find('编辑', edit), body: '核对 102 的收费标准', color: 'yellow' });
   assert.equal(placed.location, '编辑');
+  assert.equal(placed.color, 'yellow');
   const stale = await find('编辑', edit);
   await opened.evaluate(() => {
     const body = document.querySelector('tbody');
@@ -739,7 +740,9 @@ async function exerciseBilling({ browser, openTab, url, read, denied, activeTab,
   await opened.screenshot({ path: fileURLToPath(new URL('../../test-results/agent-billing.png', import.meta.url)),
     clip: { x: 18, y: 16, width: 400, height: 270 } });
   const ref = { pageId, number: placed.number };
-  const { at, revision } = (await read('get_comment', ref)).messages[0];
+  const detail = await read('get_comment', ref);
+  assert.equal(detail.color, 'yellow');
+  const { at, revision } = detail.messages[0];
   const editPin = { ...ref, at, revision, version };
   await ui(function () {
     this.querySelector('.pin:not([hidden])').click();
@@ -750,6 +753,7 @@ async function exerciseBilling({ browser, openTab, url, read, denied, activeTab,
     await new Promise(requestAnimationFrame);
     return this.querySelector('.pin-swatch[aria-pressed=true]').dataset.color;
   }), 'orange');
+  assert.equal((await read('update_comment', { ...editPin, color: 'yellow' })).color, 'yellow');
   await ui(function () { this.querySelector('.pin-swatch[data-color=blue]').click(); });
   const manual = await read('get_comment', ref);
   assert.equal(manual.color, 'blue');
