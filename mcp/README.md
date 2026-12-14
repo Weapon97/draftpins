@@ -115,6 +115,31 @@ Agent 用已有的文档工具提取链接。只要连接了本机 MCP，就可�
 
 同一页面可能开了多份，各自显示不同的表单或弹窗。`list_pages` 的 `tabIds` 列出可用实例；`inspect_page`、`list_targets` 和三种新建批注工具都可指定 `tabId`。指定后不会切换到同地址的其他页。未指定时优先前台，其次是唯一可用的后台页；`multiple` 时请明确指定。`closed` 表示页面未打开，`unavailable` 时先激活被浏览器暂停的标签页。查历史、回复和管理备忘录无需打开原型。
 
+### 按优先级标色
+
+例如：「审阅退款流程，按优先级标色。」未另行指定配色时，高用红色 `red`、中用橙色 `orange`、低用绿色 `green`。也可指定蓝色 `blue` 或紫色 `purple`。扩展和 MCP 均需 0.8.3 或更新版本。
+
+三种新建批注工具都接受可选的 `color`，省略时仍为蓝色。`list_projects` 的 `commentColors` 列出支持的颜色，批注列表、搜索结果和详情都返回当前 `color`。
+
+```js
+await client.callTool({
+  name: 'create_comment',
+  arguments: { pageId, tabId, version, targetId, color: 'red', body: '已结算订单还能退款吗？' }
+});
+```
+
+已有的 Agent 批注可以单独改色。例如「把 #12 调整为中优先级」。先用 `get_comment` 核对内容和首条消息，再调用：
+
+```js
+const { at, revision } = thread.messages[0];
+await client.callTool({
+  name: 'update_comment',
+  arguments: { pageId: thread.pageId, number: thread.number, version: thread.version, at, revision, color: 'orange' }
+});
+```
+
+单独改色不改变正文、附图或消息修订号。只改正文会保留原色。人工改写的首条批注不能由 Agent 编辑，人工选择的颜色也不能由 Agent 覆盖。跨页关联的同一条批注共享颜色。
+
 ### 定位同名控件和操作原型
 
 例如要编辑 102 房间，先在 `inspect_page` 返回的 `controls` 中确认表头和卡片标题，再按名称和同行数据查找：

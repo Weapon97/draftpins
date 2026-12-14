@@ -56,6 +56,7 @@ test('MCP 删除不能越过人工编辑、关联位置或解决记录', async (
   const remove = () => runTool(grant, 'delete_comment', args, { routes }, tools);
   for (const change of [
     { records: [{ ...first, edits: [{ body: '已人工调整' }] }] },
+    { pinColor: 'red' }, // Older versions only allowed users to set a color.
     { positions: [first], locations: [{ pageId: page.id }] },
     { resolution: { version: 3 } },
     { solutions: [{ body: '先校验' }] },

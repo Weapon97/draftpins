@@ -208,6 +208,12 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
   client = await start();
   const tools = (await client.listTools()).tools;
   assert.equal(tools.length, 29);
+  const colors = ['blue', 'green', 'orange', 'red', 'purple'];
+  for (const name of ['create_comment', 'create_text_comment', 'create_area_comment', 'update_comment']) {
+    const schema = tools.find(tool => tool.name === name).inputSchema;
+    assert.deepEqual(schema.properties.color.enum, colors);
+    assert.ok(!schema.required.includes('color'));
+  }
   const deletion = tools.find(tool => tool.name === 'delete_comment');
   assert.equal(deletion.annotations.readOnlyHint, false);
   assert.equal(deletion.annotations.destructiveHint, true);
@@ -227,6 +233,7 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
   assert.equal(concurrent[1].versions.length, 1);
   assert.equal(concurrent[2].write, true);
   assert.equal(concurrent[2].deleteOwnComments, true);
+  assert.deepEqual(concurrent[2].commentColors, colors);
   client = second;
   const other = (await request({ type: 'setup', url })).routes.find(route => route.id !== pageId);
   const activeTab = () => worker.evaluate(async () => (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0].id);
@@ -273,17 +280,19 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
   await page.waitForSelector('html > [popover]:popover-open', { state: 'attached' });
   draft.targetId = (await targets()).items[0].targetId;
   await denied('create_comment', { ...draft, version: 2 }, /版本/);
-  const created = await read('create_comment', draft);
+  await denied('create_comment', { ...draft, color: 'yellow' }, /color/);
+  const created = await read('create_comment', { ...draft, color: 'red' });
   const ref = { pageId, number: created.number };
   assert.equal(created.location, '退款');
+  assert.equal(created.color, 'red');
   assert.equal((await read('get_comment', ref, owner)).messages[0].body, draft.body);
   assert.equal((await read('list_comments', { pageId }, third)).items.length, 1);
   await denied('create_comment', draft, /已变化/);
   const first = (await read('get_comment', ref)).messages[0];
   const png = 'data:image/png;base64,' + (await page.screenshot({ clip: { x: 48, y: 118, width: 255, height: 108 } })).toString('base64');
   const edit = { ...ref, version, at: first.at, revision: 0, body: '已结算订单还允许退款吗？', images: [png] };
-  await read('update_comment', edit);
-  await denied('update_comment', edit, /修改/);
+  assert.equal((await read('update_comment', { ...edit, color: 'purple' })).color, 'purple');
+  await denied('update_comment', { ...edit, color: 'green' }, /修改/);
   const remove = { ...ref, version, at: first.at, revision: 1 };
   await denied('delete_comment', { ...remove, revision: 0 }, /已变化/);
   await denied('delete_comment', { ...remove, version: 2 }, /版本/);
@@ -297,6 +306,7 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
   const afterHandoff = await Promise.all([read('get_comment', ref), read('list_comments', { pageId }, third)]);
   assert.equal(afterHandoff[0].messages[0].body, edit.body);
   assert.equal(afterHandoff[0].canDelete, true);
+  assert.equal(afterHandoff[1].items[0].color, 'purple');
   assert.equal(afterHandoff[1].items.length, 1);
 
   const ui = await getUI(browser, page);
@@ -306,6 +316,14 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
     return p.getBoundingClientRect().toJSON();
   });
   await page.mouse.click(pin.x + 10, pin.y + 8);
+  // Reset to the implicit default while the card is open; no message revision.
+  await read('update_comment', { ...remove, color: 'blue' }, third);
+  assert.deepEqual(await ui(async function () {
+    await new Promise(requestAnimationFrame);
+    return [this.querySelector('.pin').dataset.color,
+      this.querySelector('.card-header .num').style.getPropertyValue('--pin-color')];
+  }), ['blue', '#1456f0']);
+  assert.deepEqual((await read('get_comment', ref)).messages, afterHandoff[0].messages);
   await ui(function () { this.querySelector('.thread-card textarea').focus(); });
   await page.keyboard.insertText('不允许，按财务入账时间判断。');
   await ui(async function () {
@@ -322,8 +340,9 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
   await denied('delete_comment', remove, /无回复/);
   await ui(function () { this.querySelector('.thread-card textarea').focus(); });
   await page.keyboard.insertText('还没发的回复');
+  await read('update_comment', { ...remove, color: 'red' });
   await read('reply_comment', { ...ref, version, body: '明白，已结算时隐藏退款入口。' });
-  assert.equal((await read('search_comments', { query: '财务入账' })).items.length, 1);
+  assert.deepEqual((await read('search_comments', { query: '财务入账' })).items.map(item => item.color), ['red']);
   assert.equal((await read('list_comments', { pageId })).items[0].replies, 2);
   assert.deepEqual(await ui(function () {
     return [this.querySelectorAll('.conversation li > .meta .agent-label').length,
@@ -367,6 +386,7 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
   const user = await read('get_comment', userRef);
   assert.ok(user.hasScreenshot);
   assert.equal(user.canDelete, false);
+  await denied('update_comment', { ...userRef, version, at: user.messages[0].at, revision: 0, color: 'red' }, /自己/);
   await denied('delete_comment', { ...userRef, version, at: user.messages[0].at, revision: 0 }, /Agent 创建/);
   await denied('update_comment', { ...edit, ...userRef, at: user.messages[0].at }, /自己/);
   await popup.bringToFront();
@@ -375,7 +395,7 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
   assert.equal(Buffer.from(image.data, 'base64').toString('ascii', 8, 12), 'WEBP');
   const reference = (await call('get_comment_image', picture)).content[1];
   assert.equal(reference.mimeType, 'image/webp');
-  await read('update_comment', { ...picture, version, images: [png] });
+  assert.equal((await read('update_comment', { ...picture, version, images: [png] })).color, 'red');
   await denied('get_comment_image', picture, /已变化/);
   assert.equal((await messages())[0].imageCount, 2);
   assert.equal((await messages())[0].body, edit.body);
@@ -460,11 +480,15 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
   const observed = { pageId, version, viewId: view.viewId, body: '请确认状态。' };
   const quote = { ...observed, textId: text.textId, exact: '已结算' };
   await denied('create_text_comment', { ...quote, exact: '不存在' }, /原文/);
-  assert.equal((await read('create_text_comment', quote)).location, '已结算');
+  const textPin = await read('create_text_comment', { ...quote, color: 'orange' });
+  assert.equal(textPin.location, '已结算');
+  assert.equal(textPin.color, 'orange');
   const box = { ...observed, ...refund.rect, body: '确认退款按钮组的间距。' };
   await denied('create_area_comment', { ...box, x: 955 }, /bounds/);
-  assert.equal((await read('create_area_comment', box)).location, '框选区域');
-  const imageOnly = await read('create_comment', { pageId, version, targetId: refund.targetId, images: [png] });
+  const areaPin = await read('create_area_comment', { ...box, color: 'green' });
+  assert.equal(areaPin.location, '框选区域');
+  assert.equal(areaPin.color, 'green');
+  const imageOnly = await read('create_comment', { pageId, version, targetId: refund.targetId, images: [png], color: 'red' });
   assert.equal(imageOnly.body, '');
   assert.equal(imageOnly.imageCount, 1);
   const temporary = { pageId, number: imageOnly.number };
@@ -501,6 +525,7 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
   await denied('create_area_comment', { ...box, viewId: dialog.viewId }, /bounds/);
   const next = await read('create_area_comment', { ...box, viewId: dialog.viewId, ...dialog.controls[0].rect });
   assert.equal(next.number, temporary.number + 1);
+  assert.equal(next.color, 'blue');
   await page.evaluate(() => document.querySelector('dialog').close());
   const saved = (await read('list_comments', { pageId })).items;
   assert.equal(saved.at(-1).dialog, '退款审核');
@@ -612,6 +637,7 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
   }, new URL(settings).host);
   const fresh = await reloaded;
   assert.equal((await read('get_comment', ref)).messages[0].author, 'agent');
+  assert.equal((await read('get_comment', ref)).color, 'red');
   assert.deepEqual(await fresh.evaluate(() => chrome.storage.local.get(['agentId', 'agentGrant'])), { agentId });
   await unrelated.goto(settings);
   await unrelated.locator('#agent-state.online').waitFor();
@@ -662,7 +688,7 @@ async function exerciseBilling({ browser, openTab, url, read, denied, activeTab,
   await denied('click_element', await find('提交'), /提交/);
   const edit = { section: '收费管理', card: '在住房间', column: '操作', row: { 房间号: '102' } };
   await find('编辑', { card: '空置房间' });
-  const placed = await read('create_comment', { ...await find('编辑', edit), body: '核对 102 的收费标准' });
+  const placed = await read('create_comment', { ...await find('编辑', edit), body: '核对 102 的收费标准', color: 'red' });
   assert.equal(placed.location, '编辑');
   const stale = await find('编辑', edit);
   await opened.evaluate(() => {
@@ -712,6 +738,25 @@ async function exerciseBilling({ browser, openTab, url, read, denied, activeTab,
   assert.equal(room, '102', '表格换序后批注应跟随原来的房间');
   await opened.screenshot({ path: fileURLToPath(new URL('../../test-results/agent-billing.png', import.meta.url)),
     clip: { x: 18, y: 16, width: 400, height: 270 } });
+  const ref = { pageId, number: placed.number };
+  const { at, revision } = (await read('get_comment', ref)).messages[0];
+  const editPin = { ...ref, at, revision, version };
+  await ui(function () {
+    this.querySelector('.pin:not([hidden])').click();
+    this.querySelector('.thread-card [aria-label="在侧栏打开"]').click();
+  });
+  await read('update_comment', { ...editPin, color: 'orange' });
+  assert.equal(await ui(async function () {
+    await new Promise(requestAnimationFrame);
+    return this.querySelector('.pin-swatch[aria-pressed=true]').dataset.color;
+  }), 'orange');
+  await ui(function () { this.querySelector('.pin-swatch[data-color=blue]').click(); });
+  const manual = await read('get_comment', ref);
+  assert.equal(manual.color, 'blue');
+  assert.equal(manual.canDelete, false);
+  await denied('update_comment', { ...editPin, color: 'green', body: '不应生效' }, /用户设置/);
+  await denied('delete_comment', editPin, /只能删除/);
+  assert.deepEqual(await read('get_comment', ref), manual);
   await denied('click_element', await find('编辑', edit), /接手/);
   await opened.close();
 }

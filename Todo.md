@@ -45,6 +45,11 @@ v0.8.0 将标签页激活视为用户接管，并拒绝操作活动页。需要�
 - [ ] 覆盖同地址多标签页、用户中途切页、固定标签页、截图权限不足及多客户端并发场景。
 - [ ] 更新 [项目说明](README.md) 和 [MCP 使用指南](mcp/README.md)，运行 `npm test` 与 `npm --prefix mcp test`。
 
+## 已实现 · MCP 按优先级标色（v0.8.3，待发布）
+
+- [x] 控件、文字、框选批注均可指定颜色。按优先级标注时，默认高用红、中用橙、低用绿；未指定时新建仍为蓝色。
+- [x] Agent 可单独调整已有批注颜色，不改动正文或消息修订号，不覆盖人工选色。
+
 ## 已完成 · MCP 删除批注（[draftpins-mcp@0.8.2](https://www.npmjs.com/package/draftpins-mcp/v/0.8.2)）
 
 - [x] 用户明确要求时，先用 `get_comment` 核对内容和 `canDelete`，再用 `delete_comment` 删除单条 Agent 批注。保护人工修改、有回复、跨页关联或有解决记录的批注。

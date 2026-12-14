@@ -1,5 +1,5 @@
 import { blankPage, blankRegistry, inPrototype, observe, pageKey, pageUrl, personalProject, pinColors,
-  prototypeAt, scopesOverlap, sitePattern, snapshotKey, webAddress, workspaceFiles } from './model.js';
+  prototypeAt, scopesOverlap, setPinColor, sitePattern, snapshotKey, webAddress, workspaceFiles } from './model.js';
 import { exportBackup, restoreBackup } from './backup.js';
 import { agentLink } from './agent-link.js';
 import { watchAgentTabs } from './agent-tabs.js';
@@ -348,12 +348,9 @@ async function dispatch(message, sender) {
   if (message.type === 'set-pin-color') {
     const thread = page.threads.find(item => item.id === message.threadId);
     if (!thread) throw new Error('找不到这条批注。');
-    const color = pinColors.find(item => item.id === message.pinColor);
-    if (!color) throw new Error('请选择一种标注颜色。');
-    if (color === pinColors[0]) delete thread.pinColor;
-    else thread.pinColor = color.id;
+    setPinColor(thread, message.pinColor, 'user');
     await saveThread(index, page, thread, sender.tab.id);
-    return color.id;
+    return message.pinColor;
   }
   if (message.type === 'observe') {
     const { source } = message;
@@ -468,8 +465,11 @@ async function recordMessage(page, message, index, tabId, agentId, extra = {}) {
       if (agentId && (first.edits?.at(-1) ?? first).agentId !== agentId) {
         throw new Error('只能修改自己写下、未经他人改写的首条批注。');
       }
-      const content = await messageContent(message, first.edits?.at(-1) ?? first, extra);
-      (first.edits ??= []).push({ at, pageId: page.id, version: message.version, ...content, ...(agentId && { agentId }) });
+      const colorOnly = agentId && message.pinColor !== undefined && message.body === undefined && !message.images?.length;
+      if (!colorOnly) {
+        const content = await messageContent(message, first.edits?.at(-1) ?? first, extra);
+        (first.edits ??= []).push({ at, pageId: page.id, version: message.version, ...content, ...(agentId && { agentId }) });
+      }
     } else if (kind === 'move' && thread.positions) {
       thread.positions.push(record);
       Object.assign(thread.locations.find(item => item.pageId === page.id), describePosition(page, record));
@@ -486,6 +486,7 @@ async function recordMessage(page, message, index, tabId, agentId, extra = {}) {
       thread.records.push(record);
     }
   }
+  if (agentId && message.pinColor !== undefined) setPinColor(thread, message.pinColor, 'agent');
   if ((kind === 'create' || kind === 'link') && message.image) {
     const prefix = 'data:image/webp;base64,';
     const data = message.image;

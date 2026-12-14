@@ -339,10 +339,12 @@
 
   function agentChanged(updated) {
     const thread = page.threads.find(item => item.id === updated.id);
-    if (thread) Object.assign(thread, updated);
+    // Resetting to blue removes pinColor from the stored thread.
+    if (thread) Object.assign(thread, { pinColor: undefined }, updated);
     else page.threads.push(updated);
     hidePreview();
     renderPins();
+    if (threadId === updated.id) syncPinDetails(updated);
     schedule(true);
     if (!panel || pick || compose || shadow.querySelector('.edit-form')) return;
     if (threadId === updated.id && (view === 'card' || view === 'thread')) {
@@ -2481,6 +2483,14 @@
     }
   }
 
+  function syncPinDetails(thread) {
+    const selector = `[data-thread-id="${CSS.escape(thread.id)}"]`;
+    const palette = shadow.querySelector(`.pin-palette${selector}`);
+    if (palette) selectSwatch(palette, markColor(thread.pinColor).id);
+    const badge = shadow.querySelector(`.num${selector}`);
+    if (badge) tint(badge, thread.pinColor);
+  }
+
   async function updatePinColor(id, pinColor, palette, feedback) {
     if (palette.getAttribute('aria-busy') === 'true') return;
     const active = generation;
@@ -2491,13 +2501,10 @@
       if (active !== generation) return;
       const thread = page.threads.find(item => item.id === id);
       thread.pinColor = saved;
-      selectSwatch(palette, saved);
-      tint(pinsById.get(id), saved);
-      const selector = `[data-thread-id="${CSS.escape(id)}"]`;
-      const visiblePalette = content.querySelector(`.pin-palette${selector}`);
-      if (visiblePalette && visiblePalette !== palette) selectSwatch(visiblePalette, saved);
-      const badge = content.querySelector(`.num${selector}`);
-      if (badge) tint(badge, saved);
+      const pin = pinsById.get(id);
+      tint(pin, saved);
+      pin.dataset.color = saved;
+      syncPinDetails(thread);
       schedule();
     } catch (error) {
       if (active !== generation) return;
@@ -3045,6 +3052,7 @@
       closeButton(closeDrawer));
     const title = el('strong', '', '批注');
     const badge = el('span', 'num', thread.number);
+    badge.dataset.threadId = thread.id;
     tint(badge, thread.pinColor);
     title.prepend(badge);
     header.append(title, tools);

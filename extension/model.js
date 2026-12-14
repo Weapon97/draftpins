@@ -66,6 +66,21 @@ export const pinColors = [
   { id: 'purple', label: '紫色', value: '#7547bd' }
 ];
 
+export function hasUserPinColor(thread) {
+  // Before Agent coloring, only a user could set a non-default color.
+  return thread.pinColorSource ? thread.pinColorSource === 'user' : Boolean(thread.pinColor);
+}
+
+export function setPinColor(thread, id, source) {
+  const color = pinColors.find(item => item.id === id);
+  if (!color) throw new Error('请选择一种标注颜色。');
+  if (id === (thread.pinColor ?? pinColors[0].id)) return;
+  if (source === 'agent' && hasUserPinColor(thread)) throw new Error('不能覆盖用户设置的标注颜色。');
+  if (color === pinColors[0]) delete thread.pinColor;
+  else thread.pinColor = id;
+  thread.pinColorSource = source;
+}
+
 export function observe(page, digest, at) {
   const from = page.visits.at(-1)?.to ?? null;
   let version = page.versions.find(item => item.digest === digest);

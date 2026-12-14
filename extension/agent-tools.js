@@ -1,4 +1,4 @@
-import { pageUrl, sitePattern } from './model.js';
+import { hasUserPinColor, pageUrl, pinColors, sitePattern } from './model.js';
 import { memoIndex, memoScopes, memoTools, runMemo } from './memos.js';
 import { isMessage } from './message-images.js';
 import { captureInspection, captureRegion, waitForCaptureSlot } from './capture.js';
@@ -26,7 +26,7 @@ function summary(page, thread, full = false) {
     ...(solutions.length === 1 && { reply: solutions[0].reply })
   };
   return {
-    pageId: page.id, version: versionOf(page), number: thread.number, color: thread.pinColor ?? 'blue',
+    pageId: page.id, version: versionOf(page), number: thread.number, color: thread.pinColor ?? pinColors[0].id,
     locations: thread.locations,
     location: (anchor.description || anchor.exact || '框选区域').slice(0, 180), dialog: anchor.layer?.title,
     body: first.body.slice(0, 300), imageCount: first.imageIds?.length ?? 0, author: author(first), writtenIn: first.version,
@@ -43,7 +43,7 @@ function canDeleteComment(grant, thread) {
   // after being reduced to one page. Neither is an untouched standalone pin.
   return Boolean(grant.write && grant.agentId && first.agentId === grant.agentId &&
     first.kind === 'create' && isMessage(first) && !first.edits?.some(edit => edit.agentId !== grant.agentId) &&
-    thread.records.length === 1 && !thread.positions && !thread.pinColor &&
+    thread.records.length === 1 && !thread.positions && !hasUserPinColor(thread) &&
     !thread.resolution && !thread.solutions?.length && !thread.resolutionHistory?.length);
 }
 
@@ -179,7 +179,7 @@ export async function runTool(grant, name, args, index, { getPage, recordMessage
     const ids = new Set(routes.map(route => route.projectId));
     return { projects: grant.all ? index.projects : index.projects.filter(item => ids.has(item.id)),
       memos: grant.memos ?? 'off', deleteOwnMemos: grant.deleteOwnMemos === true,
-      deleteOwnComments: Boolean(grant.write && grant.agentId),
+      deleteOwnComments: Boolean(grant.write && grant.agentId), commentColors: pinColors.map(item => item.id),
       scope: grant.all ? 'all' : grant.pageId ? 'page' : 'project', write: grant.write,
       background: grant.background === true, tabs: true, interactions: Boolean(grant.live && grant.background && grant.write),
       screenshots: grant.photos, messageImages: grant.images === true, live: grant.live === true };
@@ -301,7 +301,7 @@ export async function runTool(grant, name, args, index, { getPage, recordMessage
     await deleteThread(page, thread);
     return { pageId: page.id, number: thread.number, deleted: true };
   }
-  const { images, ...targetArgs } = args;
+  const { images, color, ...targetArgs } = args;
   const message = { version, body: args.body, images, threadId: thread?.id };
   if (creating) {
     // Wait before resolving the target so a quota delay cannot leave a stale
@@ -310,13 +310,14 @@ export async function runTool(grant, name, args, index, { getPage, recordMessage
     const target = await liveTarget(route, name, targetArgs, grant);
     if (target.version !== version) throw new Error('打开的标签页与最近访问版本不一致，请刷新原型页。');
     message.kind = 'create';
+    message.pinColor = color;
     message.anchor = target.anchor;
     message.image = target.photo?.data;
     message.attachmentBounds = target.photo?.bounds;
   } else if (name === 'reply_comment') {
     message.kind = 'add';
   } else if (name === 'update_comment') {
-    Object.assign(message, { kind: 'edit', at: args.at, revision: args.revision });
+    Object.assign(message, { kind: 'edit', at: args.at, revision: args.revision, pinColor: color });
   } else throw new Error('未知 Agent 操作。');
 
   const { threadId } = await recordMessage(page, message, grant.agentId);
