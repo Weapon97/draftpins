@@ -2,12 +2,13 @@ import { pageUrl, prototypeAt, sitePattern } from './model.js';
 import { memoIndex, memoScopes, memoTools, runMemo } from './memos.js';
 import { isMessage } from './message-images.js';
 import { captureInspection } from './capture.js';
-import { openTab, closeTab } from './agent-tabs.js';
+import { openTab, closeTab, requireAgentTab } from './agent-tabs.js';
 
 const latest = item => item.edits?.at(-1) ?? item;
 const versionOf = page => page.visits.at(-1)?.to ?? null;
 const author = item => item.agentId ? 'agent' : 'user';
 const batch = 30;
+const interactions = ['click_element', 'hover_element', 'scroll_page'];
 
 function slice(items, offset = 0) {
   return { items: items.slice(offset, offset + batch), nextOffset: offset + batch < items.length ? offset + batch : null };
@@ -107,8 +108,18 @@ async function liveTarget(route, index, name, args, grant) {
     const reply = await chrome.tabs.sendMessage(tab.id, {
       ...options, type: 'workspace:agent-target', pageId: route.id, url: route.url, action
     }, { frameId: 0 }).catch(() => null);
+    if (!reply && interactions.includes(action)) throw new Error('交互结果未确认，请检查页面状态，不要重复操作。');
     if (!reply || reply.error) throw new Error(reply?.error || '请刷新原型页，等待 DraftPins 加载后重试。');
     return reply;
+  }
+  if (name === 'wait_for_element') return { tabId: tab.id, ready: send(name, args) };
+  if (interactions.includes(name)) {
+    if (tab.id !== args.tabId) throw new Error('请指定 open_tab 返回的 tabId。');
+    await requireAgentTab(grant, tab.id);
+    // A click may replace the document. Never replay it or use the result
+    // as proof that the destination is still in the authorized scope.
+    const result = await send(name, args);
+    return { ...result, tabId: tab.id };
   }
   const wantsImage = name === 'inspect_page' && args.includeScreenshot;
   const view = await send(name, wantsImage && tabState !== 'current' ? { ...args, includeScreenshot: false } : args);
@@ -141,7 +152,7 @@ export async function runTool(grant, name, args, index, { getPage, recordMessage
     const ids = new Set(routes.map(route => route.projectId));
     return { projects: grant.all ? index.projects : index.projects.filter(item => ids.has(item.id)),
       memos: grant.memos ?? 'off', scope: grant.all ? 'all' : grant.pageId ? 'page' : 'project', write: grant.write,
-      background: grant.background === true, tabs: true,
+      background: grant.background === true, tabs: true, interactions: Boolean(grant.live && grant.background && grant.write),
       screenshots: grant.photos, messageImages: grant.images === true, live: grant.live === true };
   }
   if (name === 'list_pages') {
@@ -212,7 +223,13 @@ export async function runTool(grant, name, args, index, { getPage, recordMessage
     version, versions: page.versions.map(({ number, firstSeenAt }) => ({ number, firstSeenAt })),
     visits: page.visits.map(({ at, from, to, kind }) => ({ at, from, to, kind }))
   };
-  if (name === 'list_targets' || name === 'inspect_page') {
+  if (name === 'wait_for_element') return liveTarget(route, index, name, args, grant);
+  if (interactions.includes(name)) {
+    if (!grant.write) throw new Error('只读模式不允许操作网页。');
+    if (!version || args.version !== version) throw new Error('页面版本已变化，请重新查看。');
+    return liveTarget(route, index, name, args, grant);
+  }
+  if (name === 'list_targets' || name === 'inspect_page' || name === 'find_element') {
     const view = await liveTarget(route, index, name, args, grant);
     if (view.version !== version) throw new Error('目标标签页版本已过期，请刷新原型页。');
     return view;

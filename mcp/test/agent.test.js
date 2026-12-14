@@ -10,9 +10,40 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { openBridge } from '../bridge.js';
 
+const billing = `<!doctype html><meta charset="utf-8"><title>收费管理</title>
+<style>body{font:16px system-ui;margin:36px}button,td,th{padding:6px 10px}
+dialog{width:360px}#options{height:96px;overflow:auto}#options div{height:180px}</style>
+<section><h2>收费管理</h2><article><h3>在住房间</h3>
+<table><thead><tr><th>房间号</th><th>收费标准</th><th>操作</th></tr></thead>
+<tbody><tr><td>101</td><td>水费</td><td><button>编辑</button></td></tr>
+<tr><td>102</td><td>电费<span hidden>非公开</span></td><td><button>编辑</button></td></tr></tbody></table>
+</article><article><h3>空置房间</h3><button>编辑</button></article></section>
+<button disabled>停用</button><button>重名</button><button>重名</button>
+<form aria-label="查询"><button type="submit">提交</button></form>
+<dialog id="edit" aria-label="修改收费"><form aria-label="收费设置">
+<fieldset><legend>费用规则</legend><button type="button" role="switch" aria-checked="false">是否计费</button>
+<div class="form-item" hidden><label>收费标准</label><input readonly value="内部数据"><button type="button">选择标准</button></div>
+</fieldset></form></dialog>
+<dialog id="choose" aria-label="选择标准"><button>展开更多</button>
+<div id="options" hidden><div>按费用分类</div><button role="option">公区电费</button></div></dialog>
+<div style="height:900px"></div><button>页尾</button>
+<script>
+document.querySelector('tbody').onclick = e => {
+  document.body.dataset.room = e.target.closest('tr').cells[0].textContent;
+  document.querySelector('#edit').showModal();
+};
+document.querySelector('[role=switch]').onclick = e => {
+  e.target.setAttribute('aria-checked','true');
+  setTimeout(() => document.querySelector('.form-item').hidden = false, 250);
+};
+document.querySelector('.form-item button').onclick = () => document.querySelector('#choose').showModal();
+document.querySelector('#choose button').onmouseenter = () => document.querySelector('#options').hidden = false;
+</script>`;
+
 test('DraftPins: 本机多个无密钥 stdio MCP 与真实插件的授权、双向批注和撤销', { timeout: 40000 }, async t => {
   const server = createServer((req, res) => {
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    if (req.url === '/orders/billing') return res.end(billing);
     res.end('<!doctype html><title>订单详情</title><style>body{font:16px system-ui;margin:70px}button{padding:10px 24px}</style><h1>订单详情</h1><p>订单状态：已结算</p><button id="refund">退款</button><dialog aria-label="退款审核"><button>确认退款</button></dialog>');
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -209,7 +240,7 @@ test('DraftPins: 本机多个无密钥 stdio MCP 与真实插件的授权、双�
 
   client = await start();
   const tools = (await client.listTools()).tools;
-  assert.equal(tools.length, 23);
+  assert.equal(tools.length, 28);
   assert.ok(tools.find(tool => tool.name === 'open_tab').annotations.openWorldHint);
   assert.ok(tools.find(tool => tool.name === 'close_tab').annotations.destructiveHint);
   await popup.locator('#agent-retry').click();
@@ -272,6 +303,7 @@ test('DraftPins: 本机多个无密钥 stdio MCP 与真实插件的授权、双�
   await denied('inspect_page', { pageId: other.id }, /未授权/);
   await page.bringToFront();
   const draft = { pageId, version, body: '已结算订单是否允许退款？', targetId: (await targets()).items[0].targetId };
+  await denied('click_element', { pageId, version, tabId: await activeTab(), targetId: draft.targetId }, /只读/);
   await denied('create_comment', draft, /仅允许读取/);
   await popup.bringToFront();
   await popup.locator('#agent-adjust').click();
@@ -312,16 +344,7 @@ test('DraftPins: 本机多个无密钥 stdio MCP 与真实插件的授权、双�
   assert.equal(afterHandoff[0].messages[0].body, edit.body);
   assert.equal(afterHandoff[1].items.length, 1);
 
-  const cdp = await browser.newCDPSession(page);
-  const { root } = await cdp.send('DOM.getDocument', { depth: 2, pierce: true });
-  const shadow = root.children.find(el => el.nodeName === 'HTML').children.find(el => el.shadowRoots?.length).shadowRoots[0];
-  const { object } = await cdp.send('DOM.resolveNode', { nodeId: shadow.nodeId });
-  async function ui(fn) {
-    const result = await cdp.send('Runtime.callFunctionOn', { objectId: object.objectId,
-      functionDeclaration: String(fn), returnByValue: true, awaitPromise: true });
-    if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception.description);
-    return result.result.value;
-  }
+  const ui = await getUI(browser, page);
   const pin = await ui(async function () {
     await new Promise(requestAnimationFrame);
     const p = this.querySelector('.pin:not([hidden])');
@@ -431,6 +454,7 @@ test('DraftPins: 本机多个无密钥 stdio MCP 与真实插件的授权、双�
   assert.equal((await read('create_comment', { pageId, version, body: '后台标注', targetId: target.targetId })).location, '退款');
   assert.equal(await activeTab(), foreground);
   const [originalId] = states.find(row => row.pageId === pageId).tabIds;
+  await denied('click_element', { pageId, version, tabId: originalId, targetId: target.targetId }, /open_tab/);
   await denied('close_tab', { tabId: originalId }, /只能关闭/);
   const { opened: duplicate, tabId } = await openTab(url);
   await duplicate.waitForSelector('html > [popover]:popover-open', { state: 'attached' });
@@ -647,6 +671,7 @@ test('DraftPins: 本机多个无密钥 stdio MCP 与真实插件的授权、双�
   }, child.tabId);
   await denied('close_tab', { tabId: child.tabId }, /接手/);
   await child.opened.close();
+  await exerciseBilling({ browser, openTab, url, read, denied, activeTab, popup, third });
   await full.uncheck();
   await popup.getByText('未开启', { exact: true }).waitFor();
   await denied('list_pages', {}, /未连接/);
@@ -656,3 +681,97 @@ test('DraftPins: 本机多个无密钥 stdio MCP 与真实插件的授权、双�
   await assert.rejects(openBridge(ports), /均被不支持共享的服务占用/);
   assert.equal(await storedGrant(), undefined);
 });
+
+async function getUI(browser, page) {
+  const cdp = await browser.newCDPSession(page);
+  const { root } = await cdp.send('DOM.getDocument', { depth: 2, pierce: true });
+  const shadow = root.children.find(el => el.nodeName === 'HTML').children.find(el => el.shadowRoots?.length).shadowRoots[0];
+  const { object } = await cdp.send('DOM.resolveNode', { nodeId: shadow.nodeId });
+  return async function ui(fn) {
+    const result = await cdp.send('Runtime.callFunctionOn', { objectId: object.objectId,
+      functionDeclaration: String(fn), returnByValue: true, awaitPromise: true });
+    if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception.description);
+    return result.result.value;
+  };
+}
+
+async function exerciseBilling({ browser, openTab, url, read, denied, activeTab, popup, third }) {
+  const original = await activeTab();
+  const { opened, tabId } = await openTab(url + '/billing');
+  await opened.waitForSelector('html > [popover]:popover-open', { state: 'attached' });
+  const [{ pageId }] = (await read('list_pages', { tabId })).items;
+  await popup.waitForFunction(async id => (await chrome.storage.local.get('page:' + id))['page:' + id]?.visits.length, pageId);
+  const page = { tabId, pageId };
+  const inspect = () => read('inspect_page', { ...page, includeScreenshot: false });
+  const { version, controls, viewId } = await inspect();
+  const base = { ...page, version };
+  const find = async (query, where = {}, name = 'find_element') => {
+    const result = await read(name, { ...page, query, where });
+    assert.equal(result.items.length, 1, JSON.stringify(result.items));
+    assert.ok(result.items[0].targetId, query);
+    return { ...base, targetId: result.items[0].targetId };
+  };
+  const scroll = await read('scroll_page', { ...base, viewId, deltaY: 600 });
+  assert.ok(scroll.deltaY > 0);
+  await denied('scroll_page', { ...base, viewId, deltaY: 600 }, /已变化/);
+  await read('scroll_page', { ...base, viewId: (await inspect()).viewId, deltaY: -600 });
+  assert.ok(controls.filter(item => item.label === '重名').every(item => !item.targetId));
+  assert.equal(controls.find(item => item.row?.房间号 === '102').row.收费标准, '电费');
+  assert.ok(!JSON.stringify(controls).includes('非公开'));
+  await denied('click_element', await find('停用'), /禁用/);
+  await denied('click_element', await find('提交'), /提交/);
+  const edit = { section: '收费管理', card: '在住房间', column: '操作', row: { 房间号: '102' } };
+  await find('编辑', { card: '空置房间' });
+  const placed = await read('create_comment', { ...await find('编辑', edit), body: '核对 102 的收费标准' });
+  assert.equal(placed.location, '编辑');
+  const stale = await find('编辑', edit);
+  await opened.evaluate(() => {
+    const body = document.querySelector('tbody');
+    body.prepend(body.lastElementChild);
+  });
+  await denied('click_element', stale, /已变化/);
+  assert.equal(await opened.getAttribute('body', 'data-room'), null);
+  await read('click_element', await find('编辑', edit));
+  assert.equal(await opened.getAttribute('body', 'data-room'), '102');
+  assert.deepEqual((await read('find_element', { ...page, query: '编辑' })).items, []);
+  const form = { dialog: '修改收费', form: '收费设置', group: '费用规则' };
+  await read('click_element', await find('是否计费', { ...form, type: 'switch' }));
+  await find('收费标准', { ...form, type: 'input' }, 'wait_for_element');
+  const choose = await find('选择标准', { ...form, field: '收费标准' });
+  await read('click_element', choose);
+  await read('hover_element', await find('展开更多', { dialog: '选择标准' }));
+  const inner = await inspect();
+  assert.equal(inner.dialog, '选择标准');
+  assert.equal(inner.scrolls.length, 1);
+  await read('scroll_page', { ...base, viewId: inner.viewId, scrollId: inner.scrolls[0].scrollId, deltaY: 300 });
+  const option = await find('公区电费', { type: 'option', dialog: '选择标准' }, 'wait_for_element');
+  // A delayed scroll notification for the position just inspected is not a
+  // second scroll. It must not invalidate the newly issued target.
+  await opened.evaluate(() => document.querySelector('#options').dispatchEvent(new Event('scroll')));
+  assert.equal((await read('create_comment', { ...option, body: '补充电费口径' })).dialog, '选择标准');
+  assert.equal(await activeTab(), original);
+  // Waiting must not lock out another client or queued content-script updates.
+  const waiting = read('wait_for_element', { ...page, query: '异步结果', timeoutMs: 3000 });
+  assert.equal((await read('get_versions', { pageId }, third)).version, version);
+  await opened.evaluate(() => document.querySelector('#choose button').textContent = '异步结果');
+  assert.equal((await waiting).items[0].label, '异步结果');
+  await denied('wait_for_element', { ...page, query: '不存在', timeoutMs: 150 }, /等待超时/);
+  await opened.evaluate(() => document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close()));
+  await opened.bringToFront();
+  await opened.waitForSelector('html > [popover]:popover-open', { state: 'attached' });
+  const ui = await getUI(browser, opened);
+  const room = await ui(async function () {
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const pin = this.querySelector('.pin:not([hidden])').getBoundingClientRect();
+    const y = pin.top + pin.height / 2;
+    return [...document.querySelectorAll('tbody tr')].find(row => {
+      const rect = row.getBoundingClientRect();
+      return rect.top <= y && y <= rect.bottom;
+    })?.cells[0].textContent;
+  });
+  assert.equal(room, '102', '表格换序后批注应跟随原来的房间');
+  await opened.screenshot({ path: fileURLToPath(new URL('../../test-results/agent-billing.png', import.meta.url)),
+    clip: { x: 18, y: 16, width: 400, height: 270 } });
+  await denied('click_element', await find('编辑', edit), /接手/);
+  await opened.close();
+}

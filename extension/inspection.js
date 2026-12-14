@@ -2,7 +2,10 @@
 // handles and rendered information cross the extension boundary, never nodes.
 globalThis.prototypeNotesInspection = ({ anchors, activeModal, getHost, getUI }) => {
   const controls = 'button,a,input:not([type=hidden],[type=password]),select,textarea,summary,label,' +
-    '[role=button],[role=tab],[role=menuitem],[role=checkbox],[role=switch],[role=radio],[role=link],h1,h2,h3,th';
+    '[role=button],[role=tab],[role=menuitem],[role=checkbox],[role=switch],[role=radio],[role=link],' +
+    '[role=combobox],[role=option],[role=treeitem],[role=menuitemcheckbox],[role=menuitemradio],h1,h2,h3,th';
+  const semantics = globalThis.prototypeNotesSemantics;
+  const interaction = globalThis.prototypeNotesInteraction;
   const privateFields = 'input:not([type=button],[type=submit],[type=reset],[type=checkbox],[type=radio],[type=hidden]),' +
     'textarea,[contenteditable]:not([contenteditable=false]),iframe';
   const stale = '界面或控件已变化，请重新调用 inspect_page。';
@@ -19,7 +22,15 @@ globalThis.prototypeNotesInspection = ({ anchors, activeModal, getHost, getUI })
   }
 
   document.addEventListener('visibilitychange', reset);
-  window.addEventListener('scroll', reset, { capture: true, passive: true });
+  window.addEventListener('scroll', ({ target }) => {
+    if (!current) return;
+    // A background tab can deliver the scroll event after the next scan has
+    // already observed the new position. Only invalidate an older view.
+    if (target === document && current.data.scrollX === scrollX && current.data.scrollY === scrollY) return;
+    const saved = current.data.scrolls[current.scrollNodes.indexOf(target)];
+    if (saved && saved.scrollLeft === target.scrollLeft && saved.scrollTop === target.scrollTop) return;
+    reset();
+  }, { capture: true, passive: true });
   window.addEventListener('resize', reset);
 
   function clip(rect, bounds) {
@@ -49,7 +60,7 @@ globalThis.prototypeNotesInspection = ({ anchors, activeModal, getHost, getUI })
     return info;
   }
 
-  function scan() {
+  function scan(filter) {
     if (visualViewport?.scale !== 1) throw new Error('请先在原型页退出双指缩放。');
     const layer = activeModal();
     const root = layer ?? document.body;
@@ -64,28 +75,58 @@ globalThis.prototypeNotesInspection = ({ anchors, activeModal, getHost, getUI })
       if (mask) masks.push(mask);
     }
     const data = { viewport, bounds, scrollX, scrollY, dialog: identity?.title.slice(0, 180), controls: [], texts: [] };
-    const targets = [], nodes = [];
+    const targets = [], nodes = [], scrollNodes = [];
+    const visited = new Set();
+    data.scrolls = [];
+    function scrollParents(node) {
+      for (let part = node; part && part !== document.documentElement && !visited.has(part); part = part.parentElement) {
+        visited.add(part);
+        const maxX = part.scrollWidth - part.clientWidth;
+        const maxY = part.scrollHeight - part.clientHeight;
+        if (maxX > 0 || maxY > 0) {
+          const style = getComputedStyle(part);
+          if ((maxY > 0 && /auto|scroll/.test(style.overflowY)) || (maxX > 0 && /auto|scroll/.test(style.overflowX))) {
+            const rect = clip(part.getBoundingClientRect(), bounds);
+            if (rect) data.scrolls.push({ scrollId: scrollNodes.push(part), rect, maxX, maxY,
+              scrollLeft: part.scrollLeft, scrollTop: part.scrollTop });
+          }
+        }
+        if (part === layer) break;
+      }
+    }
+    const range = document.createRange();
+    const contextFor = semantics.reader(layer, text => {
+      if (text.parentElement.closest(anchors.modalBoundary) !== layer) return false;
+      range.selectNodeContents(text);
+      return visibleBox(text.parentElement, range.getBoundingClientRect(), bounds);
+    });
+    const matchContext = semantics.reader(layer);
     for (const node of root.querySelectorAll(controls)) {
       if (node.closest(anchors.modalBoundary) !== layer || node.isContentEditable) continue;
       const rect = visibleBox(node, node.getBoundingClientRect(), bounds);
       if (!rect) continue;
-      const anchor = anchors.identify(node, layer);
+      scrollParents(node);
+      const context = contextFor(node);
+      const anchor = anchors.identify(node, layer, context);
       // textContent can include hidden descendants or a textarea's initial value.
       const label = node.ariaLabel || [...node.labels ?? []].map(item => item.innerText).join(' ') ||
         node.placeholder || node.title || (node.matches('input,textarea,select')
           ? (node.matches('input[type=button],input[type=submit],input[type=reset]') ? node.value : '')
-          : node.innerText ?? '');
-      const item = { label: label.slice(0, 180), type: anchor?.role || node.localName, rect, ...state(node) };
+          : node.innerText ?? '') || context.field || '';
+      const item = { label: label.slice(0, 180), type: anchor?.role || node.localName, rect, ...context, ...state(node) };
       if (node.localName === 'input') item.inputType = node.type;
+      if (filter && (!item.label.toLowerCase().includes(filter.query.toLowerCase()) ||
+          !semantics.matches({ ...item, dialog: data.dialog }, filter.where ?? {}))) continue;
       data.controls.push(item);
-      if (anchor?.text && label && anchors.elementMatch(anchor, layer).node === node) {
+      if (filter?.action === 'wait_for_element') break;
+      if (anchor && label && anchors.elementMatch(anchor, layer, matchContext).node === node) {
         anchor.description = item.label;
         targets.push({ node, anchor: { ...anchor, layer: identity }, index: data.controls.length - 1 });
       }
       if (data.controls.length >= 200) { data.truncated = true; break; }
     }
 
-    const range = document.createRange();
+    if (filter?.action === 'wait_for_element') return { data };
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     let remaining = 24000;
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
@@ -95,18 +136,20 @@ globalThis.prototypeNotesInspection = ({ anchors, activeModal, getHost, getUI })
       range.selectNodeContents(node);
       const rect = visibleBox(parent, range.getBoundingClientRect(), bounds);
       if (!rect) continue;
+      scrollParents(parent);
       const text = node.data.replace(/\s+/g, ' ').trim().slice(0, Math.min(4000, remaining));
       nodes.push(node);
       data.texts.push({ textId: nodes.length, text, rect });
       remaining -= text.length;
       if (!remaining || nodes.length >= 500) { data.truncated = true; break; }
     }
-    return { layer, identity, masks, data, nodes, targets, signature: JSON.stringify([data, identity, masks]) };
+    return { layer, identity, masks, data, nodes, targets, scrollNodes, filter,
+      signature: JSON.stringify([data, identity, masks]) };
   }
 
   function verify(id, version) {
     if (!current || current.viewId !== id || current.version !== version) throw new Error(stale);
-    const fresh = scan();
+    const fresh = scan(current.filter);
     if (fresh.layer !== current.layer || fresh.signature !== current.signature) throw new Error(stale);
     return current;
   }
@@ -149,6 +192,15 @@ globalThis.prototypeNotesInspection = ({ anchors, activeModal, getHost, getUI })
     const { action, viewId, targetId } = message;
     if (action === 'finish') restore();
     if (!version) throw new Error('请等页面版本读取完成。');
+    if (action === 'wait_for_element') {
+      return interaction.waitFor(() => scan(message).data.controls.length > 0, message.timeoutMs);
+    }
+    if (action === 'scroll_page') {
+      const view = verify(viewId, version);
+      if (message.version !== version) throw new Error(stale);
+      reset();
+      return { version, ...interaction.scroll(view, message) };
+    }
     if (action === 'finish') {
       verify(viewId, version);
       return { version };
@@ -158,16 +210,22 @@ globalThis.prototypeNotesInspection = ({ anchors, activeModal, getHost, getUI })
       const anchor = action === 'create_text_comment' ? textAnchor(view, message) : areaAnchor(view, message);
       return { version, anchor: { ...anchor, layer: view.identity } };
     }
-    if (action === 'create_comment') {
+    if (['create_comment', 'click_element', 'hover_element'].includes(action)) {
       const target = current?.handles.get(targetId);
-      if (!target || current.version !== version || current.layer !== activeModal() ||
+      if (!target || current.version !== version || message.version !== version || current.layer !== activeModal() ||
           anchors.elementMatch(target.anchor, current.layer).node !== target.node) throw new Error(stale);
       verify(current.viewId, version);
+      if (action !== 'create_comment') {
+        const item = current.data.controls[target.index];
+        reset();
+        interaction.activate(action, target.node, item);
+        return { version, dispatched: true };
+      }
       current.handles.delete(targetId);
       return { version, anchor: target.anchor };
     }
     reset();
-    const view = scan();
+    const view = scan(action === 'find_element' ? message : null);
     const handles = new Map();
     current = { ...view, version, viewId: crypto.randomUUID(), handles };
     for (const target of view.targets) {
@@ -175,11 +233,11 @@ globalThis.prototypeNotesInspection = ({ anchors, activeModal, getHost, getUI })
       handles.set(id, target);
       view.data.controls[target.index].targetId = id;
     }
-    if (action === 'list_targets') {
+    if (action === 'list_targets' || action === 'find_element') {
       const offset = message.offset ?? 0;
-      const matches = view.data.controls.filter(item => item.targetId &&
+      const matches = action === 'find_element' ? view.data.controls : view.data.controls.filter(item => item.targetId &&
         item.label.toLowerCase().includes((message.query ?? '').toLowerCase()));
-      return { version, dialog: view.data.dialog, items: matches.slice(offset, offset + 30),
+      return { version, dialog: view.data.dialog, items: matches.slice(offset, offset + 30), truncated: view.data.truncated,
         nextOffset: matches.length > offset + 30 ? offset + 30 : null };
     }
     const result = { version, viewId: current.viewId, ...view.data };

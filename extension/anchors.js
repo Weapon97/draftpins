@@ -41,7 +41,7 @@
     return top && (node.contains(top) || top.contains(node));
   }
 
-  function identify(target, layer) {
+  function identify(target, layer, context) {
     const element = [controls, blocks, 'img,svg'].map(selector => target.closest(selector))
       .find(node => node && (!layer || layer.contains(node)));
     if (!element || !element.matches('*:not(html,body)')) return null;
@@ -56,22 +56,25 @@
     }
     const text = label(element);
     const value = key ? element.getAttribute(key) : null;
-    if (!key && !text) return null;
+    if (!key && !text && !context?.field) return null;
     return {
       kind: 'element', tag: element.localName, text, key: key ?? null, value, scope,
       role: element.getAttribute('role'), type: element.getAttribute('type'),
+      ...(context && Object.keys(context).length && { context }),
       description: text || `${element.localName} · ${value}`
     };
   }
 
-  function elementMatch(anchor, layer) {
+  function elementMatch(anchor, layer, context) {
     const selector = CSS.escape(anchor.tag) + (anchor.key ? attribute(anchor.key, anchor.value) : '');
     const root = layer ?? document;
     const elements = [...root.querySelectorAll(selector)];
     if (layer?.matches(selector)) elements.push(layer);
+    if (anchor.context) context ??= globalThis.prototypeNotesSemantics.reader(layer);
     const candidates = elements.filter(element => belongsTo(element, layer) &&
       element.getAttribute('role') === anchor.role && element.getAttribute('type') === anchor.type &&
-      label(element) === anchor.text
+      label(element) === anchor.text &&
+      (!anchor.context || globalThis.prototypeNotesSemantics.matches(context(element), anchor.context))
     );
     const scoped = anchor.scope
       ? candidates.filter(element => element.parentElement?.closest(attribute(anchor.scope.key, anchor.scope.value)))

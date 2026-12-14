@@ -48,6 +48,11 @@
       const selector = '[' + CSS.escape(anchor.scope.key) + '=' + CSS.escape(anchor.scope.value) + ']';
       nodes = nodes.filter(node => node.parentElement?.closest(selector));
     }
+    if (anchor.context) {
+      const semantics = globalThis.prototypeNotesSemantics;
+      const context = semantics.reader(anchor.layer ? area : null);
+      nodes = nodes.filter(node => semantics.matches(context(node), anchor.context));
+    }
     const labels = nodes.map(globalThis.prototypeNotesAnchors.label);
     const candidates = anchor.key ? labels : labels.filter(value => value === anchor.text);
     return candidates.length === 1 ? candidates[0] || anchor.value : candidates.length ? null : '';

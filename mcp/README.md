@@ -4,7 +4,7 @@
 
 ## 连接客户端
 
-在同一台电脑上安装 [Node.js](https://nodejs.org/) 22 或更新版本和 [DraftPins 浏览器扩展](https://github.com/Weapon97/draftpins#安装) 0.7.0 或更新版本。客户端会通过 `npx` 自动启动 MCP 服务，不用手动运行命令或关联项目文件夹。
+在同一台电脑上安装 [Node.js](https://nodejs.org/) 22 或更新版本和 [DraftPins 浏览器扩展](https://github.com/Weapon97/draftpins#安装) 0.8.0 或更新版本。客户端会通过 `npx` 自动启动 MCP 服务，不用手动运行命令或关联项目文件夹。
 
 打开 **DraftPins → Agent 协作**，选择一种授权方式：
 
@@ -90,7 +90,7 @@ args = ["-y", "--prefer-online", "draftpins-mcp@latest"]
 
 插件显示「已连接」且返回了你授权的页面，就可以开始了。如果一直显示「待连接」，确认客户端已启动 `draftpins`，再点插件里的「重新连接」。
 
-**升级到 0.7.0**：重启该 MCP，重新加载扩展并刷新原型页。0.6.0 已有的查看权限仍限前台。如需后台查看，在「调整权限」里勾选「允许查看已打开的页面」并更新授权，也可以选择全量授权。从更早版本升级时，请移除 `draftpins` 的 `DRAFTPINS_KEY` 环境变量，按上面的示例更新启动参数并重新授权。
+**升级到 0.8.0**：重启该 MCP，重新加载扩展并刷新原型页。已允许后台查看和写批注时，可直接在 Agent 新开的原型页交互。0.6.0 已有的查看权限仍限前台。如需后台查看，在「调整权限」里勾选「允许查看已打开的页面」并更新授权，也可以选择全量授权。从更早版本升级时，请移除 `draftpins` 的 `DRAFTPINS_KEY` 环境变量，按上面的示例更新启动参数并重新授权。
 
 **运行仓库中的版本**：在仓库根目录执行 `npm ci --prefix mcp`，将客户端配置中的 `command` 改为 `node`，`args` 改为只包含 `mcp/index.js` 绝对路径的数组，然后重启该 MCP。
 
@@ -120,7 +120,32 @@ Agent 用已有的文档工具提取链接。只要连接了本机 MCP，就可�
 
 同一页面可能开了多份，各自显示不同的表单或弹窗。`list_pages` 的 `tabIds` 列出可用实例；`inspect_page`、`list_targets` 和三种新建批注工具都可指定 `tabId`。指定后不会切换到同地址的其他页。未指定时优先前台，其次是唯一可用的后台页；`multiple` 时请明确指定。`closed` 表示页面未打开，`unavailable` 时先激活被浏览器暂停的标签页。查历史、回复和管理备忘录无需打开原型。
 
-如需交互或截图，已安装 `ego-browser` 的 Agent 可按该 Skill 在独立任务 Space 中打开原型。对比打开前后的 `list_pages`，仅在目标页面能唯一匹配新增实例时使用其 `tabId`；Ego 的页面标识不能直接用于 DraftPins。没有 Ego 时按上面的流程操作即可。
+### 定位同名控件和操作原型
+
+例如要编辑 102 房间，先在 `inspect_page` 返回的 `controls` 中确认表头和卡片标题，再按名称和同行数据查找：
+
+```js
+await client.callTool({
+  name: 'find_element',
+  arguments: {
+    pageId, tabId, query: '编辑',
+    where: { card: '在住房间', column: '操作', row: { 房间号: '102' } }
+  }
+});
+```
+
+`query` 按控件标签包含的文字查找。`where` 中的条件须同时精确匹配，可指定 `type`、`dialog`、`section`、`card`、`form`、`group`、`field`、`column` 和 `row`。表头不可见时，按返回的列名（如「第1列」）查找。仅查询当前可见区域；弹窗打开时只查当前弹窗。检查 `items`，用 `nextOffset` 翻页。缺少 `targetId` 表示无法唯一锚定，改用可确认的原文或区域批注，不按顺序猜测。
+
+**进入弹窗**：当 `list_projects` 返回 `interactions: true`（允许后台查看和写批注）时，可操作 `open_tab` 新开、用户还未切到或固定过的后台原型。每一步都传相同的 `pageId`、`tabId`，执行动作时附最新的 `version`。
+
+1. 用 `click_element` 和上一步确认的 `targetId` 点击「编辑」。结果 `dispatched: true` 仅表示发送了点击。
+2. 调用 `wait_for_element`，传 `query: '是否计费'` 和 `where: { dialog: '修改收费' }`。结果格式同 `find_element`，默认等 3 秒，`timeoutMs` 范围为 100–8000。根据返回的 `checked` 判断是否需要切换。
+3. 用 `hover_element` 和最新的 `targetId` 触发悬停菜单。需要滚动时，先调用 `inspect_page`，将 `viewId` 和距离（如 `deltaY: 400`）传给 `scroll_page`。滚动内部列表时附 `scrolls` 中的 `scrollId`，避免滚动底层页面。
+4. 每次动作后重新查找再批注。发生跳转就用 `list_pages({tabId})` 核对新页面。操作结果不明时先核对状态，不要重放点击。
+
+**仅在可测试的原型中操作**。新页沿用浏览器登录状态，网页事件可能写入真实数据。工具不支持直接提交或重置表单、选择文件或操作密码框。模拟悬停适用于监听鼠标或指针事件的菜单，不能强制触发纯 CSS `:hover`。
+
+如已安装 `ego-browser`，需要真实指针交互或截图时，优先按该 Skill 在独立任务 Space 中操作。对比打开前后的 `list_pages`，仅在目标页面能唯一匹配新增实例时用其 `tabId` 读取和批注。Ego 的页面标识不能直接用于 DraftPins。
 
 ## 管理备忘录
 

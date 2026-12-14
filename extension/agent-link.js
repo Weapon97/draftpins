@@ -69,16 +69,26 @@ export function agentLink(enqueue, run) {
         }
         const { id, name, args } = packet;
         if (typeof id !== 'string') return;
-        const reply = await enqueue(async () => {
+        const invoke = (tool, input) => enqueue(async () => {
           if (socket !== ws || ws.readyState !== WebSocket.OPEN) return;
           // Permission changes and requests share the same queue. Read the
           // effective grant here instead of reconnecting every client on save.
           try {
             const grant = await settings();
             if (!grant?.local) throw new Error('本机协作未开启。');
-            return { id, result: await run(grant, name, args) };
+            return { id, result: await run(grant, tool, input) };
           } catch (error) { return { id, error: error.message }; }
         });
+        let reply = await invoke(name, args);
+        if (name === 'wait_for_element' && reply?.result) {
+          // Never hold the shared queue while the page is waiting for DOM
+          // changes. Recheck membership and read in the exact same tab.
+          const { ready, tabId } = reply.result;
+          try {
+            await ready;
+            reply = await invoke('find_element', { ...args, tabId, offset: 0 });
+          } catch (error) { reply = { id, error: error.message }; }
+        }
         if (socket === ws && reply) ws.send(JSON.stringify(reply));
       } catch {
         ws.close();
