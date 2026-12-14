@@ -1,4 +1,4 @@
-import { inPrototype, pageUrl, personalProject, sitePattern, suggestScope, webAddress, workspaceFiles } from './model.js';
+import { inPrototype, pageUrl, personalProject, suggestScope, webAddress } from './model.js';
 import { exportBackup } from './backup.js';
 
 const $ = id => document.getElementById(id);
@@ -42,13 +42,13 @@ function showPage(title) {
 }
 
 async function openWorkspace(intent) {
-  await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: workspaceFiles });
+  await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['entry.js'] });
   const response = await chrome.tabs.sendMessage(tab.id, { type: 'workspace:open', url, intent });
   if (!response?.ok) throw new Error(response?.error ?? '页面已切换，请在当前页面重新打开 DraftPins。');
   window.close();
 }
 
-async function launch(button, route = {}, action = isTracked ? 'enable' : 'track') {
+async function launch(button, route = {}, action = isTracked ? null : 'track') {
   if (busy) return;
   busy = true;
   button.disabled = true;
@@ -56,9 +56,7 @@ async function launch(button, route = {}, action = isTracked ? 'enable' : 'track
   button.textContent = '正在打开…';
   showStatus();
   try {
-    const granted = await chrome.permissions.request({ origins: [sitePattern(url)] });
-    if (!granted) throw new Error('请允许 DraftPins 访问此网站，才能保存批注和提醒页面更新。');
-    await send({ type: action, ...route });
+    if (action) await send({ type: action, ...route });
     isTracked = true;
     await openWorkspace(button.id === 'track' ? 'write' : 'view');
   } catch (error) {
@@ -81,7 +79,7 @@ function describeScope() {
     return;
   }
   const directory = scope.pathname !== '/' && scope.pathname.endsWith('/');
-  $('scope-rule').textContent = directory ? '在这个目录下开启批注' : '在这个页面和它的菜单里开启批注';
+  $('scope-rule').textContent = directory ? '合并这个目录下的页面' : '将这个页面及其菜单作为同一原型';
   example.textContent = scope.host + scope.pathname + scope.search;
   $('included-url').textContent = directory ? scope.pathname + 'orders.html' + scope.search
     : scope.pathname + scope.search + '#/orders';
@@ -171,51 +169,6 @@ $('open').addEventListener('click', () => launch($('open')));
 project.addEventListener('change', updatePageSettings);
 $('title').addEventListener('input', updatePageSettings);
 $('project-name').addEventListener('input', updatePageSettings);
-
-const autoPhoto = $('auto-photo');
-const photoPermission = { origins: ['<all_urls>'] };
-let missingSites = [];
-async function readPhotoPermission() {
-  autoPhoto.checked = await chrome.permissions.contains(photoPermission);
-  const sites = autoPhoto.checked ? [] : await send({ type: 'tracked-sites' });
-  const missing = await Promise.all(sites.map(async site =>
-    await chrome.permissions.contains({ origins: [site] }) ? null : site));
-  missingSites = missing.filter(Boolean);
-  $('site-recovery').hidden = !missingSites.length;
-}
-chrome.permissions.onAdded.addListener(readPhotoPermission);
-chrome.permissions.onRemoved.addListener(readPhotoPermission);
-autoPhoto.addEventListener('change', async () => {
-  const enabling = autoPhoto.checked;
-  autoPhoto.checked = !enabling;
-  autoPhoto.disabled = true;
-  try {
-    if (enabling) await chrome.permissions.request(photoPermission);
-    else await chrome.permissions.remove(photoPermission);
-    await readPhotoPermission();
-    if (autoPhoto.checked === enabling) showStatus();
-    else showStatus(enabling ? '没有开启自动附图。仍可点插件图标，为当前标签页临时附图。' : '未能关闭自动附图，请检查浏览器的扩展权限。', true);
-  } catch (error) {
-    await readPhotoPermission();
-    showStatus(error.message, true);
-  } finally {
-    autoPhoto.disabled = false;
-  }
-});
-
-$('restore-sites').addEventListener('click', async () => {
-  try {
-    if (!await chrome.permissions.request({ origins: missingSites })) {
-      showStatus('未恢复网站权限。批注仍保存在本机。');
-      return;
-    }
-    await readPhotoPermission();
-    await send({ type: 'restore-site-scripts' });
-    showStatus('已恢复网站权限，重新打开原型即可显示批注工具栏。');
-  } catch (error) {
-    showStatus(error.message, true);
-  }
-});
 
 const feedback = $('agent-feedback');
 function agentConnection({ connected }) {
@@ -311,7 +264,7 @@ $('agent-paste').addEventListener('paste', event => {
 
 $('import').addEventListener('click', async () => {
   if ((await send({ type: 'tracked-sites' })).length) {
-    showStatus('为避免覆盖已有批注，请在未启用任何页面的浏览器配置中导入。');
+    showStatus('为避免覆盖已有批注，请在还没有保存页面的浏览器配置中导入。');
     return;
   }
   $('backup-file').click();
@@ -324,7 +277,6 @@ $('backup-file').addEventListener('change', async event => {
   $('import').disabled = true;
   try {
     const count = await send({ type: 'import', resource });
-    await readPhotoPermission();
     showStatus('已导入 ' + count + ' 个页面。请重新打开插件，并刷新原型页。');
   } catch (error) {
     showStatus('无法导入：' + error.message, true);
@@ -355,10 +307,8 @@ $('export').addEventListener('click', async () => {
 });
 
 try {
-  await readPhotoPermission();
-  autoPhoto.disabled = false;
-  if (!url) {
-    showStatus('请先打开要批注的网页。');
+  if (!url || tab.incognito) {
+    showStatus('请在普通窗口中打开要批注的网页。');
   } else {
     const state = await send({ type: 'setup' });
     isTracked = Boolean(state.route || state.prototype);
@@ -380,7 +330,7 @@ try {
     scopeInput.value = state.prototype?.scope ?? suggestScope(url);
     describeScope();
     if (state.prototype) {
-      $('scope-summary').textContent = '哪些页面已开启批注？';
+      $('scope-summary').textContent = '查看原型范围';
       $('adjust-scope').hidden = $('track-prototype').hidden = true;
     }
     if (state.route) {

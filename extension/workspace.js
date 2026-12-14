@@ -6,10 +6,7 @@
     placement, listLocation, solutionStatus, resultPath, quotedMessage, recordVersion, shareThread, downloadFile } = globalThis.prototypeNotesSharing;
   const anchors = globalThis.prototypeNotesAnchors;
   const diff = globalThis.prototypeNotesDiff;
-  const pageAddress = (hashRoute = true) => {
-    const [base, fragment] = location.href.split('#', 2);
-    return hashRoute && /^!?\//.test(fragment ?? '') ? `${base}#${fragment}` : base;
-  };
+  const { address: pageAddress, show: showEntry } = globalThis.prototypeNotesEntry;
   const documentUrl = performance.getEntriesByType('navigation')[0]?.name ?? location.href;
   let url = pageAddress(), generation = 0;
   const reasonText = {
@@ -141,7 +138,31 @@
     return response.data;
   }
 
+  // Some HTML pages (e.g. POST results) cannot be fetched a second time.
+  // Keep using the same source type for later comparisons. Work in an inert
+  // document so cloning the page doesn't run its custom elements.
+  function renderedSource() {
+    const copy = document.implementation.createHTMLDocument().importNode(document.documentElement, true);
+    const position = [...document.querySelectorAll('[popover]')].indexOf(host);
+    if (position >= 0) copy.querySelectorAll('[popover]')[position]?.remove();
+    for (const node of copy.querySelectorAll('script,iframe,template')) node.remove();
+    for (const field of copy.querySelectorAll('input')) field.removeAttribute('value');
+    for (const field of copy.querySelectorAll('textarea,[contenteditable]')) field.textContent = '';
+    return { source: copy.outerHTML, rendered: true };
+  }
+
   async function getSource() {
+    if (page.renderedSource) return renderedSource();
+    const first = !page.versions.length;
+    try {
+      return { source: await fetchSource() };
+    } catch (error) {
+      if (!first) throw error;
+      return renderedSource();
+    }
+  }
+
+  async function fetchSource() {
     if (document.contentType !== 'text/html') throw new Error('当前页面不是 HTML 文档。');
     const response = await fetch(sourceUrl, {
       credentials: 'same-origin', cache: 'no-cache', redirect: 'error', signal: AbortSignal.timeout(12000),
@@ -163,16 +184,16 @@
 
   async function readVersion(active) {
     try {
-      const source = await getSource();
+      const snapshot = await getSource();
       if (active !== generation) return;
-      const result = await send('observe', { source });
+      const result = await send('observe', snapshot);
       if (active !== generation) return;
       ({ page, version, transition } = result);
       // Resume interrupted comparisons; for older installations only backfill the latest transition.
       const last = page.visits.at(-1);
       for (const visit of page.visits) {
         if (!visit.from || visit.review || (visit !== last && visit.review !== null)) continue;
-        await readReview(visit, visit.to === version ? source : undefined, true);
+        await readReview(visit, visit.to === version ? snapshot.source : undefined, true);
         if (active !== generation) return;
       }
       setIssue('');
@@ -228,10 +249,11 @@
     card.hidden = marquee.hidden = true;
     drag = null;
     drawer.hidden = banner.hidden = outline.hidden = picker.hidden = launcher.hidden = composer.hidden = true;
+    host.remove();
   }
 
   function updateAddress() {
-    const next = pageAddress(!page || Boolean(page.prototypeId));
+    const next = pageAddress();
     if (next === url) return false;
     url = next;
     resetPage();
@@ -241,7 +263,7 @@
   async function load(intent) {
     updateAddress();
     let active = generation;
-    const resolved = await send('page', { documentUrl });
+    const resolved = await send('page', { documentUrl, draft: intent === 'write' });
     if (active !== generation) return false;
     if (!resolved) {
       if (page) resetPage();
@@ -256,14 +278,36 @@
     linking = pending;
     sourceUrl = source;
     pinColors = colors;
-    url = pageAddress(Boolean(saved.prototypeId));
-    if (host) syncLayer();
+    url = pageAddress();
+    if (host) {
+      syncLayer();
+      placeHost();
+    }
     if (intent === 'view' && revealing) {
       returnToThread();
       return true;
     }
     mount();
     pins.dataset.markerStyle = markerStyle;
+    if (!page.id) {
+      // V1 belongs to the first saved note. Cancelling never enrolls the URL.
+      version = 1;
+      startPick();
+      return true;
+    }
+    loadMemos(active);
+    if (intent === 'view') {
+      panel = true;
+      if (view === 'card') view = 'thread';
+    }
+    render();
+    if (!version && !issue) await refresh();
+    if (active === generation && jump && !intent) jumpToLocation(jump);
+    if (active === generation && intent === 'write') writeComment();
+    return active === generation;
+  }
+
+  function loadMemos(active) {
     if (!memos) {
       memoCount.textContent = '';
       memos = globalThis.prototypeNotesMemos({
@@ -291,15 +335,6 @@
       });
     }
     void memos.refresh();
-    if (intent === 'view') {
-      panel = true;
-      if (view === 'card') view = 'thread';
-    }
-    render();
-    if (!version && !issue) await refresh();
-    if (active === generation && jump && !intent) jumpToLocation(jump);
-    if (active === generation && intent === 'write') writeComment();
-    return active === generation;
   }
 
   function agentChanged(updated) {
@@ -334,7 +369,7 @@
       return;
     }
     if (message.type === 'workspace:agent-target') {
-      if (page?.id === message.pageId && message.url === pageAddress(Boolean(page.prototypeId))) {
+      if (page?.id === message.pageId && message.url === pageAddress()) {
         inspection.handle(message, refreshing ? null : version).then(respond, error => respond({ error: error.message }));
         return true;
       }
@@ -370,8 +405,9 @@
       else if (view === 'threads') render();
       return;
     }
-    if (message.type === 'workspace:removed' && message.url === pageAddress(false)) {
+    if (message.type === 'workspace:removed' && message.url === pageAddress()) {
       resetPage();
+      showEntry();
       return;
     }
     if (message.url !== pageAddress()) return;
@@ -385,17 +421,8 @@
       }
       return;
     }
-    if (message.type !== 'workspace:open') return;
-    load(message.intent).then(ok => respond({ ok }), error => respond({ error: error.message }));
-    return true;
   });
-  function loadCurrentPage() {
-    load().catch(error => console.warn('DraftPins:', error.message));
-  }
-  navigation.addEventListener('currententrychange', () => {
-    if (updateAddress()) loadCurrentPage();
-  });
-  loadCurrentPage();
+  globalThis.prototypeNotesWorkspace = load;
 
   function activeModal() {
     const layers = [...document.querySelectorAll(modalSelector)].filter(node => {
@@ -1381,11 +1408,18 @@
         }
         if (active !== generation || compose !== draft) return;
       }
-      const result = await send('record', { kind, body, anchor, threadId: destination, version, quote,
+      const first = !page.id;
+      const snapshot = first ? await getSource() : undefined;
+      if (active !== generation) return;
+      const result = await send('record', { kind, body, anchor, threadId: destination, version, quote, ...snapshot,
         images, keepImageIds, image: image?.data, attachmentBounds: image?.bounds,
         ...(editing && { at: editing.at, revision: editing.edits?.length ?? 0 }) });
       if (active !== generation) return;
       page = result.page;
+      if (first) {
+        version = page.visits.at(-1).to;
+        loadMemos(active);
+      }
       if (kind === 'link') linking = null;
       if (kind === 'add') {
         replyDrafts.delete(result.threadId);
@@ -1592,7 +1626,12 @@
   }
 
   function render() {
-    if (!drawer) return;
+    if (!drawer || !page) return;
+    if (!page.id && !pick && !compose) {
+      resetPage();
+      showEntry();
+      return;
+    }
     hidePreview();
     showSurfaces();
     const hasNotice = transition?.from && !modal && !pick && !compose && !revealing;

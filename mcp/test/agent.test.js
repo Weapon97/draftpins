@@ -70,8 +70,6 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
   await Promise.all(listeners.map(listener => new Promise(resolve => listener.close(resolve))));
   const path = join(extension, 'manifest.json');
   const manifest = JSON.parse(await readFile(path, 'utf8'));
-  // Pregrant screenshot access to the disposable copy; MCP access is separate.
-  manifest.host_permissions = ['http://127.0.0.1/*', '<all_urls>'];
   manifest.permissions.push('clipboardRead');
   await writeFile(path, JSON.stringify(manifest));
   const browser = await chromium.launchPersistentContext('', {
@@ -242,6 +240,14 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
     await denied('open_tab', { url: address }, /HTTP/);
   }
   const link = new URL('/untracked?src=prd#/details', url).href;
+  // A quick-write button on another hash route is not access to that route.
+  const sibling = await openTab(url + '#/private');
+  await sibling.opened.waitForSelector('html > [popover]:popover-open', { state: 'attached' });
+  const quick = await getUI(browser, sibling.opened);
+  assert.ok(await quick(function () { return !!this.querySelector('.quick-write'); }));
+  assert.deepEqual((await read('list_pages', { tabId: sibling.tabId })).items, []);
+  await denied('inspect_page', { pageId, tabId: sibling.tabId }, /不匹配/);
+  assert.ok((await read('close_tab', { tabId: sibling.tabId })).closed);
   const external = await openTab(link);
   assert.deepEqual((await read('list_pages', { tabId: external.tabId })).items, []);
   await denied('inspect_page', { pageId, tabId: external.tabId }, /不匹配/);

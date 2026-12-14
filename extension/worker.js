@@ -16,9 +16,8 @@ let pending = Promise.resolve();
 chrome.runtime.onInstalled.addListener(() => {
   pending = pending.then(async () => {
     await store.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
-    // Updating an unpacked extension can clear its dynamic script registrations.
-    const index = await registry();
-    await restoreSiteScripts(index);
+    // Before universal entry points, each enrolled site had its own script.
+    await chrome.scripting.unregisterContentScripts();
   }).catch(error => console.error('DraftPins:', error));
 });
 
@@ -53,12 +52,6 @@ async function registry() {
 function trackedSites(index) {
   return [...new Set([...index.routes.map(route => sitePattern(route.url)),
     ...(index.prototypes ?? []).map(prototype => sitePattern(prototype.scope))])];
-}
-
-async function restoreSiteScripts(index) {
-  for (const match of trackedSites(index)) {
-    if (await chrome.permissions.contains({ origins: [match] })) await enableSite(match);
-  }
 }
 
 function pageLabels(route, index) {
@@ -101,10 +94,10 @@ async function notify(index, pageIds, threadId, except, removed = []) {
   const tabs = await chrome.tabs.query({ url: sitePattern(routes[0].url) });
   for (const tab of tabs) {
     if (tab.id === except) continue;
-    const route = routes.find(route => pageUrl(tab.url, !!prototypeAt(index, route.url)) === route.url);
+    const route = routes.find(route => pageUrl(tab.url, true) === route.url);
     if (route) void chrome.tabs.sendMessage(tab.id, {
       type: removed.includes(route.id) ? 'workspace:thread-deleted' : 'workspace:thread-changed',
-      pageId: route.id, threadId
+      pageId: route.id, url: route.url, threadId
     }).catch(() => {});
   }
 }
@@ -140,18 +133,6 @@ function linkLabel(thread) {
   return { threadId: thread.id, number: thread.number, body: (first.edits?.at(-1) ?? first).body.slice(0, 120) || '［图片］' };
 }
 
-async function enableSite(match) {
-  const scripts = await chrome.scripting.getRegisteredContentScripts();
-  const existing = scripts.find(script => script.matches.includes(match));
-  if (existing && existing.js.join(',') !== workspaceFiles.join(',')) {
-    await chrome.scripting.updateContentScripts([{ id: existing.id, js: workspaceFiles }]);
-  } else if (!existing) {
-    await chrome.scripting.registerContentScripts([{
-      id: crypto.randomUUID(), matches: [match], js: workspaceFiles, runAt: 'document_idle'
-    }]);
-  }
-}
-
 async function addRoute(index, { url, title, projectId, entryUrl }) {
   const id = crypto.randomUUID();
   const route = { id, url, title, projectId, ...(entryUrl && { entryUrl }) };
@@ -174,20 +155,25 @@ async function dispatch(message, sender) {
   if (sender.url === chrome.runtime.getURL('popup.html')) {
     if (message.type === 'agent-status') return agentStatus();
     if (message.type === 'tracked-sites') return trackedSites(index);
-    if (message.type === 'restore-site-scripts') return restoreSiteScripts(index);
     return handlePopup(message, index);
   }
   if (!sender.tab || sender.frameId !== 0) throw new Error('无法确认当前页面。');
   // The frame's original document URL may survive History API navigation.
-  const address = pageUrl(sender.tab.url, true);
-  const prototype = prototypeAt(index, address);
-  const url = pageUrl(address, Boolean(prototype));
-  if (!url || pageUrl(message.url, Boolean(prototype)) !== url) throw new Error('页面地址已切换，请重试。');
+  const url = pageUrl(sender.tab.url, true);
+  const prototype = prototypeAt(index, url);
+  if (!url || pageUrl(message.url, true) !== url) throw new Error('页面地址已切换，请重试。');
   let route = index.routes.find(item => item.url === url);
+  if (message.type === 'prepare') {
+    if (!route && !prototype && !message.intent) return false;
+    await chrome.scripting.executeScript({
+      target: { tabId: sender.tab.id, documentIds: [sender.documentId] }, files: workspaceFiles
+    });
+    return true;
+  }
   if (message.type === 'page') {
-    const sourceUrl = prototype && inPrototype(prototype.scope, message.documentUrl)
-      ? pageUrl(message.documentUrl)
-      : pageUrl(url);
+    const documentUrl = pageUrl(message.documentUrl);
+    const sameSite = documentUrl && new URL(documentUrl).origin === new URL(url).origin;
+    const sourceUrl = sameSite && (!prototype || inPrototype(prototype.scope, documentUrl)) ? documentUrl : pageUrl(url);
     const entryUrl = sourceUrl !== pageUrl(url) ? sourceUrl : undefined;
     if (!route && prototype) {
       route = await addRoute(index, { url, title: routeTitle(url, prototype), projectId: prototype.projectId, entryUrl });
@@ -196,15 +182,23 @@ async function dispatch(message, sender) {
       else delete route.entryUrl;
       await store.set({ registry: index });
     }
-    if (!route) return null;
+    if (!route && !message.draft) return null;
+    const { markerStyle } = await store.get('markerStyle');
+    const display = { sourceUrl, pinColors, markerStyle: markerStyle === 'numbers' ? 'numbers' : 'dots' };
+    if (!route) return { ...blankPage(null), ...display };
     const pending = prototype && await pendingLink(sender.tab.id, prototype, index);
     const key = jumpKey(sender.tab.id);
     const jump = prototype && (await chrome.storage.session.get(key))[key];
     if (jump?.pageId === route.id) await chrome.storage.session.remove(key);
-    const { markerStyle } = await store.get('markerStyle');
-    return { ...await getPage(route, index), sourceUrl, pinColors, markerStyle: markerStyle === 'numbers' ? 'numbers' : 'dots',
+    return { ...await getPage(route, index), ...display,
       jump: jump?.prototypeId === prototype?.id ? jump : null,
       linking: pending ? linkLabel(pending.thread) : null };
+  }
+  if (message.pageId === null && !prototype) {
+    if (message.type === 'capture-region') return captureRegion(sender.tab, message.area);
+    if (message.type === 'record' && message.kind === 'create') {
+      return firstComment(index, route, url, sender.tab, message);
+    }
   }
   if (!route || route.id !== message.pageId) throw new Error('页面链接已变更，请重新打开 DraftPins。');
   if (message.type === 'choose-report-pages') {
@@ -378,10 +372,7 @@ async function dispatch(message, sender) {
   }
   if (message.type === 'observe') {
     const { source } = message;
-    if (typeof source !== 'string' || !source.trim()) throw new Error('没有取得可保存的 HTML。');
-    const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(source));
-    const digest = Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
-    const result = observe(page, digest, new Date().toISOString());
+    const result = await observeSource(page, message);
     if (result.transition) {
       // A tab can close between observing a version and comparing its saved HTML.
       if (result.transition.from) result.transition.review = page.threads.length ? null : [];
@@ -406,9 +397,38 @@ async function dispatch(message, sender) {
   throw new Error('未知页面操作。');
 }
 
-async function recordMessage(page, message, index, tabId, agentId) {
-  const prototype = index.prototypes?.find(item => item.id === page.prototypeId);
+async function observeSource(page, { source, rendered }) {
+  if (typeof source !== 'string' || !source.trim()) throw new Error('未取得当前网页内容，请重试。');
+  if (rendered && !page.versions.length) page.renderedSource = true;
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(source));
+  const digest = Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
+  return observe(page, digest, new Date().toISOString());
+}
+
+// Create the route, V1 snapshot and first comment in one storage write. A
+// second tab may already have saved this URL while the editor was open.
+async function firstComment(index, route, url, tab, message) {
+  const { source } = message;
   const extra = {};
+  let page;
+  if (route) {
+    page = await getPage(route, index);
+  } else {
+    const title = (tab.title?.trim() || new URL(url).hostname).slice(0, 100);
+    const project = chooseProject(index, { projectId: personalProject.id });
+    route = { id: crypto.randomUUID(), url, title, projectId: project.id };
+    index.routes.push(route);
+    extra.registry = index;
+    page = { ...blankPage(route.id), ...pageLabels(route, index) };
+  }
+  const result = await observeSource(page, message);
+  if (result.isNew) extra[snapshotKey(page.id, result.version)] = source;
+  if (result.transition?.from) result.transition.review = page.threads.length ? null : [];
+  return recordMessage(page, { ...message, version: result.version }, index, tab.id, null, extra);
+}
+
+async function recordMessage(page, message, index, tabId, agentId, extra = {}) {
+  const prototype = index.prototypes?.find(item => item.id === page.prototypeId);
   const { kind, anchor, threadId } = message;
   if (!['create', 'add', 'correct', 'verify', 'move', 'edit', 'link'].includes(kind)) throw new Error('无法保存这条批注。');
   if (['create', 'move', 'link'].includes(kind) && !['element', 'quote', 'area'].includes(anchor?.kind)) {
@@ -500,17 +520,15 @@ async function readImage(id) {
 async function handlePopup(message, index) {
   if (message.type === 'export') return exportBackup(await store.get(null));
   if (message.type === 'import') {
-    if (index.routes.length) throw new Error('为避免覆盖已有批注，请在未启用任何页面的浏览器配置中导入。');
+    if (index.routes.length) throw new Error('为避免覆盖已有批注，请在还没有保存页面的浏览器配置中导入。');
     if (!message.resource.startsWith('blob:' + chrome.runtime.getURL(''))) throw new Error('请选择本机的备份文件。');
     const backup = await (await fetch(message.resource)).json();
     const records = restoreBackup(backup);
     await store.set(records);
-    await restoreSiteScripts(records.registry);
     return records.registry.routes.length;
   }
-  const address = pageUrl(message.url, true);
-  const prototype = prototypeAt(index, address);
-  const url = pageUrl(address, Boolean(prototype));
+  const url = pageUrl(message.url, true);
+  const prototype = prototypeAt(index, url);
   const route = index.routes.find(item => item.url === url);
   if (message.type === 'setup') return {
     projects: index.projects,
@@ -522,7 +540,7 @@ async function handlePopup(message, index) {
   if (message.type === 'track-prototype') {
     if (prototype) return;
     const scope = webAddress(message.scope?.trim());
-    if (!scope || scope.hash || !inPrototype(scope.href, address)) {
+    if (!scope || scope.hash || !inPrototype(scope.href, url)) {
       throw new Error('范围必须在同一个网站，并包含当前页面。请去掉网址里的 # 和后面的内容。');
     }
     if (index.prototypes?.some(item => scopesOverlap(item.scope, scope.href))) {
@@ -531,13 +549,11 @@ async function handlePopup(message, index) {
     const title = message.title?.trim();
     if (!title) throw new Error('请输入原型名称。');
     const projectId = route?.projectId ?? chooseProject(index, message).id;
-    await enableSite(sitePattern(url));
     index.prototypes ??= [];
     index.prototypes.push({ id: crypto.randomUUID(), scope: scope.href, title, projectId });
     // A single page at the exact entry keeps its existing id and snapshots.
-    const key = pageUrl(address, true);
-    if (!index.routes.some(item => item.url === key)) {
-      await addRoute(index, { url: key, title, projectId });
+    if (!route) {
+      await addRoute(index, { url, title, projectId });
     } else {
       await store.set({ registry: index });
     }
@@ -560,14 +576,13 @@ async function handlePopup(message, index) {
     if (previous && prototypeAt(index, previous.url)) throw new Error('原型范围内的页面不能单独更换链接。');
     if (!previous && !title) throw new Error('请输入页面名称。');
     const project = previous ? null : chooseProject(index, message);
-    await enableSite(sitePattern(url));
     if (previous) {
       const oldUrl = previous.url;
       previous.url = url;
       await store.set({ registry: index });
       const tabs = await chrome.tabs.query({ url: sitePattern(oldUrl) });
       for (const tab of tabs) {
-        if (pageUrl(tab.url) === oldUrl) {
+        if (pageUrl(tab.url, true) === oldUrl) {
           void chrome.tabs.sendMessage(tab.id, { type: 'workspace:removed', url: oldUrl }).catch(() => {});
         }
       }
@@ -576,6 +591,5 @@ async function handlePopup(message, index) {
     }
     return;
   }
-  if (message.type === 'enable' && (route || prototype)) return enableSite(sitePattern(url));
   throw new Error('未知扩展操作。');
 }

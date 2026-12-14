@@ -53,7 +53,7 @@ export function restoreBackup(backup) {
     const { id, visits, versions } = page;
     const prototype = prototypeAt(registry, url);
     check(validId(id) && !records[pageKey(id)] && typeof title === 'string' && projectIds.has(projectId));
-    check(pageUrl(url, !!prototype) === url && url && !registry.routes.some(route => route.url === url));
+    check(pageUrl(url, true) === url && url && !registry.routes.some(route => route.url === url));
     if (entryUrl) check(prototype && pageUrl(entryUrl) === entryUrl && prototypeAt(registry, entryUrl) === prototype);
     registry.routes.push({ id, url, title, projectId, ...(entryUrl && { entryUrl }) });
     check(Array.isArray(page.threads) && Array.isArray(visits) && Array.isArray(versions));

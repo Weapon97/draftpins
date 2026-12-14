@@ -48,6 +48,10 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   const server = createServer((req, res) => {
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
+    if (req.url === '/once') {
+      if (req.headers['sec-fetch-dest'] !== 'document') return res.writeHead(403).end();
+      return res.end(fixture('提交结果', '<input value="私密字段"><button id="refund">退款</button>'));
+    }
     if (req.url === '/expenses/') return res.end(shell);
     if (req.url === '/expenses/guide.html') return res.end(guide);
     if (req.url === '/expenses/orders') {
@@ -64,7 +68,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
     server.closeAllConnections();
   }));
   const base = `http://127.0.0.1:${server.address().port}`;
-  // A disposable copy gives Chromium permission to the loopback fixture without a native prompt.
+  // Use the shipped manifest without granting any site access in the fixture.
   const temp = await mkdtemp(join(tmpdir(), 'draftpins-test-'));
   t.after(() => rm(temp, { recursive: true, force: true }));
   const unpacked = join(temp, 'extension');
@@ -73,10 +77,6 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   const linkPath = join(unpacked, 'agent-link.js');
   const linkSource = await readFile(linkPath, 'utf8');
   await writeFile(linkPath, linkSource.replace('[39127, 39128]', JSON.stringify([server.address().port])));
-  const manifestPath = join(unpacked, 'manifest.json');
-  const manifest = JSON.parse(await readFile(manifestPath, 'utf-8'));
-  manifest.host_permissions = ['http://127.0.0.1/*'];
-  await writeFile(manifestPath, JSON.stringify(manifest));
   const browser = await chromium.launchPersistentContext('', {
     channel: 'chromium', viewport: { width: 1120, height: 840 }, deviceScaleFactor: 2,
     args: ['--enable-unsafe-extension-debugging', `--disable-extensions-except=${unpacked}`, `--load-extension=${unpacked}`]
@@ -194,7 +194,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   }
 
   const show = text => until(() => ui(function (text) {
-    return this.querySelector('.ui').innerText.includes(text);
+    return this.querySelector('.ui')?.innerText.includes(text);
   }, text), `未显示：${text}`);
 
   async function press(text, selector = 'button') {
@@ -276,17 +276,59 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   }, null, session), '进入已有批注的页面应显示工具栏和批注标记，右侧列表应收起');
 
   const readStorage = () => worker.evaluate(() => chrome.storage.local.get(null));
+  const quickEntry = (session = cdp) => until(() => ui(function () {
+    return Boolean(this.querySelector('.quick-write')) && !this.querySelector('.pin');
+  }, null, session), '未显示网页内的写批注入口');
+  const otherSite = base.replace('127.0.0.1', 'localhost') + '/direct';
+  await page.goto(otherSite);
+  await quickEntry();
+  await page.locator('#refund').click();
+  assert.ok(await page.locator('#result').isVisible(), '普通浏览应正常响应点击');
+  await page.locator('#result').evaluate(node => { node.hidden = true; });
+  await page.screenshot({ path: fileURLToPath(new URL('../test-results/direct-preview.png', import.meta.url)), scale: 'css' });
+  const quickBox = () => ui(function () { return this.querySelector('.quick-write')?.getBoundingClientRect().toJSON(); });
+  const initial = await quickBox();
+  await page.mouse.move(initial.x + 15, initial.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(700, 450, { steps: 4 });
+  await page.mouse.up();
+  assert.equal(Math.round((await quickBox()).x), 685);
+  await press('写批注');
+  await show('点一下要批注的位置，或拖选一段文字');
+  await page.locator('#refund').click();
+  await show('新批注');
+  await page.keyboard.press('Escape');
+  await quickEntry();
+  const untouched = await readStorage();
+  assert.ok(!untouched.registry?.routes.length);
+  assert.ok(!Object.keys(untouched).some(key => /^(page|snapshot|attachment):/.test(key)));
+  for (const suffix of ['', '/next', '/next#/detail']) {
+    if (suffix) {
+      await page.evaluate(url => history.pushState({}, '', url), otherSite + suffix);
+      await quickEntry();
+    }
+    await press('写批注');
+    await show('点一下要批注的位置，或拖选一段文字');
+    await page.locator('#refund').click();
+    await show('新批注');
+    await page.keyboard.insertText('核对退款规则' + suffix);
+    await press('保存批注');
+    await show('核对退款规则' + suffix);
+    await until(() => ui(function () { return !!this.querySelector('.location-photo'); }), '新网页没有自动附图');
+    const saved = await readStorage();
+    const route = saved.registry.routes.find(row => row.url === otherSite + suffix);
+    assert.equal(saved['page:' + route.id].threads.length, 1);
+    assert.ok(saved['snapshot:' + route.id + ':1']);
+  }
+  await page.goBack();
+  await expectAnnotatedPage();
+  await press('批注 1', '.pin');
+  await show('核对退款规则/next');
+  assert.equal((await readStorage()).registry.routes.length, 3);
   const url = base + '/prototype';
   await page.goto(url);
-  assert.equal(await ui(function () { return Boolean(this.querySelector('.launcher:not([hidden])')); }), undefined);
-  let tool = await popup(true);
-  assert.equal(await tool.evaluate(() => document.querySelector('#auto-photo').checked), false);
-  assert.deepEqual(await tool.evaluate(() => ({
-    settingsOpen: document.querySelector('#settings').open,
-    replacementHidden: document.querySelector('#replacement').hidden,
-    destination: document.querySelector('#project').selectedOptions[0].text
-  })), { settingsOpen: false, replacementHidden: true, destination: '我的页面' });
-  await tool.click('track');
+  await quickEntry();
+  await press('写批注');
   await show('点一下要批注的位置，或拖选一段文字');
   await page.locator('#refund').click();
   await show('新批注');
@@ -951,10 +993,8 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
 
   // Exercise same-document navigation without changing the DOM under the old pin.
   await page.evaluate(() => history.pushState({}, '', '?view=other'));
-  await until(() => ui(function () {
-    return this.querySelector('.drawer').hidden && this.querySelector('.launcher').hidden && !this.querySelector('.pin');
-  }), '切到未启用的查询地址后仍显示批注入口或旧批注');
-  tool = await popup();
+  await quickEntry();
+  let tool = await popup();
   assert.equal(await tool.evaluate(() => document.querySelector('#track').hidden), false);
   await tool.click('track');
   await show('点一下要批注的位置，或拖选一段文字');
@@ -1144,9 +1184,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await tool.click('replace');
   await show('当前 V2');
   await show('口头规则：财务入账后不可退款。');
-  await until(() => ui(function () {
-    return this.querySelector('.launcher').hidden && !this.querySelector('.pin');
-  }, null, oldSession), '换链接后旧标签仍显示批注入口');
+  await quickEntry(oldSession);
   await oldTab.close();
 
   await page.goto(base + '/example');
@@ -1235,15 +1273,13 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await show('入口上的确认规则。');
 
   await page.locator('#outside').click();
-  await until(() => ui(function () {
-    return this.querySelector('.drawer').hidden && this.querySelector('.launcher').hidden && !this.querySelector('.pin');
-  }), '离开范围后仍显示原型批注或入口');
+  await quickEntry();
   assert.ok(!(await readStorage()).registry.routes.some(item => item.url.endsWith('/expenses-other')));
 
   await page.goto(base + '/expenses/guide.html');
   await show('写批注');
   tool = await popup();
-  assert.equal(await tool.evaluate(() => document.getElementById('scope-summary').textContent), '哪些页面已开启批注？');
+  assert.equal(await tool.evaluate(() => document.getElementById('scope-summary').textContent), '查看原型范围');
   await tool.click('open');
   await show('当前 V1');
 
@@ -1336,7 +1372,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   const backup = JSON.parse(await readFile(join(downloads, download), 'utf-8'));
   assert.equal(backup.format, 'prototype-notes');
   const { registry } = await readStorage();
-  assert.equal(backup.pages.length, 9);
+  assert.equal(backup.pages.length, 12);
   assert.deepEqual(registry.projects.map(item => item.name), ['我的页面', '订单迭代']);
   const prototype = backup.pages.find(item => item.url === url);
   assert.equal(prototype.id, originalRoute.id);
@@ -1385,9 +1421,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
     await chrome.developerPrivate.reload(id, { failQuietly: true });
   }, new URL(popupUrl).host);
   const updatedWorker = await restarted;
-  await until(() => updatedWorker.evaluate(async () =>
-    (await chrome.scripting.getRegisteredContentScripts()).some(script => script.matches.includes('http://127.0.0.1/*'))),
-  '重新加载扩展后未恢复已授权站点的批注入口');
+  assert.deepEqual(await updatedWorker.evaluate(() => chrome.scripting.getRegisteredContentScripts()), []);
   await manager.close();
   await press('橙色', '.pin-swatch');
   await show('当前页面已和 DraftPins 断开');
@@ -1405,17 +1439,18 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await pinHasColor(1, '#aa4a12');
   await page.reload();
   await pinHasColor(1, '#aa4a12');
-  // A revisit through the website has site access but no toolbar gesture for capture.
+  // A comment without an attachment still supports text-only sharing.
   await page.goto('about:blank');
   await page.goto(base + '/reconcile.html#/orders');
   await expectAnnotatedPage();
   await press('写批注', '.launcher button');
   await page.locator('#action').click();
-  await page.keyboard.insertText('没有临时截图权限也能保存文字。');
+  await page.keyboard.insertText('不附位置截图也能保存文字。');
+  await press('附上位置截图（仅本机）', '.capture-option');
   await press('保存批注');
-  await show('这次没有截图权限');
+  await show('不附位置截图也能保存文字。');
   assert.ok(await ui(function () {
-    return !this.querySelector('.location-photo') && this.querySelector('.conversation').textContent.includes('没有临时截图权限也能保存文字。');
+    return !this.querySelector('.location-photo') && this.querySelector('.conversation').textContent.includes('不附位置截图也能保存文字。');
   }));
   await press('选择复制方式');
   assert.ok(await ui(function () { return this.querySelector('.copy-options:popover-open button:disabled')?.textContent.includes('无截图'); }));
@@ -2099,4 +2134,24 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
     .find(item => item.scope === 'page');
   assert.equal(styledMemo.entries.length, 2);
   assert.ok(styledMemo.placements[0].scroll.selector);
+
+  // A page that rejects re-fetching still supports a first save and a revisit.
+  await page.goto(base + '/once');
+  await quickEntry();
+  await press('写批注');
+  await show('点一下要批注的位置，或拖选一段文字');
+  await page.locator('#refund').click();
+  await show('新批注');
+  await page.keyboard.insertText('请确认退款状态');
+  await press('保存批注');
+  await show('请确认退款状态');
+  await page.reload();
+  await expectAnnotatedPage();
+  await press('批注 1', '.pin');
+  await show('请确认退款状态');
+  const pages = exportBackup(await updatedWorker.evaluate(() => chrome.storage.local.get(null))).pages;
+  const oncePage = pages.find(row => row.url === base + '/once');
+  assert.equal(oncePage.versions.length, 1);
+  assert.match(oncePage.versions[0].html, /退款/);
+  assert.doesNotMatch(oncePage.versions[0].html, /私密字段|popover/);
 });

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
 
-test('已授权时新标签页可附图，关闭开关后撤回截图权限', { timeout: 15000 }, async t => {
+test('新标签页无需额外授权即可截图，浏览过页面仍可导入备份', { timeout: 15000 }, async t => {
   const server = createServer((_, res) => res.end('<h1>Orders</h1>'));
   await new Promise(ok => server.listen(0, '127.0.0.1', ok));
   t.after(() => server.close());
@@ -18,11 +18,6 @@ test('已授权时新标签页可附图，关闭开关后撤回截图权限', { 
   const linkPath = join(dir, 'agent-link.js');
   const linkSource = await readFile(linkPath, 'utf8');
   await writeFile(linkPath, linkSource.replace('[39127, 39128]', JSON.stringify([server.address().port])));
-  const path = join(dir, 'manifest.json');
-  const manifest = JSON.parse(await readFile(path, 'utf8'));
-  // Seed a previously accepted host grant in a disposable Chromium profile.
-  // On reload it is optional again, so the real switch can revoke it.
-  await writeFile(path, JSON.stringify({ ...manifest, host_permissions: ['<all_urls>', 'http://127.0.0.1/*'] }));
   const browser = await chromium.launchPersistentContext('', {
     channel: 'chromium', args: ['--disable-extensions-except=' + dir, '--load-extension=' + dir]
   });
@@ -30,18 +25,8 @@ test('已授权时新标签页可附图，关闭开关后撤回截图权限', { 
   const worker = browser.serviceWorkers()[0] ?? await browser.waitForEvent('serviceworker');
   const id = new URL(worker.url()).host;
   const settings = browser.pages()[0];
-  await settings.goto('chrome://extensions');
-  await writeFile(path, JSON.stringify({ ...manifest, host_permissions: ['http://127.0.0.1/*'] }));
-  const reload = browser.waitForEvent('serviceworker');
-  await settings.evaluate(async id => {
-    await chrome.developerPrivate.updateProfileConfiguration({ inDeveloperMode: true });
-    await chrome.developerPrivate.reload(id, { failQuietly: true });
-  }, id);
-  await reload;
   await settings.goto('chrome-extension://' + id + '/popup.html');
-  const toggle = settings.getByRole('switch', { name: '以后自动附图' });
-  await settings.waitForFunction(() => !document.querySelector('#auto-photo').disabled);
-  assert.ok(await toggle.isChecked());
+  await settings.waitForFunction(() => !document.querySelector('#status').textContent.includes('正在读取'));
   const page = await browser.newPage();
   await page.goto(url);
   const capture = () => settings.evaluate(async url => {
@@ -53,7 +38,11 @@ test('已授权时新标签页可附图，关闭开关后撤回截图权限', { 
   const { data, bounds } = await capture();
   assert.match(data, /^data:image\/webp;base64,/);
   assert.deepEqual(bounds, { left: 7 / 140, top: 11 / 40, right: 89 / 140, bottom: 33 / 40 });
-  // Import an archive into the disposable profile before revoking the existing host permission.
+  // Browsing a page must not make the profile ineligible for backup import.
+  await settings.bringToFront();
+  const chooser = settings.waitForEvent('filechooser');
+  await settings.locator('#import').click();
+  await chooser;
   await settings.evaluate(({ url, data }) => {
     const at = new Date().toISOString();
     const backup = { format: 'prototype-notes', schemaVersion: 1, projects: [{ id: 'personal', name: '我的页面' }],
@@ -73,12 +62,4 @@ test('已授权时新标签页可附图，关闭开关后撤回截图权限', { 
   assert.match(await settings.locator('#status').innerText(), /已导入 1 个页面/);
   const archive = await settings.evaluate(async () => (await chrome.runtime.sendMessage({ type: 'export' })).data);
   assert.equal(archive.attachments[archive.pages[0].threads[0].records[0].imageIds[0]], data);
-  await settings.bringToFront();
-  await toggle.click();
-  await settings.waitForFunction(() => !document.querySelector('#auto-photo').disabled);
-  assert.equal(await toggle.isChecked(), false);
-  assert.equal(await settings.evaluate(() => chrome.permissions.contains({ origins: ['<all_urls>'] })), false);
-  if (!await settings.evaluate(() => chrome.permissions.contains({ origins: ['http://127.0.0.1/*'] }))) {
-    assert.ok(await settings.getByRole('button', { name: '仅允许已启用的网站' }).isVisible());
-  }
 });

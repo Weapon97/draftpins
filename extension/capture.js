@@ -26,7 +26,7 @@ async function visibleBitmap(tab) {
     if (!await sameTab() || switched) throw new Error('截图时页面已切换。');
   } catch (error) {
     if (/activeTab|all_urls|permission/i.test(error.message)) {
-      throw new Error('这次没有截图权限。想在新标签页直接附图，可在 DraftPins 插件菜单开启「以后自动附图」。');
+      throw new Error('这次没有截图权限，未附上位置截图。');
     }
     throw new Error('浏览器未能截取当前页的位置。');
   } finally {

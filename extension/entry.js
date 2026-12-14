@@ -1,0 +1,122 @@
+// Only this small entry point runs on ordinary pages. Load the editor on
+// demand, or when revisiting a page the user already follows.
+(() => {
+  if (globalThis.prototypeNotesEntry || document.contentType !== 'text/html' ||
+      !/^https?:$/.test(location.protocol) || chrome.extension.inIncognitoContext) return;
+
+  function address() {
+    const [base, fragment] = location.href.split('#', 2);
+    return /^!?\//.test(fragment ?? '') ? base + '#' + fragment : base;
+  }
+
+  const host = document.createElement('div');
+  host.popover = 'manual';
+  const root = host.attachShadow({ mode: 'closed' });
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(`
+    :host{all:initial!important;position:fixed!important;inset:var(--draftpins-position,auto 16px 22px auto)!important;
+      margin:0!important;padding:0!important;border:0!important;overflow:visible!important;
+      background:transparent!important;pointer-events:none!important;color-scheme:light!important}
+    :host::backdrop{pointer-events:none;background:none}
+    button{display:flex;align-items:center;gap:7px;height:36px;padding:0 13px 0 11px;cursor:pointer;
+      pointer-events:auto;background:#222120;color:#fff;border:1px solid #ffffff38;border-radius:18px;
+      font:600 13px/1.4 system-ui,"PingFang SC","Microsoft YaHei",sans-serif;
+      box-shadow:0 2px 6px #201c1926,0 6px 18px #201c191c;touch-action:none;user-select:none}
+    button:hover{background:#393633}
+    button:focus-visible{outline:2px solid #1456f0;outline-offset:3px}
+    svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+  `);
+  root.adoptedStyleSheets = [sheet];
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'quick-write';
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  const glyph = document.createElementNS(svg.namespaceURI, 'path');
+  glyph.setAttribute('d', 'M12 3h1a8 8 0 0 1 0 16H8l-3 2v-9a9 9 0 0 1 7-7ZM9 11h8m-4-4v8');
+  svg.append(glyph);
+  button.append(svg, '写批注');
+  root.append(button);
+
+  let drag, moved = false;
+  button.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || !event.isPrimary) return;
+    const rect = button.getBoundingClientRect();
+    drag = { x: event.clientX, y: event.clientY, rect };
+    moved = false;
+    button.setPointerCapture(event.pointerId);
+  });
+  button.addEventListener('pointermove', event => {
+    if (!drag || !button.hasPointerCapture(event.pointerId)) return;
+    const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
+    if (!moved && Math.hypot(dx, dy) < 5) return;
+    moved = true;
+    const { rect } = drag;
+    const x = Math.max(8, Math.min(innerWidth - rect.width - 8, rect.left + dx));
+    const y = Math.max(8, Math.min(innerHeight - rect.height - 8, rect.top + dy));
+    host.style.setProperty('--draftpins-position', 'min(' + y + 'px, 100vh - 44px) auto auto min(' + x + 'px, 100vw - ' + (rect.width + 8) + 'px)', 'important');
+  });
+  button.addEventListener('lostpointercapture', () => { drag = null; });
+  button.addEventListener('click', event => {
+    event.stopPropagation();
+    if (!event.isTrusted || (moved && event.detail)) return;
+    void open('write').catch(failed);
+  });
+
+  // A native modal makes everything outside it inert.
+  const dialogs = new MutationObserver(show);
+  function show() {
+    const parent = [...document.querySelectorAll('dialog:modal')].at(-1) ?? document.documentElement;
+    button.lastChild.textContent = '写批注';
+    button.title = 'DraftPins · 拖动可移动';
+    if (host.parentNode !== parent) parent.append(host);
+    if (!host.matches(':popover-open')) host.showPopover();
+    dialogs.observe(document.documentElement, { subtree: true, attributes: true, attributeFilter: ['open'] });
+  }
+  function hide() {
+    dialogs.disconnect();
+    host.remove();
+  }
+
+  let current = address(), revision = 0;
+  async function open(intent) {
+    const active = ++revision;
+    current = address();
+    if (!globalThis.prototypeNotesWorkspace) {
+      const reply = await chrome.runtime.sendMessage({ type: 'prepare', url: current, intent });
+      if (active !== revision) return false;
+      if (reply.error) throw new Error(reply.error);
+      if (!reply.data) {
+        show();
+        return false;
+      }
+    }
+    hide();
+    const loaded = await globalThis.prototypeNotesWorkspace(intent);
+    if (!loaded && active === revision) show();
+    return loaded;
+  }
+  function failed(error) {
+    console.warn('DraftPins:', error.message);
+    show();
+    button.lastChild.textContent = chrome.runtime?.id ? '重试批注' : '请刷新页面';
+    button.title = error.message;
+  }
+  globalThis.prototypeNotesEntry = { address, show };
+  chrome.runtime.onMessage.addListener((message, _sender, respond) => {
+    if (message.url !== address()) return;
+    if (message.type === 'workspace:thread-changed' && host.isConnected) {
+      // A first comment saved in another tab enrolled this URL.
+      void open().catch(failed);
+      return;
+    }
+    if (message.type !== 'workspace:open') return;
+    open(message.intent).then(ok => respond({ ok }), error => respond({ error: error.message }));
+    return true;
+  });
+  navigation.addEventListener('currententrychange', () => {
+    if (address() !== current) void open().catch(failed);
+  });
+  void open().catch(failed);
+})();

@@ -10,7 +10,7 @@
 <main>
   <section id="page" class="page" hidden>
     <h2 id="page-title" class="page-title"></h2>
-    <p class="page-meta"><span id="tracked" hidden>这页可以写批注</span><span id="page-meta"></span></p>
+    <p class="page-meta"><span id="tracked" hidden>已加入 DraftPins</span><span id="page-meta"></span></p>
     <div class="page-actions">
       <button class="primary" id="track" type="submit" form="setup">写批注</button>
       <button class="secondary" id="open" type="button" hidden>查看本页批注</button>
@@ -18,14 +18,14 @@
   </section>
 
   <details id="prototype-settings" hidden>
-    <summary id="scope-summary">换到其他页面，也想直接写？</summary>
+    <summary id="scope-summary">将多个页面设为同一原型</summary>
     <form id="prototype-form" class="fields">
       <div class="scope-preview">
         <p id="scope-rule"></p>
         <p class="example" id="scope-example"></p>
         <dl id="scope-examples">
-          <dt>会开启，例如</dt><dd id="included-url"></dd>
-          <dt>不会开启，例如</dt><dd id="excluded-url"></dd>
+          <dt>包含</dt><dd id="included-url"></dd>
+          <dt>不包含</dt><dd id="excluded-url"></dd>
         </dl>
         <p class="hint" id="scope-hint"></p>
       </div>
@@ -33,7 +33,7 @@
         <summary>调整网址范围</summary>
         <label>要包含的网址或目录<input id="prototype-scope" type="url" required spellcheck="false" autocomplete="off"></label>
       </details>
-      <button class="primary" id="track-prototype" type="submit">为这些页面开启批注</button>
+      <button class="primary" id="track-prototype" type="submit">设为同一原型</button>
     </form>
   </details>
   <form hidden id="setup">
@@ -51,19 +51,11 @@
     <summary>旧页面换了链接？</summary>
     <form id="replace-form" class="fields">
       <label>原来的页面<select id="previous" required><option value="" selected disabled>选择已有页面</option></select></label>
-      <p class="hint">把旧页面的批注和版本历史移到当前链接。旧链接不再显示批注入口。</p>
+      <p class="hint">把旧页面的批注和版本历史移到当前链接。旧链接不再显示原有批注。</p>
       <button class="primary" id="replace" type="submit">改用当前链接</button>
     </form>
   </details>
 
-  <div class="photo-setting">
-    <label for="auto-photo">以后自动附图<input id="auto-photo" type="checkbox" role="switch" aria-describedby="photo-hint" disabled></label>
-    <p class="hint" id="photo-hint">新标签页也能直接附图。开启需允许访问所有网站；只在已启用的页面保存批注时截图。</p>
-    <div id="site-recovery" hidden>
-      <p class="hint">部分原型缺少网站权限，下次打开时不会显示批注工具栏。</p>
-      <button id="restore-sites" class="secondary" type="button">仅允许已启用的网站</button>
-    </div>
-  </div>
   <details id="agent">
     <summary>Agent 协作<span id="agent-state" role="status">等待客户端连接</span></summary>
     <div id="agent-install">
