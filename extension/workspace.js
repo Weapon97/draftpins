@@ -541,7 +541,10 @@
     window.addEventListener('pointermove', onHover, true);
     window.addEventListener('pointerdown', onPickDown, true);
     window.addEventListener('pointerup', onPickUp, true);
-    window.addEventListener('pointercancel', cancelDrag, true);
+    window.addEventListener('pointercancel', event => {
+      if (pick?.pointer?.id === event.pointerId) pick.pointer = null;
+      cancelDrag();
+    }, true);
     window.addEventListener('click', onPageClick, true);
     window.addEventListener('keydown', onKey, true);
   }
@@ -1092,24 +1095,41 @@
     drawOutline(target?.rect?.() ?? null);
   }
 
+  const pickControls = pageControls + ',[role="combobox"],[role="textbox"],[role="searchbox"],[aria-haspopup]';
+
   function onPickDown(event) {
-    if (!pick || !outside(event) || event.button !== 0 || !event.isPrimary) return;
+    const target = event.target;
+    if (!pick || pick.area || !outside(event) || event.button !== 0 || !event.isPrimary || !(target instanceof Element)) return;
+    // Pickers often open on pointerdown, mousedown or focus, before click.
+    // Cancel the native press on controls, but keep native text selection elsewhere.
+    if (target.closest(pickControls) || target.hasAttribute('tabindex')) event.preventDefault();
+    event.stopImmediatePropagation();
     window.getSelection()?.removeAllRanges();
-    pick.pointer = [event.clientX, event.clientY];
+    pick.pointer = { id: event.pointerId, x: event.clientX, y: event.clientY, target };
   }
 
   function onPickUp(event) {
     if (drag?.id === event.pointerId) return finishArea(event);
-    if (!pick?.pointer || !event.isPrimary) return;
-    const [x, y] = pick.pointer;
+    if (pick?.pointer?.id !== event.pointerId) return;
+    event.stopImmediatePropagation();
+    const { x, y, target } = pick.pointer;
     pick.pointer = null;
     pick.dragged = Math.hypot(event.clientX - x, event.clientY - y) > 5;
-    if (!pick.dragged) return;
-    // A drag across different elements may not produce a click.
+    // Disabled fields and drags across elements may never dispatch click.
+    const disabled = !pick.dragged && target === event.target && target.matches(':disabled');
+    if (!pick.dragged && !disabled) return;
     const active = pick;
     requestAnimationFrame(() => {
-      if (pick === active && active.dragged) chooseQuote();
+      if (pick !== active || active.pointer) return;
+      if (active.dragged) chooseQuote();
+      else if (disabled && target.isConnected && inLayer(target)) chooseElement(target);
     });
+  }
+
+  function chooseElement(clicked) {
+    const anchor = anchors.identify(clicked, modal);
+    const target = anchor ? anchors.elementMatch(anchor, modal) : null;
+    choose(anchor, target?.fullRect ?? (() => clicked.getBoundingClientRect()));
   }
 
   function chooseQuote() {
@@ -1153,12 +1173,7 @@
     if (pick.dragged) {
       pick.dragged = false;
       chooseQuote();
-    } else {
-      const anchor = anchors.identify(event.target, modal);
-      const target = anchor ? anchors.elementMatch(anchor, modal) : null;
-      const clicked = event.target;
-      choose(anchor, target?.fullRect ?? (() => clicked.getBoundingClientRect()));
-    }
+    } else chooseElement(event.target);
   }
 
   function onKey(event) {

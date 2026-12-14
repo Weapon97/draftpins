@@ -469,6 +469,49 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await press('这里的批注 0', '.launcher button');
   await show('这个弹窗还没有批注');
   await press('关闭', '.drawer button');
+  // Disabled controls can receive pointer events without a click. Read-only search
+  // fields can open a second picker on press or focus, before the click arrives.
+  await page.locator('dialog').evaluate(dialog => {
+    dialog.insertAdjacentHTML('beforeend', `
+      <p><label for="rate">收费标准</label> <input id="rate" type="search" value="公区水费标准"></p>
+      <dialog id="rates" aria-label="选择收费标准">公区水费标准</dialog>`);
+    const field = dialog.querySelector('#rate');
+    const rates = dialog.querySelector('#rates');
+    window.fieldEvents = [];
+    for (const type of ['pointerdown', 'mousedown', 'focus', 'pointerup', 'mouseup', 'click']) {
+      field.addEventListener(type, () => {
+        window.fieldEvents.push(type);
+        if (type === field.dataset.trigger) rates.showModal();
+      });
+    }
+  });
+  const rate = page.locator('#rate');
+  for (const trigger of ['focus', 'pointerdown', 'mousedown', 'click', 'disabled']) {
+    await rate.evaluate((field, trigger) => {
+      field.dataset.trigger = trigger;
+      field.disabled = trigger === 'disabled';
+      field.readOnly = trigger === 'mousedown';
+    }, trigger);
+    await press('写批注', '.launcher button');
+    const box = await rate.boundingBox();
+    await page.mouse.click(box.x + 30, box.y + box.height / 2);
+    assert.equal(await page.locator('#rates').isVisible(), false, trigger + ' 触发了原型弹窗');
+    await until(() => ui(function () {
+      const editor = this.querySelector('.composer:not([hidden])');
+      return editor?.querySelector('.quote')?.textContent === '收费标准' &&
+        this.activeElement === editor.querySelector('textarea');
+    }), trigger + ' 输入框未进入批注编辑');
+    assert.deepEqual(await page.evaluate(() => window.fieldEvents), [], '选位不应触发原型控件');
+    await page.keyboard.press('Escape');
+  }
+  await rate.evaluate(field => {
+    field.disabled = false;
+    field.dataset.trigger = 'focus';
+  });
+  await rate.click();
+  assert.ok(await page.locator('#rates').isVisible(), '退出选位后应能打开收费标准弹窗');
+  await page.locator('#rates').evaluate(dialog => { dialog.close(); dialog.remove(); });
+  await rate.evaluate(field => field.parentElement.remove());
   await press('写批注', '.launcher button');
   await show('点弹窗内的位置，或拖选文字');
   await page.mouse.click(22, 22);
