@@ -12,41 +12,20 @@
     <h2 id="page-title" class="page-title"></h2>
     <p class="page-meta"><span id="tracked" hidden>已加入 DraftPins</span><span id="page-meta"></span></p>
     <div class="page-actions">
-      <button class="primary" id="track" type="submit" form="setup">写批注</button>
+      <button class="primary" id="track" type="submit" form="setup">显示工具栏</button>
       <button class="secondary" id="open" type="button" hidden>查看本页批注</button>
     </div>
   </section>
 
-  <details id="prototype-settings" hidden>
-    <summary id="scope-summary">将多个页面设为同一原型</summary>
-    <form id="prototype-form" class="fields">
-      <div class="scope-preview">
-        <p id="scope-rule"></p>
-        <p class="example" id="scope-example"></p>
-        <dl id="scope-examples">
-          <dt>包含</dt><dd id="included-url"></dd>
-          <dt>不包含</dt><dd id="excluded-url"></dd>
-        </dl>
-        <p class="hint" id="scope-hint"></p>
-      </div>
-      <details id="adjust-scope">
-        <summary>调整网址范围</summary>
-        <label>要包含的网址或目录<input id="prototype-scope" type="url" required spellcheck="false" autocomplete="off"></label>
-      </details>
-      <button class="primary" id="track-prototype" type="submit">设为同一原型</button>
+  <details id="settings" hidden>
+    <summary>分组<span id="group-name"></span></summary>
+    <form id="setup" class="fields">
+      <label>当前分组<select id="project"></select></label>
+      <label id="project-name-label" hidden>新分组名称<input id="project-name" maxlength="100" autocomplete="off" placeholder="例如：订单改版"></label>
+      <label>页面名称<input id="title" maxlength="100" autocomplete="off"></label>
+      <button id="save" class="secondary" type="submit">保存</button>
     </form>
   </details>
-  <form hidden id="setup">
-    <details id="settings">
-      <summary>改名或整理这页</summary>
-      <div class="fields">
-        <label>这页在 DraftPins 里叫什么<input id="title" maxlength="100" autocomplete="off"></label>
-        <label>放进哪个分组<select id="project"></select></label>
-        <label id="project-name-label" hidden>新分组名称<input id="project-name" maxlength="100" autocomplete="off" placeholder="例如：订单改版"></label>
-        <button id="save" class="secondary" type="submit" hidden>保存</button>
-      </div>
-    </details>
-  </form>
   <details id="replacement" hidden>
     <summary>旧页面换了链接？</summary>
     <form id="replace-form" class="fields">

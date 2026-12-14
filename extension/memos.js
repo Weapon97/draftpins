@@ -1,21 +1,14 @@
-import { inPrototype, prototypeAt, sitePattern } from './model.js';
+import { personalProject, sitePattern } from './model.js';
+import { inGroup, memoKey } from './groups.js';
 import { threadPages } from './linked-threads.js';
 import { attachmentKey } from './capture.js';
 import { imageIds, isMessage, prepareImages } from './message-images.js';
 
-export const memoKey = (scope, id) => 'memos:' + scope + ':' + id;
 export const memoTools = ['list_memos', 'get_memo', 'get_memo_image', 'create_memo', 'update_memo', 'delete_memo'];
 
-export function memoScopes(index, route, grant) {
+export function memoScopes(groupId, grant) {
   if (grant && !['read', 'write', 'delete'].includes(grant.memos)) return [];
-  const scopes = ['page'];
-  const prototype = prototypeAt(index, route.url);
-  // A project grant must cover the entire prototype, including future pages.
-  if (prototype && (!grant || grant.all || (!grant.pageId && prototype.projectId === grant.projectId &&
-    index.routes.every(item => item.projectId === grant.projectId || !inPrototype(prototype.scope, item.url))))) {
-    scopes.push('prototype');
-  }
-  return scopes;
+  return groupId === personalProject.id || grant?.pageId ? ['page'] : ['page', 'group'];
 }
 
 export function validMemoEntry(entry) {
@@ -55,26 +48,27 @@ function place(memo, pageId, patch) {
   else placements[at] = position;
 }
 
-export async function memoIndex(index, route, grant) {
-  const scopes = memoScopes(index, route, grant);
+export async function memoIndex(route, groupId, grant) {
+  const scopes = memoScopes(groupId, grant);
   if (!scopes.length) return [];
-  const keys = scopes.map(scope => memoKey(scope, scope === 'page' ? route.id : prototypeAt(index, route.url).id));
+  const keys = scopes.map(scope => memoKey(scope, route.id, groupId));
   const saved = await chrome.storage.local.get(keys);
   return keys.flatMap((key, i) => (saved[key] ?? []).map(item => {
     const row = latest(item, scopes[i]);
     if (!grant) {
       row.sticky = item.placements?.find(pos => pos.pageId === route.id) ??
-        stickyPlacement({ pageId: route.id, hidden: row.scope === 'prototype' });
+        stickyPlacement({ pageId: route.id, hidden: row.scope === 'group' });
       row.createdAt = item.entries[0].at;
     }
     return row;
   })).sort(byPriority);
 }
 
-async function notify(route, scope, ownerId, tabId) {
-  for (const tab of await chrome.tabs.query({ url: sitePattern(route.url) })) {
+async function notify(index, route, groupId, scope, ownerId, tabId) {
+  const routes = scope === 'page' ? [route] : index.routes.filter(r => inGroup(r, groupId));
+  for (const tab of await chrome.tabs.query({ url: [...new Set(routes.map(r => sitePattern(r.url)))] })) {
     if (tab.id !== tabId && !tab.incognito) void chrome.tabs.sendMessage(tab.id, {
-      type: 'workspace:memos', scope, ownerId
+      type: 'workspace:memos', scope, ownerId, groupId
     }, { frameId: 0 }).catch(() => {});
   }
 }
@@ -82,15 +76,15 @@ async function notify(route, scope, ownerId, tabId) {
 // Shared write boundary for workspace and Agent. Links use stable IDs, never display numbers.
 export async function runMemo(index, route, name, args, { readImage, grant, tabId }) {
   const store = chrome.storage.local;
-  const { scope = 'page', memoId, revision } = args;
-  if (!memoScopes(index, route, grant).includes(scope)) throw new Error('该页面不支持此备忘录范围，请检查 list_pages 返回的 memoScopes。');
+  const { scope = 'page', groupId, memoId, revision } = args;
+  if (!memoScopes(groupId, grant).includes(scope)) throw new Error('该页面不支持此备忘录范围，请检查 list_pages 返回的 memoScopes。');
   if (grant) {
     if (!memoTools.includes(name)) throw new Error('未知备忘录操作。');
     if (['create_memo', 'update_memo'].includes(name) && grant.memos === 'read') throw new Error('备忘录仅允许读取。');
   }
-  const prototype = scope === 'prototype' && prototypeAt(index, route.url);
-  const ownerId = prototype ? prototype.id : route.id;
-  const key = memoKey(scope, ownerId);
+  const shared = scope === 'group';
+  const ownerId = shared ? groupId : route.id;
+  const key = memoKey(scope, ownerId, groupId);
   const draftKey = 'draft:' + key + ':' + (memoId ?? 'new');
   // Text edits should never resend or rewrite megabytes of pending images.
   const draftImages = 'images:' + draftKey;
@@ -110,8 +104,8 @@ export async function runMemo(index, route, name, args, { readImage, grant, tabI
     if (options) return options;
     options = new Map();
     const routes = [route];
-    if (prototype) routes.push(...index.routes.filter(item => item !== route && inPrototype(prototype.scope, item.url)));
-    for (const page of await threadPages(index, routes, store)) {
+    if (shared) routes.push(...index.routes.filter(item => item !== route && inGroup(item, groupId)));
+    for (const page of await threadPages(index, routes, store, groupId)) {
       for (const thread of page.threads) {
         if (options.has(thread.id)) continue;
         const first = thread.records.find(isMessage);
@@ -139,7 +133,7 @@ export async function runMemo(index, route, name, args, { readImage, grant, tabI
   if (name === 'place') {
     place(memo, route.id, args.placement);
     await store.set({ [key]: memos });
-    await notify(route, 'page', route.id, tabId);
+    await notify(index, route, groupId, 'page', route.id, tabId);
     return;
   }
   const current = memo.entries.at(-1);
@@ -160,7 +154,7 @@ export async function runMemo(index, route, name, args, { readImage, grant, tabI
     }
     await store.set({ [key]: memos.filter(item => item !== memo) });
     await store.remove([draftKey, draftImages, ...[...imageIds(memo.entries)].map(attachmentKey)]);
-    await notify(route, scope, ownerId, tabId);
+    await notify(index, route, groupId, scope, ownerId, tabId);
     return { memoId, deleted: true };
   }
   if (name === 'create_memo' || name === 'update_memo') {
@@ -187,11 +181,11 @@ export async function runMemo(index, route, name, args, { readImage, grant, tabI
     const placement = !grant && args.placement;
     if (unchanged && !placement) throw new Error('备忘录内容没有变化。');
     if (!current) memos.push(memo);
-    if ((!current && prototype) || placement) place(memo, route.id, placement || {});
+    if ((!current && shared) || placement) place(memo, route.id, placement || {});
     if (!unchanged) memo.entries.push(entry);
     await store.set({ [key]: memos, ...extra });
     if (!grant && args.fromEditor) await store.remove([draftKey, draftImages]);
-    await notify(route, scope, ownerId, tabId);
+    await notify(index, route, groupId, scope, ownerId, tabId);
   } else if (name !== 'get_memo') throw new Error('未知备忘录操作。');
   const result = latest(memo, scope);
   if (!grant) {

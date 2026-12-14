@@ -1,40 +1,16 @@
-import { inPrototype, pageKey } from './model.js';
+import { pageKey } from './model.js';
 import { readThreads } from './solutions.js';
-
-// A prototype can absorb several previously independent pages. Reserve every
-// number already issued, including deleted ones, before repairing collisions.
-export async function numberPrototype(index, prototype, store) {
-  const routes = index.routes.filter(route => inPrototype(prototype.scope, route.url));
-  const pages = Object.values(await store.get(routes.map(route => pageKey(route.id))));
-  let last = 0;
-  for (const page of pages) {
-    last = Math.max(last, page.lastThreadNumber ?? 0);
-    for (const thread of page.threads) last = Math.max(last, thread.number);
-  }
-  const used = new Set(), changes = {};
-  for (const page of pages) {
-    for (const thread of page.threads) {
-      if (used.has(thread.number)) {
-        thread.number = ++last;
-        changes[pageKey(page.id)] = page;
-      }
-      used.add(thread.number);
-    }
-  }
-  prototype.lastThreadNumber = last;
-  await store.set({ registry: index, ...changes });
-}
 
 // Only linked conversations need a separate record. Their page entries own
 // the local placement history and photo, never a second copy of the messages.
 export const discussionKey = id => 'discussion:' + id;
 
 export function storedPage(page) {
-  const { title, projectName, prototypeId, prototypeName, ...record } = page;
+  const { title, projectName, ...record } = page;
   record.threads = page.threads.map(thread => {
     if (!thread.positions) return thread;
-    const { id, number, positions, attachmentId, attachmentBounds } = thread;
-    return { id, number, positions, attachmentId, attachmentBounds };
+    const { id, number, groupId, positions, attachmentId, attachmentBounds } = thread;
+    return { id, number, groupId, positions, attachmentId, attachmentBounds };
   });
   return record;
 }
@@ -53,8 +29,9 @@ export function expandPage(page, records, index) {
   return page;
 }
 
-export async function threadPages(index, routes, store) {
+export async function threadPages(index, routes, store, groupId) {
   const pages = await store.get(routes.map(item => pageKey(item.id)));
+  for (const page of Object.values(pages)) page.threads = page.threads.filter(t => t.groupId === groupId);
   const keys = Object.values(pages).flatMap(page => page.threads.filter(t => t.positions).map(t => discussionKey(t.id)));
   const shared = keys.length ? await store.get([...new Set(keys)]) : {};
   return routes.map(({ id, title, url, entryUrl }) => ({
@@ -96,5 +73,8 @@ export function removePosition(page, id) {
   page.threads = page.threads.filter(thread => thread.id !== id);
   for (const visit of page.visits) {
     if (visit.review) visit.review = visit.review.filter(item => item.id !== id);
+    for (const [key, items] of Object.entries(visit.reviews ?? {})) {
+      visit.reviews[key] = items.filter(item => item.id !== id);
+    }
   }
 }

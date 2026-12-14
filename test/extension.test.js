@@ -19,7 +19,6 @@ const sidePinPreview = fileURLToPath(new URL('../test-results/pin-side.png', imp
 const darkLauncherPreview = fileURLToPath(new URL('../test-results/launcher-dark.png', import.meta.url));
 const popupPreview = new URL('../test-results/popup-preview.png', import.meta.url);
 const settingsPreview = new URL('../test-results/settings-preview.png', import.meta.url);
-const prototypePreview = new URL('../test-results/prototype-preview.png', import.meta.url);
 const modalPreview = fileURLToPath(new URL('../test-results/modal-preview.png', import.meta.url));
 const fixture = (title, body) => `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>${title}</title>
 <style>body{font:16px system-ui;margin:60px;color:#253247;background:#f4f7fa}main{max-width:550px;background:white;padding:30px;border-radius:12px}button{padding:8px 12px}</style>
@@ -42,9 +41,9 @@ const guide = fixture('帮助', `<p>这是目录中的独立 HTML 文件。</p>
   <tbody><tr><td>1栋101</td><td>120 ㎡</td><td>40%</td></tr><tr><td>1栋102</td><td>90 ㎡</td><td>30%</td></tr>
   <tr><td>1栋103</td><td>90 ㎡</td><td>30%</td></tr></tbody></table>`);
 
-test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout: 60000 }, async t => {
-  let source = original;
-  let requirements = fixture('需求说明', '<p id="rule">已结算订单以<strong>财务入账</strong>为准。</p>');
+async function workspace(t) {
+  const site = { source: original };
+  site.requirements = fixture('需求说明', '<p id="rule">已结算订单以<strong>财务入账</strong>为准。</p>');
   const server = createServer((req, res) => {
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
@@ -59,7 +58,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
       return res.end('前端虚拟路由没有独立 HTML');
     }
     if (req.url === '/reconcile.html') return res.end(hashShell);
-    res.end(['/requirements', '/rules'].includes(req.url) ? requirements : source);
+    res.end(['/requirements', '/rules'].includes(req.url) ? site.requirements : site.source);
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -136,9 +135,6 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
       evaluate,
       async screenshot(output = popupPreview) {
         const clip = await evaluate(() => ({ x: 0, y: 0, width: document.body.offsetWidth, height: document.body.scrollHeight, scale: 1 }));
-        if (output === prototypePreview) {
-          clip.height = await evaluate(() => Math.ceil(document.querySelector('#track-prototype').getBoundingClientRect().bottom) + 12);
-        }
         const { data } = await command('Page.captureScreenshot', { clip, captureBeyondViewport: true });
         await mkdir(new URL('.', output), { recursive: true });
         await writeFile(output, Buffer.from(data, 'base64'));
@@ -279,6 +275,194 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   const quickEntry = (session = cdp) => until(() => ui(function () {
     return Boolean(this.querySelector('.quick-write')) && !this.querySelector('.pin');
   }, null, session), '未显示网页内的写批注入口');
+  return { page, browser, worker, base, popup, popupUrl, cdp, downloads, site, ui, until, press, show,
+    showCard, copyPng, pinHasColor, chooseMarkers, hoverPin, expectAnnotatedPage, readStorage, quickEntry };
+}
+
+test('同网址两组：切换、版本复查、整组与选网址导出、移出后恢复', { timeout: 30000 }, async t => {
+  const { page, browser, worker, base, popup, ui, show, press, until, downloads, readStorage, site } = await workspace(t);
+  await page.goto(base + '/orders');
+  const save = await popup();
+  await save.evaluate(() => document.querySelector('#settings summary').click());
+  await save.click('save');
+  await show('当前 V1');
+  const url = base + '/shared';
+  await page.goto(url);
+  const tool = await popup();
+  await tool.evaluate(() => document.querySelector('#settings summary').click());
+  await tool.select('project', '');
+  await tool.type('project-name', '预付费');
+  await tool.type('title', '退款流程说明');
+  await tool.click('track');
+  await press('写批注', '.launcher button');
+
+  async function annotate(text) {
+    await show('点一下要批注的位置');
+    await page.locator('#refund').click();
+    await show('新批注');
+    await page.keyboard.insertText(text);
+    await press('保存批注');
+    await show(text);
+    await press('关闭', '.drawer button');
+  }
+
+  await annotate('余额扣减顺序');
+  await press('预付费', '.group-trigger');
+  await press('＋ 新建分组', '.group-menu button');
+  await page.keyboard.insertText('退款改版');
+  await press('创建', '.group-form button');
+  await show('退款改版');
+  await press('本页批注 0', '.launcher button');
+  await show('这页还没有批注');
+  await press('关闭', '.drawer button');
+  await page.locator('#refund').evaluate(node => { node.style.backgroundColor = '#ffcc00'; });
+  await press('写批注', '.launcher button');
+  await annotate('退款审核人');
+  await press('退款改版', '.group-trigger');
+  await show('查看本组页面');
+  await page.screenshot({ path: 'test-results/groups-preview.png', clip: { x: 160, y: 505, width: 800, height: 335 } });
+  await press('查看本组页面');
+  await show('管理当前页');
+  const selectTabs = () => press('＋ 从已打开的标签页添加');
+  await selectTabs();
+  await show('当前窗口没有可添加的标签页');
+  const open = async path => {
+    const tab = await browser.newPage();
+    await tab.goto(base + path);
+    return tab;
+  };
+  const prior = await open('/orders');
+  const fresh = await open('/requirements');
+  const duplicate = await open('/requirements#heading');
+  const untouched = await open('/reconcile.html#/orders');
+  const otherWindow = await worker.evaluate(async url => (await chrome.windows.create({ url })).id, base + '/another-window');
+  await page.bringToFront();
+  await selectTabs();
+  await show('选择当前窗口的标签页');
+  assert.deepEqual(await ui(function () {
+    return [...this.querySelectorAll('.group-choices label')].map(row =>
+      [row.querySelector('small').textContent, row.querySelector('input').checked]);
+  }), ['/orders', '/requirements', '/reconcile.html#/orders'].map(path => [base + path, false]));
+  assert.ok(await ui(function () { return this.querySelector('.group-panel .primary').disabled; }));
+  const pick = path => ui(function (url) {
+    const row = [...this.querySelectorAll('.group-choices label')].find(item => item.title === url);
+    row.click();
+  }, base + path);
+  await pick('/orders');
+  await press('取消', '.group-panel button');
+  await show('共 1 个页面');
+  await selectTabs();
+  await show('选择当前窗口的标签页');
+  await pick('/orders');
+  await pick('/reconcile.html#/orders');
+  await untouched.goto(base + '/changed');
+  await press('加入分组 (2)');
+  await show('所选标签页已变化');
+  const before = (await readStorage()).registry.routes;
+  assert.equal(before.length, 2);
+  assert.deepEqual(before.find(route => route.url === base + '/orders').groupIds, ['personal']);
+  await untouched.goBack();
+  await press('取消', '.group-panel button');
+  await selectTabs();
+  await show('选择当前窗口的标签页');
+  await pick('/orders');
+  await pick('/requirements');
+  await page.mouse.move(300, 200);
+  await page.screenshot({ path: 'test-results/group-tabs.png',
+    clip: await ui(function () { return this.querySelector('.drawer').getBoundingClientRect().toJSON(); }) });
+  await press('加入分组 (2)');
+  await show('共 3 个页面');
+  for (const tab of [fresh, duplicate]) {
+    const session = await browser.newCDPSession(tab);
+    await until(() => ui(function () {
+      return this.querySelector('.group-trigger')?.textContent === '退款改版';
+    }, null, session), '新加入的网页没有显示本组工具栏');
+  }
+  await worker.evaluate(id => chrome.windows.remove(id), otherWindow);
+  for (const tab of [prior, fresh, duplicate, untouched]) await tab.close();
+  await page.bringToFront();
+  await press('管理当前页', 'summary');
+  await press('设为需求文档');
+  await show('需求文档');
+  await page.screenshot({ path: 'test-results/group-pages.png',
+    clip: await ui(function () { return this.querySelector('.drawer').getBoundingClientRect().toJSON(); }) });
+  const backup = exportBackup(await readStorage());
+  assert.equal(backup.pages.length, 3);
+  const shared = backup.pages.find(item => item.url === url);
+  assert.equal(shared.versions.length, 1);
+  assert.deepEqual(shared.threads.map(t => t.number), [1, 1]);
+  const [a, b] = shared.groupIds;
+  assert.deepEqual(shared.documentGroupIds, [b]);
+  const photo = id => backup.attachments[shared.threads.find(t => t.groupId === id).attachmentId];
+  assert.ok(photo(a) && photo(b) && photo(a) !== photo(b));
+
+  async function checkReport() {
+    const path = await until(async () => (await readdir(downloads)).find(path =>
+      path.endsWith('.html')), '没有下载评审单');
+    const html = await readFile(join(downloads, path), 'utf8');
+    assert.match(html, /退款审核人/);
+    assert.doesNotMatch(html, /余额扣减顺序/);
+    assert.ok(html.includes(photo(b)) && !html.includes(photo(a)));
+    await rm(join(downloads, path));
+  }
+  await press('导出本组评审单');
+  await checkReport();
+  await press('批注', '.tabs button');
+  await press('导出评审单');
+  await checkReport();
+  const opened = browser.waitForEvent('page');
+  await press('选网址');
+  const picker = await opened;
+  await picker.locator('#download:enabled').waitFor();
+  assert.equal(await picker.locator('#pages b').innerText(), '1');
+  await picker.locator('#download').click();
+  await checkReport();
+  await picker.close();
+  await page.bringToFront();
+
+  site.source = original.replace('>退款<', '>申请退款<');
+  await page.reload();
+  await press('1 条待复查', '.launcher button');
+  await show('退款审核人');
+  await press('确认已复查');
+  await show('已全部复查');
+  await press('关闭', '.drawer button');
+  await press('退款改版', '.group-trigger');
+  await press('预付费', '.group-menu button');
+  await press('1 条待复查', '.launcher button');
+  await show('余额扣减顺序');
+  const restored = restoreBackup(exportBackup(await readStorage()));
+  const record = restored['page:' + shared.id];
+  assert.equal(record.versions.length, 2);
+  assert.ok(record.visits[1].reviews[b][0].confirmed);
+  assert.ok(!record.visits[1].reviews[a][0].confirmed);
+  assert.deepEqual(restored.registry.routes.find(route => route.id === shared.id).documentGroupIds, [b]);
+  await press('本组', '.tabs button');
+  await press('管理当前页', 'summary');
+  await press('从本组移出');
+  await press('确认移出');
+  await press('退款改版', '.group-trigger');
+  await show('将当前页面加入');
+  await press('预付费', '.group-menu button');
+  await press('1 条待复查', '.launcher button');
+  await show('余额扣减顺序');
+  await page.goto(base + '/new-page');
+  await press('分组', '.quick-group');
+  await show('将当前页面加入');
+  await page.mouse.move(400, 350);
+  await page.screenshot({ path: 'test-results/group-join.png', clip: { x: 800, y: 550, width: 320, height: 290 } });
+  await page.keyboard.press('Escape');
+  assert.ok(!(await readStorage()).registry.routes.some(item => item.url.endsWith('/new-page')));
+  await press('分组', '.quick-group');
+  await press('退款改版', '.group-menu button');
+  await until(() => ui(function () {
+    return this.querySelector('.group-trigger')?.textContent === '退款改版';
+  }), '直接加入页面没有切换到所选分组');
+});
+
+test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout: 60000 }, async t => {
+  const { page, browser, worker, base, popup, popupUrl, cdp, downloads, site, ui, until, press, show,
+    showCard, copyPng, pinHasColor, chooseMarkers, hoverPin, expectAnnotatedPage, readStorage, quickEntry } = await workspace(t);
   const otherSite = base.replace('127.0.0.1', 'localhost') + '/direct';
   await page.goto(otherSite);
   await quickEntry();
@@ -342,7 +526,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await page.screenshot({ path: composerPreview, clip: { x: 40, y: 40, width: 650, height: 500 } });
   await press('保存批注');
   await show('已结算订单不能退款。');
-  await show('我的页面');
+  await show('未分组');
   await pinHasColor(1, '#1456f0');
   assert.equal(await page.locator('#result').isVisible(), false, '批注模式不触发原型点击');
   assert.ok(await ui(function () { return Boolean(this.querySelector('.location-photo')); }),
@@ -490,7 +674,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   });
   const normalDock = await dockState();
   assert.deepEqual([normalDock.center, normalDock.bottom, normalDock.labels],
-    [360, 22, ['移动工具栏', '写批注', '本页批注 1', '贴便签', '备忘录', '隐藏批注标记', '批注标记样式']], '本页批注按对话计数，回复不单独计数');
+    [360, 22, ['移动工具栏', '未分组', '写批注', '本页批注 1', '贴便签', '备忘录', '隐藏批注标记', '批注标记样式']], '本页批注按对话计数，回复不单独计数');
   await chooseMarkers('隐藏标记');
   assert.ok(await ui(function () {
     return !this.querySelector('.pin:not([hidden])') && this.querySelector('.pin-preview').hidden &&
@@ -878,7 +1062,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   assert.ok(await ui(function () { return this.querySelector('.drawer').hidden; }), '收起后不因页面变化反复展开');
   assert.equal(await ui(function () { return this.querySelector('.banner').hidden; }), true);
 
-  source = changed;
+  site.source = changed;
   await page.reload();
   await show('页面已更新：V1 → V2');
   await expectAnnotatedPage();
@@ -991,14 +1175,22 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await press('‹ 返回批注');
   await show('V2 中继续适用。');
 
+  async function expectToolbar(groupName) {
+    await until(() => ui(function (name) {
+      const group = this.querySelector('.launcher .group-trigger');
+      return group?.getClientRects().length && group.textContent === name &&
+        this.querySelector('.launcher [aria-label="本页批注 0"]')?.getClientRects().length &&
+        this.querySelector('.drawer').hidden && this.querySelector('.pick').hidden;
+    }, groupName), '应只显示「' + groupName + '」的底部工具栏，不进入选点或展开侧栏');
+  }
+
   // Exercise same-document navigation without changing the DOM under the old pin.
   await page.evaluate(() => history.pushState({}, '', '?view=other'));
   await quickEntry();
   let tool = await popup();
-  assert.equal(await tool.evaluate(() => document.querySelector('#track').hidden), false);
+  assert.equal(await tool.evaluate(() => document.querySelector('#track').innerText), '显示工具栏');
   await tool.click('track');
-  await show('点一下要批注的位置，或拖选一段文字');
-  await page.keyboard.press('Escape');
+  await expectToolbar('未分组');
   tool = await popup();
   await tool.click('open');
   await show('当前 V1');
@@ -1052,7 +1244,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
     return this.querySelector('.pin[aria-label="批注 1"]').hidden;
   }), '已解决批注仍显示标记');
 
-  source = fixture('订单原型', '<p>退款入口已调整。</p><button id="refund">申请退款</button><button id="case">创建售后工单</button>');
+  site.source = fixture('订单原型', '<p>退款入口已调整。</p><button id="refund">申请退款</button><button id="case">创建售后工单</button>');
   await page.reload();
   await show('页面已更新：V2 → V3');
   await show('条批注值得复查');
@@ -1118,7 +1310,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await show('原位置：退款');
   await show('移至：创建售后工单');
 
-  source = original;
+  site.source = original;
   await page.reload();
   await show('页面回到 V1');
   await show('1 条待复查');
@@ -1131,6 +1323,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await page.goto(base + '/requirements');
   tool = await popup();
   await tool.click('track');
+  await press('写批注', '.launcher button');
   await show('点一下要批注的位置，或拖选一段文字');
   const [left, right, y] = await page.locator('#rule').evaluate(node => {
     const range = document.createRange();
@@ -1146,7 +1339,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await page.keyboard.insertText('口头规则：财务入账后不可退款。');
   await press('保存批注');
   await show('口头规则：财务入账后不可退款。');
-  requirements = fixture('需求说明', '<h2>退款规则</h2><p>已结算订单以财务入账为准。</p>');
+  site.requirements = fixture('需求说明', '<h2>退款规则</h2><p>已结算订单以财务入账为准。</p>');
   await page.reload();
   await show('页面已更新：V1 → V2');
   await until(() => ui(function () {
@@ -1194,8 +1387,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await tool.type('project-name', '订单迭代');
   await tool.type('title', '交互评审');
   await tool.click('track');
-  await show('点一下要批注的位置，或拖选一段文字');
-  await page.keyboard.press('Escape');
+  await expectToolbar('订单迭代');
   tool = await popup();
   await tool.click('open');
   await show('当前 V1');
@@ -1208,8 +1400,9 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   tool = await popup();
   await tool.screenshot();
   await tool.click('track');
-  await show('点一下要批注的位置，或拖选一段文字');
-  await page.keyboard.press('Escape');
+  await expectToolbar('订单迭代');
+  await page.locator('#refund').click();
+  assert.ok(await page.locator('#result').isVisible(), '显示工具栏后网页按钮应能正常点击');
 
   await page.goto(url);
   await press('本页批注 5', '.launcher button');
@@ -1234,36 +1427,36 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
     await show(text);
   }
 
-  // Upgrade an already followed entry. Keep its comment, and don't require a server URL for virtual routes.
+  // Explicitly add virtual routes. Never infer membership from the URL or a legacy rule.
   await page.goto(base + '/expenses/');
   tool = await popup();
+  await tool.evaluate(() => document.querySelector('#settings summary').click());
+  await tool.select('project', '');
+  await tool.type('project-name', '费用审批原型');
   await tool.click('track');
+  await press('写批注', '.launcher button');
   await show('点一下要批注的位置，或拖选一段文字');
   await saveActionComment('入口上的确认规则。');
   const existingEntry = (await readStorage()).registry.routes.find(item => item.url === base + '/expenses/');
-  tool = await popup();
-  await tool.evaluate(() => document.querySelector('#prototype-settings summary').click());
-  assert.equal(await tool.evaluate(() => document.getElementById('prototype-scope').value), base + '/expenses/');
-  await tool.screenshot(prototypePreview);
-  await tool.evaluate(() => document.querySelector('#adjust-scope summary').click());
-  await tool.type('prototype-scope', base + '/wrong/');
-  assert.equal(await tool.evaluate(() => document.querySelector('#track-prototype').disabled), true);
-  await tool.type('prototype-scope', base + '/expenses/');
-  assert.equal(await tool.evaluate(() => document.querySelector('#scope-example').textContent), new URL(base).host + '/expenses/');
-
-  await tool.click('track-prototype');
-  await until(async () => !(await cdp.send('Target.getTargets')).targetInfos.some(item => item.url === popupUrl),
-    '启用原型后工具栏没有关闭');
-  await show('入口上的确认规则。');
+  await worker.evaluate(async ({ scope, projectId }) => {
+    const { registry } = await chrome.storage.local.get('registry');
+    registry.prototypes = [{ id: 'old', scope, projectId, title: '旧目录规则' }];
+    await chrome.storage.local.set({ registry });
+  }, { scope: base + '/expenses/', projectId: existingEntry.groupIds[0] });
   await press('关闭', '.drawer button');
-
   await page.locator('#orders').click();
+  await quickEntry();
+  await page.evaluate(() => { document.title = '费用订单'; });
+  await press('分组', '.quick-group');
+  await show('将当前页面加入');
+  assert.ok(!(await readStorage()).registry.routes.some(item => item.url === base + '/expenses/orders'));
+  await press('费用审批原型', '.group-menu button');
   await press('本页批注 0', '.launcher button');
   await show('这页还没有批注');
   await press('关闭', '.drawer button');
   await press('写批注', '.launcher button');
   await saveActionComment('仅订单菜单里的确认规则。');
-  await show('/orders');
+  await show('费用订单');
   await show('当前 V1');
   await page.locator('#home').click();
   await expectAnnotatedPage();
@@ -1277,21 +1470,32 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   assert.ok(!(await readStorage()).registry.routes.some(item => item.url.endsWith('/expenses-other')));
 
   await page.goto(base + '/expenses/guide.html');
-  await show('写批注');
-  tool = await popup();
-  assert.equal(await tool.evaluate(() => document.getElementById('scope-summary').textContent), '查看原型范围');
-  await tool.click('open');
+  await quickEntry();
+  tool = await popup(true);
+  assert.ok(await tool.evaluate(() => document.querySelector('#tracked').hidden && !document.querySelector('#prototype-settings')));
+  await tool.evaluate(() => { setTimeout(() => window.close()); });
+  await press('分组', '.quick-group');
+  await press('费用审批原型', '.group-menu button');
+  await press('本页批注 0', '.launcher button');
   await show('当前 V1');
 
   await page.goto(base + '/reconcile.html#/orders');
-  tool = await popup(true);
-  await tool.evaluate(() => document.querySelector('#prototype-settings summary').click());
-  assert.equal(await tool.evaluate(() => document.getElementById('prototype-scope').value), base + '/reconcile.html');
-  await tool.click('track-prototype');
-  await show('当前 V1');
-  await press('＋ 写批注', '.pick-entry');
+  await quickEntry();
+  await press('分组', '.quick-group');
+  await press('＋ 新建分组', '.group-menu button');
+  await page.keyboard.insertText('对账原型');
+  await press('创建', '.group-form button');
+  await press('写批注', '.launcher button');
+  await show('点一下要批注的位置');
   await saveActionComment('仅订单路由的规则。');
   await page.locator('#hash-settings').click();
+  await quickEntry();
+  await page.evaluate(() => { document.title = '对账设置'; });
+  await press('分组', '.quick-group');
+  await press('对账原型', '.group-menu button');
+  await until(() => ui(function () {
+    return this.querySelector('.launcher [aria-label="本页批注 0"]') && this.querySelector('.group-trigger').textContent === '对账原型';
+  }), '新路由没有切换到目标组');
   await page.evaluate(() => {
     const dialog = document.createElement('dialog');
     dialog.setAttribute('aria-label', '公摊范围');
@@ -1303,7 +1507,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await press('搜索批注、回复或位置', '.thread-search input');
   await page.keyboard.insertText('规则');
   await show('没找到匹配的批注');
-  await press('整个原型', '.search-scopes button');
+  await press('整个分组', '.search-scopes button');
   await show('仅订单路由的规则。');
   await press('关闭', '.drawer button');
   await press('写批注', '.launcher button');
@@ -1316,7 +1520,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await page.keyboard.insertText('公摊比例按建筑面积算。');
   await press('发送');
   await show('公摊比例按建筑面积算。');
-  await show('/settings');
+  await show('对账设置');
   await show('当前 V1');
   await page.locator('dialog[aria-label="公摊范围"]').evaluate(dialog => dialog.close());
   await page.goBack();
@@ -1329,16 +1533,16 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await press('搜索批注、回复或位置', '.thread-search input');
   await page.keyboard.insertText('公摊比例');
   await show('没找到匹配的批注');
-  await press('整个原型', '.search-scopes button');
+  await press('整个分组', '.search-scopes button');
   await show('找到 1 条批注');
   await show('匹配到回复');
   await press('只看紫色');
-  await show('整个原型里没有匹配的批注。');
+  await show('整个分组里没有匹配的批注。');
   await press('只看蓝色');
   await show('找到 1 条批注');
   await press('全部颜色');
   await show('匹配到回复');
-  assert.equal(await ui(function () { return this.querySelector('.prototype-results .result-path').textContent; }), '/settings › 公摊范围');
+  assert.equal(await ui(function () { return this.querySelector('.prototype-results .result-path').textContent; }), '对账设置 › 公摊范围');
   await page.screenshot({ path: fileURLToPath(new URL('../test-results/prototype-search.png', import.meta.url)),
     clip: await ui(function () { return this.querySelector('.drawer').getBoundingClientRect().toJSON(); }) });
   await press('2', '.prototype-results .num');
@@ -1360,8 +1564,8 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   assert.equal(await ui(function () { return this.querySelector('.thread-search input').value; }), '公摊比例');
   await press('清除搜索', '.search-clear');
   await page.keyboard.insertText('入口上的确认规则');
-  await press('整个原型', '.search-scopes button');
-  await show('整个原型里没有匹配的批注');
+  await press('整个分组', '.search-scopes button');
+  await show('整个分组里没有匹配的批注');
   await press('清除搜索', '.search-clear');
   await press('1', '.thread .num');
 
@@ -1373,11 +1577,12 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   assert.equal(backup.format, 'prototype-notes');
   const { registry } = await readStorage();
   assert.equal(backup.pages.length, 12);
-  assert.deepEqual(registry.projects.map(item => item.name), ['我的页面', '订单迭代']);
+  assert.deepEqual(registry.projects.map(item => item.name), ['未分组', '订单迭代', '费用审批原型', '对账原型']);
   const prototype = backup.pages.find(item => item.url === url);
   assert.equal(prototype.id, originalRoute.id);
   assert.equal(prototype.title, '订单原型 · 开发');
-  assert.equal(prototype.projectId, destination.id);
+  assert.deepEqual(prototype.groupIds, ['personal', destination.id]);
+  assert.ok(prototype.threads.every(t => t.groupId === 'personal'));
   assert.deepEqual(prototype.visits.map(item => [item.from, item.to, item.kind]), [
     [null, 1, 'new'], [1, 2, 'new'], [2, 3, 'new'], [3, 1, 'return']
   ]);
@@ -1398,14 +1603,15 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   assert.equal(queryPage.threads.length, 0);
   const doc = backup.pages.find(item => item.title === '需求说明');
   assert.equal(doc.url, base + '/rules');
-  assert.equal(doc.projectId, originalRoute.projectId);
+  assert.deepEqual(doc.groupIds, originalRoute.groupIds);
   assert.equal(doc.threads[0].records[0].anchor.exact, '已结算订单以财务入账为准。');
-  assert.deepEqual(backup.prototypes.map(item => item.scope), [base + '/expenses/', base + '/reconcile.html']);
+  assert.deepEqual(backup.prototypes.map(item => item.scope), [base + '/expenses/']);
   const byPath = path => backup.pages.find(item => item.url === base + path);
   assert.equal(byPath('/expenses/').id, existingEntry.id);
   assert.equal(byPath('/expenses/').threads[0].records[0].body, '入口上的确认规则。');
   assert.equal(byPath('/expenses/orders').threads[0].records[0].body, '仅订单菜单里的确认规则。');
   assert.equal(byPath('/expenses/orders').versions[0].html, shell);
+  assert.equal(byPath('/expenses/orders').entryUrl, base + '/expenses/');
   assert.equal(byPath('/expenses/guide.html').versions[0].html, guide);
   assert.equal(byPath('/reconcile.html#/orders').threads[0].records[0].body, '仅订单路由的规则。');
   assert.equal(byPath('/reconcile.html#/settings').threads[0].records[0].body, '仅设置路由的规则。');
@@ -1495,7 +1701,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   const remaining = await updatedWorker.evaluate(() => chrome.storage.local.get(null));
   assert.equal(remaining['attachment:' + prototype.threads[0].attachmentId], undefined);
   const saved = remaining['page:' + prototype.id];
-  assert.ok(saved.visits.every(visit => !visit.review?.some(item => item.id === prototype.threads[0].id)));
+  assert.ok(saved.visits.every(visit => !visit.reviews?.personal?.some(item => item.id === prototype.threads[0].id)));
   assert.deepEqual(saved.threads.map(thread => thread.number), [2, 3, 4, 5]);
   assert.deepEqual(saved.versions.map(item => item.number), [1, 2, 3]);
 
@@ -1602,7 +1808,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await press('搜索批注、回复或位置', '.thread-search input');
   await page.keyboard.insertText('分摊，空置');
   await show('找到 1 条批注');
-  await press('整个原型', '.search-scopes button');
+  await press('整个分组', '.search-scopes button');
   await show('匹配到批注');
   await press('关闭', '.drawer button');
   await page.evaluate(() => {
@@ -1616,7 +1822,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await press('这里的批注 0', '.launcher button');
   await show('这个弹窗还没有批注');
   await press('只看蓝色');
-  await press('整个原型', '.search-scopes button');
+  await press('整个分组', '.search-scopes button');
   await show(editedBody);
   assert.equal(await ui(function () {
     return this.querySelector('.prototype-results .thread-body').textContent;
@@ -1767,8 +1973,8 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await press('搜索批注、回复或位置', '.thread-search input');
   await page.keyboard.insertText('按建筑面积分摊');
   await show('没找到匹配的批注');
-  await press('整个原型', '.search-scopes button');
-  await show('整个原型里没有匹配的批注。');
+  await press('整个分组', '.search-scopes button');
+  await show('整个分组里没有匹配的批注。');
   await press('关闭', '.drawer button');
   await press('批注 3', '.pin');
   await press('编辑批注');
@@ -1865,7 +2071,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await press('本页批注 2', '.launcher button');
   await press('搜索批注、回复或位置', '.thread-search input');
   await page.keyboard.insertText('#1');
-  await press('整个原型', '.search-scopes button');
+  await press('整个分组', '.search-scopes button');
   await show('找到 1 条批注');
   await show('关联 2 个页面');
   await page.goto(base + '/expenses/');
@@ -2003,7 +2209,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await show('没有匹配的备忘录');
   await press('清空搜索', '.memo-panel button');
   await show('已完成 1/1');
-  await press('整个原型', '.memo-panel button');
+  await press('整个分组', '.memo-panel button');
   await press('＋ 新建');
   await until(() => ui(function () { return this.activeElement?.matches('.memo-title'); }), '未打开原型备忘录');
   await page.keyboard.insertText('费用审批 · 评审结论');
@@ -2028,7 +2234,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await page.locator('#orders').click();
   await press('备忘录 1', '.launcher button');
   await show('还没有备忘录');
-  await press('整个原型', '.memo-panel button');
+  await press('整个分组', '.memo-panel button');
   await show('费用审批 · 评审结论');
   await page.locator('#home').click();
   await press('备忘录 2', '.launcher button');

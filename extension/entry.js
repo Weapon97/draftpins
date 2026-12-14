@@ -18,13 +18,17 @@
       margin:0!important;padding:0!important;border:0!important;overflow:visible!important;
       background:transparent!important;pointer-events:none!important;color-scheme:light!important}
     :host::backdrop{pointer-events:none;background:none}
-    button{display:flex;align-items:center;gap:7px;height:36px;padding:0 13px 0 11px;cursor:pointer;
-      pointer-events:auto;background:#222120;color:#fff;border:1px solid #ffffff38;border-radius:18px;
-      font:600 13px/1.4 system-ui,"PingFang SC","Microsoft YaHei",sans-serif;
-      box-shadow:0 2px 6px #201c1926,0 6px 18px #201c191c;touch-action:none;user-select:none}
-    button:hover{background:#393633}
-    button:focus-visible{outline:2px solid #1456f0;outline-offset:3px}
-    svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+    .quick-tools{display:flex;align-items:center;border-radius:18px;pointer-events:auto;background:#222120;
+      border:1px solid #ffffff38;box-shadow:0 2px 6px #201c1926,0 6px 18px #201c191c}
+    .quick-tools button{display:flex;align-items:center;gap:7px;height:34px;padding:0 11px;cursor:pointer;border:0;
+      background:none;color:#fff;font:600 13px/1.4 system-ui,"PingFang SC","Microsoft YaHei",sans-serif;touch-action:none}
+    .quick-write{border-radius:18px 0 0 18px}
+    .quick-group{border-radius:0 18px 18px 0}
+    .quick-tools button:hover{background:#393633}
+    .quick-tools button:focus-visible{outline:2px solid #1456f0;outline-offset:2px}
+    .quick-tools::before{content:'';width:1px;height:15px;background:#ffffff45}
+    .quick-tools .quick-write{order:-1}
+    .quick-write svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
   `);
   root.adoptedStyleSheets = [sheet];
   const button = document.createElement('button');
@@ -37,12 +41,25 @@
   glyph.setAttribute('d', 'M12 3h1a8 8 0 0 1 0 16H8l-3 2v-9a9 9 0 0 1 7-7ZM9 11h8m-4-4v8');
   svg.append(glyph);
   button.append(svg, '写批注');
-  root.append(button);
+  const group = document.createElement('button');
+  group.type = 'button';
+  group.className = 'quick-group';
+  group.textContent = '分组';
+  group.title = '将当前页面加入分组';
+  const tools = document.createElement('div');
+  tools.className = 'quick-tools';
+  tools.append(button, group);
+  root.append(tools);
+  group.addEventListener('click', event => {
+    if (!event.isTrusted || group.popoverTargetElement) return;
+    event.preventDefault();
+    void open('groups').catch(failed);
+  });
 
   let drag, moved = false;
   button.addEventListener('pointerdown', event => {
     if (event.button !== 0 || !event.isPrimary) return;
-    const rect = button.getBoundingClientRect();
+    const rect = tools.getBoundingClientRect();
     drag = { x: event.clientX, y: event.clientY, rect };
     moved = false;
     button.setPointerCapture(event.pointerId);
@@ -92,6 +109,21 @@
         return false;
       }
     }
+    if (intent === 'groups') {
+      const menu = globalThis.prototypeNotesEntry.createGroupMenu(group, () => open());
+      const styles = new CSSStyleSheet();
+      styles.replaceSync(globalThis.prototypeNotesStyle);
+      root.adoptedStyleSheets = [styles, sheet];
+      const container = document.createElement('div');
+      container.className = 'ui';
+      for (const event of ['click', 'pointerdown', 'keydown', 'keyup', 'input', 'submit']) {
+        container.addEventListener(event, event => event.stopPropagation());
+      }
+      container.append(menu);
+      root.append(container);
+      menu.showPopover();
+      return true;
+    }
     hide();
     const loaded = await globalThis.prototypeNotesWorkspace(intent);
     if (!loaded && active === revision) show();
@@ -106,8 +138,8 @@
   globalThis.prototypeNotesEntry = { address, show };
   chrome.runtime.onMessage.addListener((message, _sender, respond) => {
     if (message.url !== address()) return;
-    if (message.type === 'workspace:thread-changed' && host.isConnected) {
-      // A first comment saved in another tab enrolled this URL.
+    if (['workspace:thread-changed', 'workspace:enrolled'].includes(message.type) && host.isConnected) {
+      // An explicit add or first comment in another tab enrolled this URL.
       void open().catch(failed);
       return;
     }

@@ -1,10 +1,16 @@
+import { inGroup } from './groups.js';
 import { pageKey, pinColors } from './model.js';
 import { threadPages } from './linked-threads.js';
 import { attachmentKey } from './capture.js';
 
 const { shareThread } = globalThis.prototypeNotesSharing;
 const store = chrome.storage.local;
-const current = location.hash.slice(1);
+const [current, groupId] = location.hash.slice(1).split(':');
+function reportRoutes(registry) {
+  const routes = registry.routes.filter(item => inGroup(item, groupId));
+  if (!routes.some(item => item.id === current)) throw new Error('分组已变更，请重新打开导出窗口。');
+  return routes;
+}
 const search = document.querySelector('input[type=search]');
 const all = document.querySelector('#all');
 const list = document.querySelector('#pages');
@@ -44,11 +50,12 @@ function update() {
 
 async function loadPages() {
   const { registry } = await store.get('registry');
-  const routes = registry.routes;
+  const routes = reportRoutes(registry);
+  document.querySelector('h1').textContent = registry.projects.find(g => g.id === groupId).name + ' · 选择导出网址';
   const pages = await store.get(routes.map(route => pageKey(route.id)));
   routes.sort((a, b) => Number(b.id === current) - Number(a.id === current));
   for (const route of routes) {
-    const threads = pages[pageKey(route.id)].threads;
+    const threads = pages[pageKey(route.id)].threads.filter(thread => thread.groupId === groupId);
     if (!threads.length) continue;
     const label = document.createElement('label');
     const box = document.createElement('input');
@@ -88,9 +95,10 @@ async function reportThread({ thread, section }) {
 async function exportPages() {
   const selected = entries.filter(entry => entry.box.checked);
   const { registry } = await store.get('registry');
-  const routes = selected.map(({ route }) => registry.routes.find(item => item.id === route.id && item.url === route.url));
+  const members = reportRoutes(registry);
+  const routes = selected.map(({ route }) => members.find(item => item.id === route.id && item.url === route.url));
   if (routes.some(route => !route)) throw new Error('网址已变更，请刷新后重新选择。');
-  const pages = await threadPages(registry, routes, store);
+  const pages = await threadPages(registry, routes, store, groupId);
   const included = new Set(pages.map(page => page.id));
   const rows = [];
   for (const section of pages) {
@@ -101,7 +109,8 @@ async function exportPages() {
       rows.push({ section, thread });
     }
   }
-  const title = pages.length === 1 ? pages[0].title : '多页批注';
+  const group = registry.projects.find(item => item.id === groupId);
+  const title = pages.length === 1 ? group.name + ' · ' + pages[0].title : group.name;
   await globalThis.downloadNotesReport(title, rows, reportThread);
 }
 

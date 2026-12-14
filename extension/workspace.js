@@ -35,7 +35,7 @@
   const areaPath = 'M9 3H5a2 2 0 0 0-2 2v4M15 3h4a2 2 0 0 1 2 2v4M21 15v4a2 2 0 0 1-2 2h-4M9 21H5a2 2 0 0 1-2-2v-4';
   const pencilPath = 'M15 5l4 4M4 16 16.5 3.5a2.83 2.83 0 0 1 4 4L8 20l-5 1z';
   let writeButton, listButton, listLabel, listCount, returnButton, pickHint, pickCancel;
-  let markerControls, eyeButton, markerMenu;
+  let markerControls, eyeButton, markerMenu, groups;
   let memos, memoButton, memoCount, stickyButton, stickyLayer;
   let grip, previousButton, nextButton, reviewButton, movingToolbar;
   let markersHidden = false;
@@ -129,7 +129,7 @@
   async function send(type, data = {}) {
     let response;
     try {
-      response = await chrome.runtime.sendMessage({ type, url: pageAddress(), pageId: page?.id, ...data });
+      response = await chrome.runtime.sendMessage({ type, url: pageAddress(), pageId: page?.id, groupId: page?.groupId, ...data });
     } catch (error) {
       if (!chrome.runtime?.id || error.message.includes('Extension context invalidated')) throw new DisconnectedPage();
       throw error;
@@ -208,7 +208,7 @@
     }
   }
 
-  function resetPage() {
+  function resetPage(keepDrafts = false) {
     generation++;
     memos?.destroy();
     memos = null;
@@ -229,9 +229,11 @@
     matches.clear();
     rowStatus.clear();
     pinsById.clear();
-    replyDrafts.clear();
-    replyQuotes.clear();
-    solutionDrafts.clear();
+    if (!keepDrafts) {
+      replyDrafts.clear();
+      replyQuotes.clear();
+      solutionDrafts.clear();
+    }
     inspection.reset();
     reviews.clear();
     reviewVisit = undefined;
@@ -270,8 +272,8 @@
       return false;
     }
     const { sourceUrl: source, pinColors: colors, markerStyle, linking: pending, jump, ...saved } = resolved;
-    if (page && (page.id !== saved.id || page.prototypeId !== saved.prototypeId)) {
-      resetPage();
+    if (page && (page.id !== saved.id || page.groupId !== saved.groupId)) {
+      resetPage(page.id === saved.id);
       active = generation;
     }
     page = saved;
@@ -296,11 +298,17 @@
       return true;
     }
     loadMemos(active);
-    if (intent === 'view') {
-      panel = true;
-      if (view === 'card') view = 'thread';
+    if (intent === 'toolbar') {
+      pick = null;
+      revealing = false;
+      closeDrawer();
+    } else {
+      if (intent === 'view') {
+        panel = true;
+        if (view === 'card') view = 'thread';
+      }
+      render();
     }
-    render();
     if (!version && !issue) await refresh();
     if (active === generation && jump && !intent) jumpToLocation(jump);
     if (active === generation && intent === 'write') writeComment();
@@ -311,7 +319,7 @@
     if (!memos) {
       memoCount.textContent = '';
       memos = globalThis.prototypeNotesMemos({
-        el, button, iconButton, send, imageEditor, imageTile, clock, listTime, hasPrototype: Boolean(page.prototypeId),
+        el, button, iconButton, send, imageEditor, imageTile, clock, listTime, hasGroup: page.groupId !== 'personal',
         stickyLayer, schedule, startPlace, showDrawer: openMemos, inModal: () => Boolean(modal),
         showPage() {
           markersHidden = false;
@@ -358,12 +366,17 @@
   }
 
   chrome.runtime.onMessage.addListener((message, _sender, respond) => {
+    if (message.groupId && message.groupId !== page?.groupId) return;
+    if (message.type === 'workspace:group-change') {
+      if (!message.pageId || message.pageId === page?.id) void load();
+      return;
+    }
     if (message.type === 'workspace:marker-style') {
       if (page) setMarkers(markersHidden, message.markerStyle);
       return;
     }
     if (message.type === 'workspace:memos') {
-      if (message.ownerId === (message.scope === 'page' ? page?.id : page?.prototypeId)) void memos?.refresh();
+      if (message.ownerId === (message.scope === 'page' ? page?.id : page?.groupId)) void memos?.refresh();
       return;
     }
     if (message.type === 'workspace:jump' && message.pageId === page?.id) {
@@ -389,13 +402,13 @@
     }
     if (['workspace:thread-deleted', 'workspace:thread-changed'].includes(message.type)) {
       const local = page?.id === message.pageId;
-      if (!local && !(page?.prototypeId && wideSearch)) return;
+      if (!local && !(page && page.groupId !== 'personal' && wideSearch)) return;
       if (view === 'search-preview' && searchPreview.thread.id === message.threadId) view = 'threads';
       if (local && message.type === 'workspace:thread-deleted') forgetThread(message.threadId);
       else if (local) {
         const active = generation;
         send('page', { documentUrl }).then(saved => {
-          if (generation !== active || saved?.id !== message.pageId) return;
+          if (generation !== active || saved?.id !== message.pageId || saved.groupId !== page.groupId) return;
           linking = saved.linking;
           const next = saved.threads.find(item => item.id === message.threadId);
           if (next && !page.threads.some(item => item.id === next.id)) {
@@ -413,18 +426,15 @@
       return;
     }
     if (message.url !== pageAddress()) return;
-    if (message.type === 'workspace:labels' && page?.id === message.pageId) {
-      page.title = message.title;
-      page.projectName = message.projectName;
-      const heading = drawer.querySelector('h1');
-      if (heading) {
-        heading.textContent = page.title;
-        drawer.querySelector('.project').textContent = projectLabel();
-      }
-      return;
-    }
+    if (message.type === 'workspace:labels' && page?.id === message.pageId) void load(panel ? 'view' : undefined);
   });
   globalThis.prototypeNotesWorkspace = load;
+  globalThis.prototypeNotesEntry.createGroupMenu = (quickTrigger, reload) => {
+    const quick = globalThis.prototypeNotesGroups({ el, button, send, quickTrigger, getPage: () => null, reload });
+    const observer = new ResizeObserver(quick.position);
+    observer.observe(quick.menu);
+    return quick.menu;
+  };
 
   function activeModal() {
     const layers = [...document.querySelectorAll(modalSelector)].filter(node => {
@@ -571,6 +581,16 @@
       transition = null;
       openReview();
     }, 'launcher-action pending-button');
+    groups = globalThis.prototypeNotesGroups({
+      el, button, iconFor, send, getPage: () => page, reload: () => load(), exportGroup,
+      open() {
+        panel = true;
+        view = 'group';
+        highlight = null;
+        drawOutline(null);
+        render();
+      }
+    });
     markerControls = createMarkerControls();
     returnButton = toolbarButton('返回批注', 'M10 5l-7 7 7 7M3 12h17', returnToThread);
     picker = el('div', 'pick');
@@ -588,7 +608,7 @@
     linkHint = el('span');
     pickLink = button('选择位置', () => startPick(), 'launcher-action primary');
     linkBar.append(iconFor(chainPath), linkHint, pickLink, button('取消', cancelLink, 'launcher-action'));
-    launcher.append(grip, writeButton, previousButton, listButton, nextButton, stickyButton, memoButton, reviewButton, markerControls, returnButton, picker, linkBar);
+    launcher.append(grip, groups.trigger, groups.menu, writeButton, previousButton, listButton, nextButton, stickyButton, memoButton, reviewButton, markerControls, returnButton, picker, linkBar);
     composer = el('section', 'composer');
     composer.setAttribute('aria-label', '新批注');
     status = el('div', 'status');
@@ -603,6 +623,7 @@
     resize.observe(composer);
     resize.observe(launcher);
     resize.observe(markerMenu);
+    resize.observe(groups.menu);
     shadow.append(ui);
     modal = activeModal();
     modalIdentity = anchors.layerIdentity(modal);
@@ -642,6 +663,7 @@
       launcher.style.removeProperty('top');
     }
     if (markerMenu.matches(':popover-open')) positionMarkerMenu();
+    groups.position();
   }
 
   function toolbarPoint(left, top) {
@@ -945,9 +967,22 @@
   function tint(node, id) {
     const color = markColor(id);
     node.style.setProperty('--pin-color', color.value);
-    // Bright yellow works as a dot, but needs darker ink for numbers and exports.
+    // Use the swatch hue for pale backgrounds, keeping the darker ink for numbers.
     node.style.setProperty('--pin-accent', color.fill ?? color.value);
+    node.style.setProperty('--pin-tint', color.fill ? '24%' : '');
     node.style.setProperty('--pin-on-accent', color.fill ? 'var(--ink)' : 'white');
+  }
+
+  function colorButton(id, label, onClick) {
+    const option = button(id ? '' : label, onClick, id ? 'pin-swatch' : 'all-colors');
+    option.dataset.color = id;
+    option.title = label;
+    option.setAttribute('aria-label', label);
+    if (id) {
+      tint(option, id);
+      option.append(iconFor('M4 12l5 6L20 6'));
+    }
+    return option;
   }
 
   function drawOutline(rect, pinColor, handles = false) {
@@ -1506,10 +1541,13 @@
   }
 
   let locateButton;
-  function projectLabel() {
-    return page.prototypeName && page.prototypeName !== page.title
-      ? `${page.projectName} / ${page.prototypeName}`
-      : page.projectName;
+  async function exportGroup() {
+    const active = generation;
+    const pages = await send('group-threads');
+    if (generation !== active) return;
+    const rows = pages.flatMap(section => section.threads.toReversed().map(thread => ({ section, owner: section, thread })));
+    if (!rows.length) throw new Error('本组还没有批注。');
+    await globalThis.downloadNotesReport(page.projectName, rows, reportThread);
   }
 
   function updateToolbar(here) {
@@ -1622,6 +1660,9 @@
     }
     writeButton.hidden = listButton.hidden = memoButton.hidden = markerControls.hidden = Boolean(pick || revealing || linking);
     if ((markerControls.hidden || launcher.hidden) && markerMenu.matches(':popover-open')) markerMenu.hidePopover();
+    groups.update(page);
+    groups.trigger.hidden = !page.id || Boolean(pick || revealing || linking);
+    if ((groups.trigger.hidden || launcher.hidden) && groups.menu.matches(':popover-open')) groups.menu.hidePopover();
     grip.hidden = Boolean(pick || revealing || linking);
     updateMarkerControls();
     returnButton.hidden = !revealing || Boolean(pick);
@@ -1684,7 +1725,7 @@
       const header = el('header', 'header');
       const meta = el('div', 'header-meta actions');
       meta.append(el('span', 'chip', version ? `当前 ${versionLabel(version)}` : '尚未读取版本'),
-        el('span', 'project', projectLabel()));
+        el('span', 'project', page.projectName));
       if (!version) {
         if (refreshing) meta.append(el('span', '', '正在读取页面…'));
         else meta.append(button('重试', refresh, 'link'));
@@ -1696,7 +1737,8 @@
       for (const [name, text, active] of [
         ['threads', '批注', view === 'thread' || view === 'threads' || view === 'search-preview'],
         ['memos', '备忘录', view === 'memos'],
-        ['history', '版本历史', view === 'history' || view === 'version' || view === 'review']
+        ['history', '版本历史', view === 'history' || view === 'version' || view === 'review'],
+        ...(page.groupId === 'personal' ? [] : [['group', '本组', view === 'group']])
       ]) {
         const tab = button(text, () => {
           view = name; highlight = null; drawOutline(null); render();
@@ -1720,6 +1762,7 @@
       if (inlineNotice) navigationRow.after(inlineNotice);
       if (view === 'threads') renderThreads();
       else if (view === 'memos') memos.mount(content);
+      else if (view === 'group') void groups.mount(content);
       else if (view === 'thread') renderThread();
       else if (view === 'search-preview') renderSearchPreview();
       else if (view === 'history') renderHistory();
@@ -1842,7 +1885,7 @@
       catch (error) { setIssue(error.message); }
     }, 'choose-report-pages');
     choosePages.title = '选择网址，导出多页评审单';
-    if (!threads.length && !page.prototypeId) {
+    if (!threads.length && page.groupId === 'personal') {
       choosePages.textContent = '选择其他网址导出评审单';
       choosePages.className = 'link';
       content.append(empty, choosePages);
@@ -1857,6 +1900,7 @@
     field.value = threadQuery;
     const clear = button('×', () => {
       field.value = '';
+      if (!filterColor) wideSearch = false;
       filter();
       field.focus();
     }, 'search-clear');
@@ -1885,16 +1929,12 @@
     colors.setAttribute('role', 'group');
     colors.setAttribute('aria-label', '按标注颜色筛选');
     for (const { id, label } of [{ id: '', label: '全部颜色' }, ...pinColors]) {
-      const option = button(id ? '' : label, () => {
+      const option = colorButton(id, id ? '只看' + label : label, () => {
         filterColor = filterColor === id ? '' : id;
         resultScroll = 0;
         filter();
         schedule();
-      }, id ? 'pin-swatch' : 'all-colors');
-      option.dataset.color = id;
-      option.title = id ? '只看' + label : label;
-      option.setAttribute('aria-label', option.title);
-      if (id) tint(option, id);
+      });
       colors.append(option);
     }
     const tools = el('div', 'list-tools');
@@ -1917,7 +1957,7 @@
       download.disabled = true;
       download.setAttribute('aria-busy', 'true');
       download.lastChild.textContent = '正在导出…';
-      const title = wideSearch ? page.prototypeName : page.title;
+      const title = wideSearch ? page.projectName : page.groupId === 'personal' ? page.title : page.projectName + ' · ' + page.title;
       try {
         await globalThis.downloadNotesReport(title, reportRows, reportThread);
       } catch (error) {
@@ -1931,7 +1971,7 @@
     }
     const scopes = el('div', 'search-scopes');
     const nearby = button(modal ? '当前弹窗' : '本页', () => switchScope(false));
-    const whole = button('整个原型', () => switchScope(true));
+    const whole = button('整个分组', () => switchScope(true));
     scopes.append(nearby, whole);
     const results = el('ul', 'list prototype-results');
     let pagesRequest, revision = 0;
@@ -1973,18 +2013,17 @@
       const filtering = Boolean(term || filterColor);
       for (const option of states.children) {
         option.setAttribute('aria-pressed', String(option.dataset.state === filterStatus));
-        option.lastChild.hidden = wideSearch && filtering;
+        option.lastChild.hidden = wideSearch;
       }
       for (const option of colors.children) {
         option.setAttribute('aria-pressed', String(option.dataset.color === filterColor));
       }
-      if (!filtering) wideSearch = false;
       clear.hidden = !field.value;
-      scopes.hidden = !filtering || !page.prototypeId;
+      scopes.hidden = page.groupId === 'personal';
       nearby.setAttribute('aria-pressed', String(!wideSearch));
       whole.setAttribute('aria-pressed', String(wideSearch));
-      feedback.hidden = !filtering;
-      empty.hidden = Boolean(filtering || threads.length);
+      feedback.hidden = !filtering && !wideSearch;
+      empty.hidden = Boolean(wideSearch || filtering || threads.length);
       list.hidden = wideSearch;
       results.hidden = !wideSearch;
       if (wideSearch) {
@@ -1992,13 +2031,13 @@
         feedback.textContent = '正在搜索…';
         results.replaceChildren();
         try {
-          pagesRequest ??= send('prototype-threads');
+          pagesRequest ??= send('group-threads');
           const pages = await pagesRequest;
           if (revisionNow !== revision || !field.isConnected) return;
-          const found = prototypeHits(pages, term);
+          const found = groupHits(pages, term);
           for (const hit of found) results.append(resultRow(hit, term));
           setReportRows(found);
-          feedback.textContent = found.length ? `找到 ${found.length} 条批注` : '整个原型里没有匹配的批注。';
+          feedback.textContent = found.length ? `找到 ${found.length} 条批注` : '整个分组里没有匹配的批注。';
           if (resultScroll) { content.scrollTop = resultScroll; resultScroll = 0; }
         } catch (error) {
           pagesRequest = null;
@@ -2009,7 +2048,7 @@
       const byNumber = /^#(\d+)$/.exec(term);
       const visible = [];
       for (const { row, terms, replies, snippet, copy, thread } of entries) {
-        const direct = byNumber ? thread.number === Number(byNumber[1]) : terms.some(value => value.includes(term));
+        const direct = byNumber ? [thread.number, thread.previousNumber].includes(Number(byNumber[1])) : terms.some(value => value.includes(term));
         const reply = !direct && !byNumber && replies.find(record => excerpt(record).toLowerCase().includes(term));
         const solution = term && !byNumber && solutionsOf(thread).find(item => item.body.toLowerCase().includes(term));
         row.hidden = (!direct && !reply && !solution) || !matchesFilters(thread);
@@ -2048,7 +2087,7 @@
     return [...(thread.solutions ?? []), ...(thread.resolutionHistory ?? [])].filter(item => item.body);
   }
 
-  function prototypeHits(pages, term) {
+  function groupHits(pages, term) {
     const hits = new Map();
     const byNumber = /^#(\d+)$/.exec(term);
     for (const owner of pages) {
@@ -2060,7 +2099,7 @@
           ...solutionsOf(thread).map(item => [item, thread.solutions?.includes(item) ? '解决方案' : '历史方案', item.body]),
           ...replies.reverse().map(record => [record, '回复', excerpt(record)]),
           [placed, '位置', placed.anchor.description], [placed, '位置', placed.anchor.layer?.title]];
-        const match = byNumber ? Number(byNumber[1]) === thread.number && candidates[0]
+        const match = byNumber ? [thread.number, thread.previousNumber].includes(Number(byNumber[1])) && candidates[0]
           : candidates.find(([, , value]) => value?.toLowerCase().includes(term));
         if (!match) continue;
         // Keep one search result, but preserve each matching page's own screenshot for export.
@@ -2531,13 +2570,9 @@
     const feedback = el('p', 'meta uncertain pin-feedback');
     feedback.setAttribute('role', 'status');
     for (const color of pinColors) {
-      const swatch = button('', () => {
+      const swatch = colorButton(color.id, color.label, () => {
         if (swatch.getAttribute('aria-pressed') !== 'true') updatePinColor(thread.id, color.id, palette, feedback);
-      }, 'pin-swatch');
-      swatch.dataset.color = color.id;
-      swatch.setAttribute('aria-label', color.label);
-      swatch.title = color.label;
-      tint(swatch, color.id);
+      });
       palette.append(swatch);
     }
     selectSwatch(palette, markColor(thread.pinColor).id);
@@ -2984,7 +3019,7 @@
   }
 
   function appendLocations(parent, thread, readOnly = false) {
-    if (!page.prototypeId) return;
+    if (page.groupId === 'personal') return;
     const section = el('section', 'linked-pages');
     const header = el('div', 'line');
     if (linked(thread)) {

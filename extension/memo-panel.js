@@ -1,5 +1,5 @@
 globalThis.prototypeNotesMemos = function ({
-  el, button, iconButton, send, imageEditor, imageTile, clock, listTime, isCurrent, onIndex, onJump, hasPrototype,
+  el, button, iconButton, send, imageEditor, imageTile, clock, listTime, isCurrent, onIndex, onJump, hasGroup,
   stickyLayer, schedule, startPlace, showDrawer, showPage, inModal
 }) {
   const root = el('section', 'memo-panel');
@@ -7,7 +7,7 @@ globalThis.prototypeNotesMemos = function ({
   notice.setAttribute('role', 'alert');
   const main = el('div', 'memo-main');
   root.append(notice, main);
-  const scopes = { page: '本页', prototype: '整个原型' };
+  const scopes = { page: '本页', group: '整个分组' };
   let scope = 'page', query = '', items = [], selected, editing = false, sequence = 0;
   const label = item => item.title || item.body.trim().split('\n')[0].slice(0, 60) || '图片备忘录';
   const ref = ({ scope, memoId, revision }) => ({ scope, memoId, revision });
@@ -79,7 +79,7 @@ globalThis.prototypeNotesMemos = function ({
     selected = null;
     const bar = el('div', 'line');
     const filters = el('div', 'search-scopes');
-    if (hasPrototype) {
+    if (hasGroup) {
       for (const [id, name] of Object.entries(scopes)) {
         const tab = button(name, () => { scope = id; list(); });
         tab.setAttribute('aria-pressed', String(scope === id));
@@ -210,7 +210,7 @@ globalThis.prototypeNotesMemos = function ({
   }
 
   function linkLabel(link) {
-    return '#' + link.number + '  ' + (scope === 'prototype' ? link.title + ' · ' : '') + link.text;
+    return '#' + link.number + '  ' + (scope === 'group' ? link.title + ' · ' : '') + link.text;
   }
 
   async function open(item) {

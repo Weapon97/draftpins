@@ -1,4 +1,5 @@
-import { hasUserPinColor, pageUrl, pinColors, sitePattern } from './model.js';
+import { inGroup, selectedGroup, tabGroupKey } from './groups.js';
+import { hasUserPinColor, pageUrl, pinColors, prototypeAt, sitePattern } from './model.js';
 import { memoIndex, memoScopes, memoTools, runMemo } from './memos.js';
 import { isMessage } from './message-images.js';
 import { captureInspection, captureRegion, waitForCaptureSlot } from './capture.js';
@@ -26,7 +27,8 @@ function summary(page, thread, full = false) {
     ...(solutions.length === 1 && { reply: solutions[0].reply })
   };
   return {
-    pageId: page.id, version: versionOf(page), number: thread.number, color: thread.pinColor ?? pinColors[0].id,
+    pageId: page.id, groupId: page.groupId, version: versionOf(page), number: thread.number, previousNumber: thread.previousNumber,
+    color: thread.pinColor ?? pinColors[0].id,
     locations: thread.locations,
     location: (anchor.description || anchor.exact || '框选区域').slice(0, 180), dialog: anchor.layer?.title,
     body: first.body.slice(0, 300), imageCount: first.imageIds?.length ?? 0, author: author(first), writtenIn: first.version,
@@ -78,10 +80,12 @@ async function matchingTabs(routes, tabId) {
   return byUrl;
 }
 
-async function liveTabs(routes, grant, tabId) {
+async function liveTabs(routes, grant, tabId, groupId) {
   const [current] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   // Grants made before background inspection was offered remain foreground-only.
   const matches = grant.background ? await matchingTabs(routes, tabId) : null;
+  const keys = matches ? [...matches.values()].flat().map(tab => tabGroupKey(tab.id)) : [];
+  const groups = keys.length ? await chrome.storage.session.get(keys) : {};
   function select(route) {
     if (!matches) {
       if (current?.url && !current.incognito && !current.pendingUrl && (tabId === undefined || current.id === tabId) &&
@@ -90,7 +94,10 @@ async function liveTabs(routes, grant, tabId) {
       }
       return {};
     }
-    const tabs = matches.get(route.url);
+    const tabs = matches.get(route.url).filter(tab => {
+      const requested = groups[tabGroupKey(tab.id)];
+      return groupId === selectedGroup(route, requested);
+    });
     if (!tabs.length) return { tabState: 'closed' };
     const ready = tabs.filter(tab => !tab.discarded && !tab.frozen);
     if (!ready.length) return { tabState: 'unavailable' };
@@ -122,7 +129,7 @@ async function commentPhoto(tab, viewId, send) {
 
 async function liveTarget(route, name, args, grant) {
   if (!grant.live) throw new Error('当前连接不支持查看页面。');
-  const { tab, tabState } = (await liveTabs([route], grant, args.tabId)).get(route.id);
+  const { tab, tabState } = (await liveTabs([route], grant, args.tabId, args.groupId)).get(route.id);
   if (!tab) {
     if (!grant.background) throw new Error('当前连接仅限前台，请切回该页。');
     if (tabState === 'multiple') throw new Error('该页面有多个后台标签页。请指定目标 tabId，或将目标页切到前台。');
@@ -132,7 +139,7 @@ async function liveTarget(route, name, args, grant) {
   }
   async function send(action, options) {
     const reply = await chrome.tabs.sendMessage(tab.id, {
-      ...options, type: 'workspace:agent-target', pageId: route.id, url: route.url, action
+      ...options, type: 'workspace:agent-target', groupId: args.groupId, pageId: route.id, url: route.url, action
     }, { frameId: 0 }).catch(() => null);
     if (!reply && interactions.includes(action)) throw new Error('交互结果未确认，请检查页面状态，不要重复操作。');
     if (!reply || reply.error) throw new Error(reply?.error || '请刷新原型页，等待 DraftPins 加载后重试。');
@@ -141,7 +148,7 @@ async function liveTarget(route, name, args, grant) {
   if (name === 'wait_for_element') return { tabId: tab.id, ready: send(name, args) };
   if (interactions.includes(name)) {
     if (tab.id !== args.tabId) throw new Error('请指定 open_tab 返回的 tabId。');
-    await requireAgentTab(grant, tab.id);
+    await requireAgentTab(grant, tab.id, '操作', args.groupId);
     // A click may replace the document. Never replay it or use the result
     // as proof that the destination is still in the authorized scope.
     const result = await send(name, args);
@@ -163,41 +170,62 @@ async function liveTarget(route, name, args, grant) {
       await send('finish', { viewId: view.viewId });
     }
   }
-  const after = (await liveTabs([route], grant, args.tabId)).get(route.id);
+  const after = (await liveTabs([route], grant, args.tabId, args.groupId)).get(route.id);
   if (after.tab?.id !== tab.id || after.tabState !== tabState) throw new Error('标签页已切换，请重新查看。');
   if (view.anchor) view.photo = await commentPhoto(tab, view.viewId, send);
   return { ...view, tabState, tabId: tab.id };
 }
 
 export async function runTool(grant, name, args, index, { getPage, recordMessage, deleteThread, locationImage, readImage }) {
-  if (name === 'open_tab') return openTab(grant, args.url);
-  if (name === 'close_tab') return closeTab(grant, args.tabId);
-  // Resolve membership on every request: moving a page must revoke the old group's access.
-  const routes = grant.all ? index.routes : index.routes.filter(route => grant.pageId
-    ? route.id === grant.pageId && route.url === grant.url : route.projectId === grant.projectId);
+  const selected = args.groupId ?? grant.projectId;
+  if (selected && (!index.projects.some(group => group.id === selected) ||
+      (grant.projectId && grant.projectId !== selected))) throw new Error('分组不存在，请先调用 list_projects。');
+  const routes = index.routes.filter(route =>
+    (!selected || inGroup(route, selected)) && (grant.all || (grant.pageId
+      ? route.id === grant.pageId && route.url === grant.url : inGroup(route, grant.projectId))));
+  if (name === 'open_tab') {
+    if (selected) {
+      const url = pageUrl(args.url, true);
+      if (!routes.some(route => route.url === url)) {
+        throw new Error('该网址不在指定分组，请先在插件中加入分组。');
+      }
+    }
+    return openTab(grant, args.url, selected);
+  }
+  if (name === 'close_tab') return closeTab(grant, args.tabId, selected);
   if (name === 'list_projects') {
-    const ids = new Set(routes.map(route => route.projectId));
-    return { projects: grant.all ? index.projects : index.projects.filter(item => ids.has(item.id)),
+    const ids = new Set(routes.flatMap(route => route.groupIds));
+    const projects = index.projects.filter(item => grant.all || (ids.has(item.id) && (!selected || selected === item.id)));
+    return { projects: projects.map(({ id, name }) => ({ id, name })), groups: true,
       memos: grant.memos ?? 'off', deleteOwnMemos: grant.deleteOwnMemos === true,
       deleteOwnComments: Boolean(grant.write && grant.agentId), commentColors: pinColors.map(item => item.id),
       scope: grant.all ? 'all' : grant.pageId ? 'page' : 'project', write: grant.write,
       background: grant.background === true, tabs: true, interactions: Boolean(grant.live && grant.background && grant.write),
       screenshots: grant.photos, messageImages: grant.images === true, live: grant.live === true };
   }
+  const memberships = routes.flatMap(route => (selected ? [selected] : route.groupIds)
+    .map(groupId => ({ route, groupId })));
   if (name === 'list_pages') {
     const specific = args.tabId !== undefined;
     if (specific && !grant.live) throw new Error('当前连接不支持查看页面。');
-    const result = specific ? { items: routes, nextOffset: null } : slice(routes, args.offset);
-    const tabs = grant.live ? await liveTabs(result.items, grant, args.tabId) : null;
-    if (specific) result.items = routes.filter(route => {
-      const state = tabs.get(route.id).tabState;
+    const result = specific ? { items: memberships, nextOffset: null } : slice(memberships, args.offset);
+    const tabs = new Map();
+    if (grant.live) {
+      for (const groupId of new Set(result.items.map(item => item.groupId))) {
+        const pages = result.items.filter(item => item.groupId === groupId).map(item => item.route);
+        tabs.set(groupId, await liveTabs(pages, grant, args.tabId, groupId));
+      }
+    }
+    if (specific) result.items = result.items.filter(({ route, groupId }) => {
+      const state = tabs.get(groupId).get(route.id).tabState;
       return state && state !== 'closed';
     });
-    result.items = await Promise.all(result.items.map(async route => {
-      const page = await getPage(route, index);
-      const { tabState, tabIds } = tabs?.get(route.id) ?? {};
-      return { pageId: route.id, title: route.title, projectId: route.projectId,
-        memoScopes: memoScopes(index, route, grant), version: versionOf(page),
+    result.items = await Promise.all(result.items.map(async ({ route, groupId }) => {
+      const page = await getPage(route, index, groupId);
+      const { tabState, tabIds } = tabs.get(groupId)?.get(route.id) ?? {};
+      return { pageId: route.id, title: route.title, url: route.url, groupId, projectId: groupId,
+        role: route.documentGroupIds?.includes(groupId) ? 'document' : 'page',
+        memoScopes: memoScopes(groupId, grant), version: versionOf(page),
         comments: page.threads.length, current: tabState === 'current', tabState, tabIds };
     }));
     return result;
@@ -223,20 +251,28 @@ export async function runTool(grant, name, args, index, { getPage, recordMessage
   }
   const route = routes.find(item => item.id === args.pageId);
   if (!route && !(name === 'search_comments' && !args.pageId)) throw new Error('页面未加入 DraftPins，请用 list_pages 核对页面。');
-  if (memoTools.includes(name)) return runMemo(index, route, name, args, { readImage, grant });
+  if (route && !selected && (route.groupIds.length !== 1 || route.detachedGroupIds?.length)) {
+    throw new Error('该页面有多份评审记录，请用 list_pages 核对并指定 groupId。');
+  }
+  const groupId = selected ?? route?.groupIds[0];
+  args = { ...args, groupId };
+  if (memoTools.includes(name)) {
+    if (args.scope === 'prototype' && prototypeAt(index, route.url)?.projectId === groupId) args.scope = 'group';
+    return runMemo(index, route, name, args, { readImage, grant });
+  }
   if (name === 'list_comments' || name === 'search_comments') {
     const query = args.query?.toLowerCase();
     const rows = [], seen = new Set();
     const offset = args.offset ?? 0;
-    for (const source of route ? [route] : routes) {
-      const page = await getPage(source, index);
+    for (const item of route ? [{ route, groupId }] : memberships) {
+      const page = await getPage(item.route, index, item.groupId);
       for (const thread of page.threads) {
         if (seen.has(thread.id)) continue;
         const row = visible(summary(page, thread));
         if (query) {
           const hit = [...(thread.solutions ?? []), ...thread.records.map(latest), ...(thread.resolutionHistory ?? [])]
             .find(item => item?.body?.toLowerCase().includes(query));
-          if (!hit && !row.location.toLowerCase().includes(query) && query !== '#' + thread.number) continue;
+          if (!hit && !row.location.toLowerCase().includes(query) && query !== '#' + thread.number && !(thread.previousNumber && query === '#' + thread.previousNumber)) continue;
           if (hit) row.match = hit.body.slice(0, 300);
         }
         seen.add(thread.id);
@@ -246,7 +282,7 @@ export async function runTool(grant, name, args, index, { getPage, recordMessage
     }
     return slice(rows, offset);
   }
-  const page = await getPage(route, index);
+  const page = await getPage(route, index, groupId);
   const version = versionOf(page);
   if (name === 'get_versions') return {
     version, versions: page.versions.map(({ number, firstSeenAt }) => ({ number, firstSeenAt })),
@@ -269,8 +305,8 @@ export async function runTool(grant, name, args, index, { getPage, recordMessage
   if (name === 'get_comment') {
     const result = visible(conversation(page, thread, args.offset));
     result.canDelete = canDeleteComment(grant, thread);
-    if (memoScopes(index, route, grant).length) {
-      result.memos = (await memoIndex(index, route, grant)).filter(item => item.threadIds.includes(thread.id))
+    if (memoScopes(groupId, grant).length) {
+      result.memos = (await memoIndex(route, groupId, grant)).filter(item => item.threadIds.includes(thread.id))
         .map(({ memoId, scope, title, revision }) => ({ memoId, scope, title, revision }));
     }
     return result;
@@ -322,9 +358,12 @@ export async function runTool(grant, name, args, index, { getPage, recordMessage
 
   const { threadId } = await recordMessage(page, message, grant.agentId);
   const updated = page.threads.find(item => item.id === threadId);
-  for (const tab of (await matchingTabs([route])).get(route.url)) {
+  const tabs = (await matchingTabs([route])).get(route.url);
+  const groups = await chrome.storage.session.get(tabs.map(tab => tabGroupKey(tab.id)));
+  for (const tab of tabs) {
+    if (selectedGroup(route, groups[tabGroupKey(tab.id)]) !== groupId) continue;
     void chrome.tabs.sendMessage(tab.id, {
-      type: 'workspace:agent-change', pageId: page.id, thread: updated
+      type: 'workspace:agent-change', groupId, pageId: page.id, thread: updated
     }, { frameId: 0 }).catch(() => {});
   }
   return visible(summary(page, updated));

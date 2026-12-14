@@ -104,8 +104,21 @@ args = ["-y", "--prefer-online", "draftpins-mcp@latest"]
 Agent 用已有的文档工具提取链接。只要连接了本机 MCP，就可以开关标签页，无需额外授权。
 
 - **打开**：对每个链接调用 `open_tab({url})`，使用完整的 HTTP(S) 地址，保留查询参数和路由片段。返回的 `tabId` 标识新开的后台页，不代表页面已经加载。
-- **核对**：加载后调用 `list_pages({tabId})`，用实际匹配的 `pageId` 和 `tabId` 查看并批注。已启用整套原型时，范围内的新路由会自动登记。若加载后仍未匹配，请检查目标页是否已加入 DraftPins，勿反复开页。普通网页显示「写批注」按钮并不代表 Agent 可以读取它。
+- **核对**：加载后调用 `list_pages({tabId})`，用实际匹配的 `pageId` 和 `tabId` 查看并批注。打开新网页不会自动加入 DraftPins。若加载后仍未匹配，先请用户在网页右下角点「分组」加入目标组，或在「查看本组页面」中点「从已打开的标签页添加」，然后重新核对，勿反复开页。
 - **关闭**：按用户要求调用 `close_tab({tabId})`。只传本任务用 `open_tab` 得到的编号。手动打开的页、用户切到过或固定过的页都不能关闭。
+
+### 只审阅一个分组
+
+需要扩展和 MCP 均为 0.8.5 或更新版本。
+
+> 只审阅 DraftPins 的「退款改版」组。对照组内的需求文档检查原型，把疑问直接批注在对应控件上。
+
+1. 调用 `list_projects({})`。确认 `groups: true`，从 `projects` 按名称取唯一的 `id`，作为本任务的 `groupId`。同名时先核对页面，不要猜。
+2. 调用 `list_pages({groupId})`，按 `nextOffset` 翻页。`role: "document"` 是需求文档，`role: "page"` 是其他页面。每行包含完整网址、版本、本组批注数和本组可用的标签页。
+3. 每次调用都带同一个 `groupId`，包括 `open_tab({groupId, url})`、`list_pages({groupId, tabId})`、查看、写入、搜索及 `close_tab({groupId, tabId})`。指定组后只能打开已经加入该组的网址。若同一网页在另一组打开，请为本组另开一页。
+4. 用 `search_comments({groupId, query: "#1"})` 在组内查找。用结果中的 `groupId`、`pageId` 和 `number` 调用 `get_comment`，检查正文后再回复或修改。
+
+组名用于找组，操作依据是 ID。分组是任务范围，不是授权。多个客户端不会互相切换分组。不指定组的 `list_pages` 按页面和组的组合列出记录；同一网址可出现多行。单一归属的页面仍支持原调用方式。页面有多份评审记录时，省略 `groupId` 会报错。页面版本共享，批注、复查和备忘录分开保存。
 
 ### 查看和批注
 
@@ -171,7 +184,7 @@ await client.callTool({
 
 例如告诉助手：「把第 6 条批注的结论整理成本页备忘录，列出待确认的文案。」Agent 可以编辑用户和 Agent 写的备忘录，草稿仅在浏览器里可见。
 
-从 `list_pages` 取得 `pageId` 和 `memoScopes`。以下操作均传 `pageId`，`scope` 默认为 `page`。启用整套原型后，可传 `prototype` 从其中任意一页访问同一批备忘录。
+从 `list_pages` 取得 `pageId` 和 `memoScopes`。以下操作均传 `pageId`，`scope` 默认为 `page`。传 `groupId` 后，`page` 只访问该组当前页的备忘录；若 `memoScopes` 包含 `group`，可传 `scope: "group"` 访问本组共享的备忘录。
 
 ```js
 await client.callTool({
@@ -228,7 +241,7 @@ await client.callTool({
 
 ## 读写边界
 
-- 同一原型内批注编号唯一。可用 `search_comments` 搜索 `#12`，再用返回的 `pageId` 和 `number` 读取批注。跨页关联的对话只返回一次，`locations` 只列 DraftPins 中的位置。对话和解决状态共享；读取位置截图、核对版本和复查记录时，请指定对应的页面。
+- 同一命名分组内批注编号唯一，未分组的页面各自编号。可用 `search_comments` 搜索 `#12`，再用返回的 `groupId`、`pageId` 和 `number` 读取批注。跨页关联的对话只返回一次，`locations` 只列 DraftPins 中的位置。对话和解决状态共享；读取位置截图、核对版本和复查记录时，请指定对应的页面。
 
 - Agent 可以用回复提出建议，只有用户能采纳、撤销方案、标记全部已解决或重新打开。`list_comments` 返回方案摘要和 `status`（`open` 未解决、`partial` 部分解决、`resolved` 已解决）。只有全部解决时，`resolved` 才为 `true`。
 - 用 `get_comment` 的 `solutions` 读取当前所有方案及各自的版本、时间和原回复引用（如有）。重新打开不会清空方案。`search_comments` 也会匹配历史文字，整理需求时请区分当前方案和 `resolutionHistory` 中的撤销、重新打开记录。

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { inPrototype, pageUrl, scopesOverlap, suggestScope } from '../extension/model.js';
+import { inPrototype, pageUrl, scopesOverlap } from '../extension/model.js';
 
-test('原型范围不越过站点、路径边界或入口参数', () => {
+test('旧备份的原型范围不越过站点、路径边界或入口参数', () => {
   const host = 'https://demo.example';
   const scope = host + '/draft/?prototype=a';
   assert.ok(inPrototype(scope, host + '/draft?prototype=a'));
@@ -15,8 +15,6 @@ test('原型范围不越过站点、路径边界或入口参数', () => {
   assert.ok(!inPrototype(host + '/index.html', host + '/index.html/other'));
   assert.ok(scopesOverlap(scope, host + '/draft/orders'));
   assert.ok(!scopesOverlap(scope, host + '/draft/orders/?prototype=b'));
-  assert.equal(suggestScope(host + '/draft#/orders'), host + '/draft/');
-  assert.equal(suggestScope(host + '/index.html#/orders'), host + '/index.html');
 });
 
 test('整份原型区分 Hash 路由，普通页和段落锚点不变', () => {

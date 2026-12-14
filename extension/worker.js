@@ -1,11 +1,12 @@
-import { blankPage, blankRegistry, inPrototype, observe, pageKey, pageUrl, personalProject, pinColors,
-  prototypeAt, scopesOverlap, setPinColor, sitePattern, snapshotKey, webAddress, workspaceFiles } from './model.js';
+import { inGroup, joinGroup, mergePage, migrateGroups, pageView, requireGroup, selectedGroup, tabGroupKey } from './groups.js';
+import { blankPage, blankRegistry, observe, pageKey, pageUrl, personalProject, pinColors,
+  setPinColor, sitePattern, snapshotKey, workspaceFiles } from './model.js';
 import { exportBackup, restoreBackup } from './backup.js';
 import { agentLink } from './agent-link.js';
 import { watchAgentTabs } from './agent-tabs.js';
 import { memoIndex, runMemo } from './memos.js';
 import { runTool } from './agent-tools.js';
-import { describePosition, discussion, discussionKey, expandPage, linkThread, numberPrototype,
+import { describePosition, discussion, discussionKey, expandPage, linkThread,
   removePosition, storedPage, threadPages } from './linked-threads.js';
 import { imageIds, isMessage, messageContent } from './message-images.js';
 import { updateSolutions } from './solutions.js';
@@ -44,61 +45,78 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
 
 async function registry() {
   const index = (await store.get('registry')).registry ?? blankRegistry();
-  for (const prototype of index.prototypes ?? []) {
-    if (prototype.lastThreadNumber === undefined) await numberPrototype(index, prototype, store);
+  if (!index.groupsVersion) {
+    // Do not load every HTML snapshot and attachment just to migrate ownership.
+    const memoKeys = [...index.routes.map(item => 'memos:page:' + item.id),
+      ...(index.prototypes ?? []).map(item => 'memos:prototype:' + item.id)];
+    const records = await store.get([...index.routes.map(item => pageKey(item.id)), ...memoKeys]);
+    const discussions = index.routes.flatMap(route => records[pageKey(route.id)].threads
+      .filter(thread => thread.positions).map(thread => discussionKey(thread.id)));
+    const drafts = memoKeys.flatMap(key => ['new', ...(records[key] ?? []).map(item => item.id)]
+      .flatMap(id => ['draft:' + key + ':' + id, 'images:draft:' + key + ':' + id]));
+    Object.assign(records, await store.get([...new Set(discussions), ...drafts]));
+    const changes = migrateGroups(index, records);
+    await store.set(changes);
+    // Retire the old memo keys only after the entire new registry is durable.
+    const old = [...memoKeys, ...drafts].filter(key => Object.hasOwn(records, key));
+    if (old.length) await store.remove(old);
   }
   return index;
 }
 
 function trackedSites(index) {
-  return [...new Set([...index.routes.map(route => sitePattern(route.url)),
-    ...(index.prototypes ?? []).map(prototype => sitePattern(prototype.scope))])];
+  return [...new Set(index.routes.map(route => sitePattern(route.url)))];
 }
 
-function pageLabels(route, index) {
-  const prototype = prototypeAt(index, route.url);
-  return {
-    title: route.title,
-    projectName: index.projects.find(p => p.id === route.projectId).name,
-    ...(prototype && { prototypeId: prototype.id, prototypeName: prototype.title })
-  };
+async function currentGroup(route, tabId) {
+  const key = tabGroupKey(tabId);
+  const requested = (await chrome.storage.session.get(key))[key];
+  return selectedGroup(route, requested);
 }
 
-async function getPage(route, index) {
+async function getPage(route, index, groupId) {
+  const group = requireGroup(index, route, groupId);
   const key = pageKey(route.id);
-  const page = (await store.get(key))[key];
+  const page = pageView((await store.get(key))[key], groupId);
   const keys = page.threads.filter(thread => thread.positions).map(thread => discussionKey(thread.id));
-  return { ...expandPage(page, keys.length ? await store.get(keys) : {}, index), ...pageLabels(route, index) };
+  return { ...expandPage(page, keys.length ? await store.get(keys) : {}, index),
+    title: route.title, projectName: group.name };
 }
 
 function chooseProject(index, { projectId, projectName }) {
   const existing = index.projects.find(item => item.id === projectId);
   if (existing) return existing;
-  if (projectId && projectId !== personalProject.id) throw new Error('项目已不存在，请重新打开设置。');
+  if (projectId && projectId !== personalProject.id) throw new Error('分组已不存在，请重新选择。');
   const name = projectId === personalProject.id ? personalProject.name : projectName?.trim();
-  if (!name) throw new Error('请输入项目名称。');
+  if (!name || name.length > 100) throw new Error('请输入 1 至 100 字的分组名称。');
+  if ((name === personalProject.name && projectId !== personalProject.id) || index.projects.some(item => item.name === name)) throw new Error('分组已存在，请直接选择。');
   const project = { id: projectId || crypto.randomUUID(), name };
   index.projects.push(project);
   return project;
 }
 
+async function pageRecord(page) {
+  const key = pageKey(page.id);
+  return mergePage((await store.get(key))[key], storedPage(page));
+}
+
 async function savePage(page, extra = {}) {
-  await store.set({ [pageKey(page.id)]: storedPage(page), ...extra });
+  await store.set({ [pageKey(page.id)]: await pageRecord(page), ...extra });
 }
 
 function affectedPages(page, thread) {
   return thread.locations?.map(item => item.pageId) ?? [page.id];
 }
 
-async function notify(index, pageIds, threadId, except, removed = []) {
+async function notify(index, groupId, pageIds, threadId, except, removed = []) {
   const routes = index.routes.filter(route => pageIds.includes(route.id));
-  const tabs = await chrome.tabs.query({ url: sitePattern(routes[0].url) });
+  const tabs = await chrome.tabs.query({ url: [...new Set(routes.map(item => sitePattern(item.url)))] });
   for (const tab of tabs) {
     if (tab.id === except) continue;
     const route = routes.find(route => pageUrl(tab.url, true) === route.url);
     if (route) void chrome.tabs.sendMessage(tab.id, {
       type: removed.includes(route.id) ? 'workspace:thread-deleted' : 'workspace:thread-changed',
-      pageId: route.id, url: route.url, threadId
+      pageId: route.id, url: route.url, threadId, groupId
     }).catch(() => {});
   }
 }
@@ -108,19 +126,19 @@ async function saveThread(index, page, thread, except, extra = {}) {
   await savePage(page, extra);
   // The Agent already delivers its update directly to the page being edited.
   const ids = affectedPages(page, thread).filter(id => except !== null || id !== page.id);
-  if (ids.length) await notify(index, ids, thread.id, except);
+  if (ids.length) await notify(index, page.groupId, ids, thread.id, except);
 }
 
 const linkKey = tabId => 'link:' + tabId;
 const jumpKey = tabId => 'jump:' + tabId;
-chrome.tabs.onRemoved.addListener(tabId => chrome.storage.session.remove([linkKey(tabId), jumpKey(tabId)]));
+chrome.tabs.onRemoved.addListener(tabId => chrome.storage.session.remove([linkKey(tabId), jumpKey(tabId), tabGroupKey(tabId)]));
 
-async function pendingLink(tabId, prototype, index) {
+async function pendingLink(tabId, groupId, index) {
   const key = linkKey(tabId);
   const link = (await chrome.storage.session.get(key))[key];
-  if (!link || link.prototypeId !== prototype?.id) return null;
-  const route = index.routes.find(route => route.id === link.sourceId && inPrototype(prototype.scope, route.url));
-  const source = route && await getPage(route, index);
+  if (!link || link.groupId !== groupId) return null;
+  const route = index.routes.find(route => route.id === link.sourceId && inGroup(route, groupId));
+  const source = route && await getPage(route, index, groupId);
   const thread = source?.threads.find(item => item.id === link.threadId);
   if (!thread) {
     await chrome.storage.session.remove(key);
@@ -134,21 +152,61 @@ function linkLabel(thread) {
   return { threadId: thread.id, number: thread.number, body: (first.edits?.at(-1) ?? first).body.slice(0, 120) || '［图片］' };
 }
 
-async function addRoute(index, { url, title, projectId, entryUrl }) {
-  const id = crypto.randomUUID();
-  const route = { id, url, title, projectId, ...(entryUrl && { entryUrl }) };
+function newRoute(index, url, title, groupId) {
+  const route = { id: crypto.randomUUID(), url, title, groupIds: [groupId] };
   index.routes.push(route);
-  await store.set({ registry: index, [pageKey(id)]: blankPage(id) });
   return route;
 }
 
-function routeTitle(url, prototype) {
-  const address = new URL(url);
-  if (address.hash) return address.hash.replace(/^#!?/, '').slice(0, 100);
-  const scope = new URL(prototype.scope);
-  const relative = address.pathname.startsWith(scope.pathname) ? address.pathname.slice(scope.pathname.length) : '';
-  const title = relative ? `/${relative}` : address.pathname;
-  return (title + (address.search === scope.search ? '' : address.search)).slice(0, 100);
+async function trackPage(index, url, title, groupId, tabId) {
+  const route = newRoute(index, url, title, groupId);
+  await store.set({ registry: index, [pageKey(route.id)]: blankPage(route.id) });
+  await selectGroup(tabId, groupId);
+}
+
+function tabTitle(tab, url) {
+  return (tab.title?.trim() || new URL(url).hostname).slice(0, 100);
+}
+
+async function groupTabs(index, groupId, windowId) {
+  const tabs = await chrome.tabs.query({ windowId });
+  const routes = new Map(index.routes.map(route => [route.url, route]));
+  const choices = new Map();
+  for (const tab of tabs) {
+    if (tab.incognito || tab.pendingUrl) continue;
+    const url = pageUrl(tab.url, true);
+    if (!url || new URL(url).hostname === 'chromewebstore.google.com') continue;
+    const route = routes.get(url);
+    if (route && inGroup(route, groupId)) continue;
+    if (!choices.has(url)) choices.set(url, { tabIds: [], url, title: tabTitle(tab, url) });
+    choices.get(url).tabIds.push(tab.id);
+  }
+  return choices;
+}
+
+async function addGroupTabs(index, groupId, choices, selected) {
+  // Bind consent to both the tab and its URL. Never save a page the user
+  // didn't see in the picker if a tab navigated or moved to another window.
+  const changes = { registry: index };
+  const added = [];
+  for (const { tabId, url } of selected) {
+    const choice = choices.get(url);
+    if (!choice?.tabIds.includes(tabId)) throw new Error('所选标签页已变化，请重新选择。');
+    choices.delete(url);
+    const route = index.routes.find(item => item.url === url);
+    if (route) joinGroup(route, groupId);
+    else {
+      const created = newRoute(index, url, choice.title, groupId);
+      changes[pageKey(created.id)] = blankPage(created.id);
+      added.push(choice);
+    }
+  }
+  await store.set(changes);
+  for (const { tabIds, url } of added) {
+    for (const tabId of tabIds) {
+      void chrome.tabs.sendMessage(tabId, { type: 'workspace:enrolled', url }).catch(() => {});
+    }
+  }
 }
 
 async function dispatch(message, sender) {
@@ -161,11 +219,10 @@ async function dispatch(message, sender) {
   if (!sender.tab || sender.frameId !== 0) throw new Error('无法确认当前页面。');
   // The frame's original document URL may survive History API navigation.
   const url = pageUrl(sender.tab.url, true);
-  const prototype = prototypeAt(index, url);
   if (!url || pageUrl(message.url, true) !== url) throw new Error('页面地址已切换，请重试。');
-  let route = index.routes.find(item => item.url === url);
+  const route = index.routes.find(item => item.url === url);
   if (message.type === 'prepare') {
-    if (!route && !prototype && !message.intent) return false;
+    if (!route && !message.intent) return false;
     await chrome.scripting.executeScript({
       target: { tabId: sender.tab.id, documentIds: [sender.documentId] }, files: workspaceFiles
     });
@@ -174,11 +231,9 @@ async function dispatch(message, sender) {
   if (message.type === 'page') {
     const documentUrl = pageUrl(message.documentUrl);
     const sameSite = documentUrl && new URL(documentUrl).origin === new URL(url).origin;
-    const sourceUrl = sameSite && (!prototype || inPrototype(prototype.scope, documentUrl)) ? documentUrl : pageUrl(url);
+    const sourceUrl = sameSite ? documentUrl : pageUrl(url);
     const entryUrl = sourceUrl !== pageUrl(url) ? sourceUrl : undefined;
-    if (!route && prototype) {
-      route = await addRoute(index, { url, title: routeTitle(url, prototype), projectId: prototype.projectId, entryUrl });
-    } else if (route && prototype && route.entryUrl !== entryUrl) {
+    if (route && route.entryUrl !== entryUrl) {
       if (entryUrl) route.entryUrl = entryUrl;
       else delete route.entryUrl;
       await store.set({ registry: index });
@@ -187,24 +242,56 @@ async function dispatch(message, sender) {
     const { markerStyle } = await store.get('markerStyle');
     const display = { sourceUrl, pinColors, markerStyle: markerStyle === 'numbers' ? 'numbers' : 'dots' };
     if (!route) return { ...blankPage(null), ...display };
-    const pending = prototype && await pendingLink(sender.tab.id, prototype, index);
+    const groupId = await currentGroup(route, sender.tab.id);
+    const pending = await pendingLink(sender.tab.id, groupId, index);
     const key = jumpKey(sender.tab.id);
-    const jump = prototype && (await chrome.storage.session.get(key))[key];
+    const jump = (await chrome.storage.session.get(key))[key];
     if (jump?.pageId === route.id) await chrome.storage.session.remove(key);
-    return { ...await getPage(route, index), ...display,
-      jump: jump?.prototypeId === prototype?.id ? jump : null,
+    return { ...await getPage(route, index, groupId), ...display,
+      jump: jump?.groupId === groupId ? jump : null,
       linking: pending ? linkLabel(pending.thread) : null };
   }
-  if (message.pageId === null && !prototype) {
+  if (!message.pageId && message.type === 'list-groups') {
+    return index.projects.filter(group => group.id !== personalProject.id).map(({ id, name }) => ({ id, name }));
+  }
+  if (!message.pageId && message.type === 'join-group') {
+    const group = chooseProject(index, message);
+    if (!route) return trackPage(index, url, tabTitle(sender.tab, url), group.id, sender.tab.id);
+    joinGroup(route, group.id);
+    await store.set({ registry: index });
+    return selectGroup(sender.tab.id, group.id);
+  }
+  if (message.pageId === null) {
     if (message.type === 'capture-region') return captureRegion(sender.tab, message.area);
     if (message.type === 'record' && message.kind === 'create') {
       return firstComment(index, route, url, sender.tab, message);
     }
   }
   if (!route || route.id !== message.pageId) throw new Error('页面链接已变更，请重新打开 DraftPins。');
+  const groupId = await currentGroup(route, sender.tab.id);
+  if (message.groupId !== groupId) throw new Error('当前分组已更改，请重新打开批注。');
+  if (message.type === 'list-groups') {
+    return index.projects.map(({ name, id }) => ({ id, name, joined: inGroup(route, id) }));
+  }
+  if (message.type === 'group-pages') {
+    const members = index.routes.filter(item => inGroup(item, groupId));
+    return members.map(item => ({ id: item.id, title: item.title, url: item.url,
+      document: item.documentGroupIds?.includes(groupId) }));
+  }
+  if (message.type === 'group-tabs' || message.type === 'add-group-tabs') {
+    if (groupId === personalProject.id) throw new Error('请先加入分组。');
+    const choices = await groupTabs(index, groupId, sender.tab.windowId);
+    if (message.type === 'group-tabs') {
+      return [...choices.values()].map(({ tabIds, url, title }) => ({ tabId: tabIds[0], url, title }));
+    }
+    return addGroupTabs(index, groupId, choices, message.tabs);
+  }
+  if (['switch-group', 'join-group', 'leave-group', 'edit-group', 'document-role'].includes(message.type)) {
+    return changeGroup(index, route, sender.tab.id, groupId, message);
+  }
   if (message.type === 'choose-report-pages') {
     // Keep the cross-site address list and attachments inside an extension page.
-    await chrome.tabs.create({ url: chrome.runtime.getURL('report-pages.html#' + route.id), windowId: sender.tab.windowId });
+    await chrome.tabs.create({ url: chrome.runtime.getURL('report-pages.html#' + route.id + ':' + groupId), windowId: sender.tab.windowId });
     return;
   }
   if (message.type === 'marker-style') {
@@ -219,59 +306,65 @@ async function dispatch(message, sender) {
     }
     return;
   }
-  if (message.type === 'memo-index') return memoIndex(index, route);
+  if (message.type === 'memo-index') return memoIndex(route, groupId);
   if (message.type === 'memo') return runMemo(index, route, message.action, message,
     { readImage, tabId: sender.tab.id });
-  if (message.type === 'prototype-threads') {
-    if (!prototype) throw new Error('当前页没有启用整个原型。');
-    const routes = index.routes.filter(item => inPrototype(prototype.scope, item.url));
-    return threadPages(index, routes, store);
+  if (message.type === 'group-threads') {
+    const routes = index.routes.filter(item => inGroup(item, groupId));
+    return threadPages(index, routes, store, groupId);
   }
   if (['visit-result', 'result-image', 'message-image'].includes(message.type)) {
     const local = message.type === 'message-image' && !message.targetId;
     const target = local ? route : index.routes.find(item => item.id === message.targetId);
-    if (!local && (!target || !prototype || !inPrototype(prototype.scope, target.url))) {
-      throw new Error('此页面不在当前原型内。');
+    if (!local && (!target || !inGroup(target, groupId))) {
+      throw new Error('此页面不在当前分组内。');
     }
     if (message.type === 'message-image') {
-      const owner = await getPage(target, index);
+      const owner = await getPage(target, index, groupId);
       const thread = owner.threads.find(item => item.id === message.threadId);
       if (!thread || !imageIds(thread.records).has(message.imageId)) throw new Error('此消息没有这张图片。');
       return readImage(message.imageId);
     }
-    if (message.type === 'result-image') return locationImage(await getPage(target, index), message.threadId);
+    if (message.type === 'result-image') return locationImage(await getPage(target, index, groupId), message.threadId);
     const tabs = await chrome.tabs.query({ url: sitePattern(target.url), windowId: sender.tab.windowId });
-    const open = tabs.find(tab => pageUrl(tab.url, true) === target.url);
+    let open;
+    for (const tab of tabs) {
+      if (pageUrl(tab.url, true) === target.url && await currentGroup(target, tab.id) === groupId) {
+        open = tab;
+        break;
+      }
+    }
     const tab = open ? await chrome.tabs.update(open.id, { active: true })
       : await chrome.tabs.create({ url: target.entryUrl || target.url, windowId: sender.tab.windowId });
+    if (!open) await chrome.storage.session.set({ [tabGroupKey(tab.id)]: groupId });
     if (message.threadId) {
-      const jump = { prototypeId: prototype.id, pageId: target.id, title: target.title, threadId: message.threadId };
+      const jump = { groupId, pageId: target.id, title: target.title, threadId: message.threadId };
       if (open) void chrome.tabs.sendMessage(tab.id, { type: 'workspace:jump', ...jump }).catch(() => {});
       else await chrome.storage.session.set({ [jumpKey(tab.id)]: jump });
     }
     return;
   }
   if (message.type === 'capture-region') return captureRegion(sender.tab, message.area);
-  const page = await getPage(route, index);
+  const page = await getPage(route, index, groupId);
   if (message.type === 'cancel-jump') return chrome.storage.session.remove(jumpKey(sender.tab.id));
   if (message.type === 'start-link' || message.type === 'cancel-link') {
-    if (!prototype) throw new Error('请先在整个原型里启用批注。');
+    if (groupId === personalProject.id) throw new Error('请先加入分组。');
     const key = linkKey(sender.tab.id);
     if (message.type === 'cancel-link') return chrome.storage.session.remove(key);
     const thread = page.threads.find(item => item.id === message.threadId);
     if (!thread) throw new Error('这条批注已不存在。');
-    await chrome.storage.session.set({ [key]: { prototypeId: prototype.id, sourceId: page.id, threadId: thread.id } });
+    await chrome.storage.session.set({ [tabGroupKey(sender.tab.id)]: groupId, [key]: { groupId, sourceId: page.id, threadId: thread.id } });
     return linkLabel(thread);
   }
   if (message.type === 'unlink') {
     const thread = page.threads.find(item => item.id === message.threadId);
-    if (!prototype || !(thread?.locations?.length > 1)) throw new Error('请至少保留一个批注位置。');
+    if (!(thread?.locations?.length > 1)) throw new Error('请至少保留一个批注位置。');
     const ids = affectedPages(page, thread);
     thread.locations = thread.locations.filter(item => item.pageId !== page.id);
     removePosition(page, thread.id);
     await savePage(page, { [discussionKey(thread.id)]: discussion(thread) });
     if (thread.attachmentId) await store.remove(attachmentKey(thread.attachmentId));
-    await notify(index, ids, thread.id, sender.tab.id, [page.id]);
+    await notify(index, page.groupId, ids, thread.id, sender.tab.id, [page.id]);
     return;
   }
   if (message.type === 'toolbar-position') {
@@ -308,7 +401,7 @@ async function dispatch(message, sender) {
     await savePage(page);
     for (const tab of await chrome.tabs.query({ url: sitePattern(url) })) {
       if (tab.id !== sender.tab.id) void chrome.tabs.sendMessage(tab.id, {
-        type: 'workspace:reviews', pageId: page.id, visits: changed
+        type: 'workspace:reviews', pageId: page.id, groupId, visits: changed
       }).catch(() => {});
     }
     return changed;
@@ -392,16 +485,22 @@ async function observeSource(page, { source, rendered }) {
 async function firstComment(index, route, url, tab, message) {
   const { source } = message;
   const extra = {};
+  const groupId = personalProject.id;
   let page;
+  const project = chooseProject(index, { projectId: groupId });
   if (route) {
-    page = await getPage(route, index);
+    if (!inGroup(route, groupId)) {
+      joinGroup(route, groupId);
+      extra.registry = index;
+    }
+    // A batch add in another tab must not redirect an existing personal draft.
+    if (await currentGroup(route, tab.id) !== groupId) await selectGroup(tab.id, groupId);
+    page = await getPage(route, index, groupId);
   } else {
-    const title = (tab.title?.trim() || new URL(url).hostname).slice(0, 100);
-    const project = chooseProject(index, { projectId: personalProject.id });
-    route = { id: crypto.randomUUID(), url, title, projectId: project.id };
-    index.routes.push(route);
+    const title = tabTitle(tab, url);
+    route = newRoute(index, url, title, groupId);
     extra.registry = index;
-    page = { ...blankPage(route.id), ...pageLabels(route, index) };
+    page = { ...blankPage(route.id), groupId, title, projectName: project.name };
   }
   const result = await observeSource(page, message);
   if (result.isNew) extra[snapshotKey(page.id, result.version)] = source;
@@ -418,17 +517,17 @@ async function deleteThread(index, page, thread, except, locationCount) {
   for (const saved of Object.values(updates)) {
     const local = saved.threads.find(item => item.id === thread.id);
     if (local.attachmentId) remove.push(attachmentKey(local.attachmentId));
-    if (!page.prototypeId) saved.lastThreadNumber = Math.max(saved.lastThreadNumber ?? 0, local.number);
+    if (page.groupId === personalProject.id) saved.lastThreadNumber = Math.max(saved.lastThreadNumber ?? 0, local.number);
     removePosition(saved, thread.id);
   }
   await store.set(updates);
   if (remove.length) await store.remove(remove);
-  await notify(index, ids, thread.id, except, ids);
+  await notify(index, page.groupId, ids, thread.id, except, ids);
   return null;
 }
 
 async function recordMessage(page, message, index, tabId, agentId, extra = {}) {
-  const prototype = index.prototypes?.find(item => item.id === page.prototypeId);
+  const { groupId } = page;
   const { kind, anchor, threadId } = message;
   if (!['create', 'add', 'correct', 'verify', 'move', 'edit', 'link'].includes(kind)) throw new Error('无法保存这条批注。');
   if (['create', 'move', 'link'].includes(kind) && !['element', 'quote', 'area'].includes(anchor?.kind)) {
@@ -443,17 +542,22 @@ async function recordMessage(page, message, index, tabId, agentId, extra = {}) {
   if (anchor) record.anchor = anchor;
   let thread;
   if (kind === 'create') {
-    const number = prototype ? ++prototype.lastThreadNumber :
-      Math.max(page.lastThreadNumber ?? 0, page.threads.at(-1)?.number ?? 0) + 1;
-    if (prototype) extra.registry = index;
-    thread = { id: crypto.randomUUID(), number, records: [record] };
+    const group = index.projects.find(item => item.id === groupId);
+    let number;
+    if (groupId === personalProject.id) {
+      number = Math.max(page.lastThreadNumber ?? 0, page.threads.at(-1)?.number ?? 0) + 1;
+    } else {
+      number = group.lastThreadNumber = (group.lastThreadNumber ?? 0) + 1;
+      extra.registry = index;
+    }
+    thread = { id: crypto.randomUUID(), groupId, number, records: [record] };
     page.threads.push(thread);
   } else if (kind === 'link') {
-    const pending = prototype && await pendingLink(tabId, prototype, index);
+    const pending = groupId !== personalProject.id && await pendingLink(tabId, groupId, index);
     if (!pending || pending.thread.id !== threadId) throw new Error('关联已结束，请从原批注重新开始。');
     if (page.threads.some(item => item.id === threadId)) throw new Error('本页已有这条批注，可直接重新选位置。');
     thread = linkThread(pending.source, page, pending.thread, record);
-    extra[pageKey(pending.source.id)] = storedPage(pending.source);
+    extra[pageKey(pending.source.id)] = await pageRecord(pending.source);
   } else {
     thread = page.threads.find(item => item.id === threadId);
     if (!thread) throw new Error('找不到这条批注。');
@@ -521,6 +625,54 @@ async function readImage(id) {
   return image;
 }
 
+async function selectGroup(tabId, id) {
+  if (!Number.isInteger(tabId)) return;
+  await chrome.storage.session.set({ [tabGroupKey(tabId)]: id });
+  await chrome.storage.session.remove([jumpKey(tabId), linkKey(tabId)]);
+}
+
+async function changeGroup(index, route, tabId, groupId, message) {
+  const current = requireGroup(index, route, groupId);
+  let next = current;
+  if (message.type === 'switch-group') {
+    next = requireGroup(index, route, message.targetGroupId);
+  } else if (message.type === 'join-group') {
+    next = chooseProject(index, message);
+    joinGroup(route, next.id);
+  } else if (message.type === 'leave-group') {
+    if (groupId === personalProject.id) throw new Error('未分组页面不能移除。');
+    const page = await getPage(route, index, groupId);
+    if (page.threads.some(t => t.locations?.length > 1)) {
+      throw new Error('本页仍有跨页批注，请先取消关联，再移出分组。');
+    }
+    route.groupIds = route.groupIds.filter(id => id !== groupId);
+    (route.detachedGroupIds ??= []).push(groupId);
+    if (!route.groupIds.length) joinGroup(route, chooseProject(index, { projectId: personalProject.id }).id);
+    next = requireGroup(index, route, route.groupIds[0]);
+  } else if (message.type === 'edit-group') {
+    const name = message.name.trim();
+    if (!name || name.length > 100 || groupId === personalProject.id) throw new Error('请输入 1 至 100 字的分组名称。');
+    if (name === personalProject.name || index.projects.some(g => g !== current && g.name === name)) throw new Error('分组名称已存在。');
+    current.name = name;
+  } else if (message.type === 'document-role') {
+    const ids = new Set(route.documentGroupIds);
+    if (message.document) ids.add(groupId);
+    else ids.delete(groupId);
+    route.documentGroupIds = [...ids];
+  }
+  if (message.type !== 'switch-group') await store.set({ registry: index });
+  if (next !== current) await selectGroup(tabId, next.id);
+  if (message.type === 'leave-group' || message.type === 'edit-group') {
+    for (const tab of await chrome.tabs.query({ url: trackedSites(index) })) {
+      if (tab.id !== tabId) void chrome.tabs.sendMessage(tab.id, {
+        type: 'workspace:group-change', groupId,
+        pageId: message.type === 'leave-group' ? route.id : undefined
+      }).catch(() => {});
+    }
+  }
+  return next.id;
+}
+
 async function handlePopup(message, index) {
   if (message.type === 'export') return exportBackup(await store.get(null));
   if (message.type === 'import') {
@@ -532,57 +684,36 @@ async function handlePopup(message, index) {
     return records.registry.routes.length;
   }
   const url = pageUrl(message.url, true);
-  const prototype = prototypeAt(index, url);
   const route = index.routes.find(item => item.url === url);
   if (message.type === 'setup') return {
     projects: index.projects,
-    routes: index.routes.filter(item => !prototypeAt(index, item.url)),
+    routes: index.routes,
     route: route ?? null,
-    prototype: prototype ?? null
+    groupId: route ? await currentGroup(route, message.tabId) : null
   };
   if (!url) throw new Error('请打开一个 HTTP 或 HTTPS 网页。');
-  if (message.type === 'track-prototype') {
-    if (prototype) return;
-    const scope = webAddress(message.scope?.trim());
-    if (!scope || scope.hash || !inPrototype(scope.href, url)) {
-      throw new Error('范围必须在同一个网站，并包含当前页面。请去掉网址里的 # 和后面的内容。');
-    }
-    if (index.prototypes?.some(item => scopesOverlap(item.scope, scope.href))) {
-      throw new Error('这个范围和已启用的原型有重叠，请缩小范围。');
-    }
-    const title = message.title?.trim();
-    if (!title) throw new Error('请输入原型名称。');
-    const projectId = route?.projectId ?? chooseProject(index, message).id;
-    index.prototypes ??= [];
-    index.prototypes.push({ id: crypto.randomUUID(), scope: scope.href, title, projectId });
-    // A single page at the exact entry keeps its existing id and snapshots.
-    if (!route) {
-      await addRoute(index, { url, title, projectId });
-    } else {
-      await store.set({ registry: index });
-    }
-    return;
-  }
   if (message.type === 'update-page') {
     if (!route || route.id !== message.pageId) throw new Error('当前页面的链接已变更，请重新打开设置。');
     const title = message.title?.trim();
     if (!title) throw new Error('请输入页面名称。');
     route.title = title;
-    route.projectId = chooseProject(index, message).id;
+    const group = chooseProject(index, message);
+    joinGroup(route, group.id);
     await store.set({ registry: index });
-    return { route, ...pageLabels(route, index) };
+    await selectGroup(message.tabId, group.id);
+    return { route, groupId: group.id, title, projectName: group.name };
   }
   if (message.type === 'track') {
-    if (route || prototype) return;
+    if (route) return;
     const title = message.title?.trim();
     const previous = message.previousId ? index.routes.find(item => item.id === message.previousId) : null;
     if (message.previousId && !previous) throw new Error('找不到选中的旧页面。');
-    if (previous && prototypeAt(index, previous.url)) throw new Error('原型范围内的页面不能单独更换链接。');
     if (!previous && !title) throw new Error('请输入页面名称。');
     const project = previous ? null : chooseProject(index, message);
     if (previous) {
       const oldUrl = previous.url;
       previous.url = url;
+      delete previous.entryUrl;
       await store.set({ registry: index });
       const tabs = await chrome.tabs.query({ url: sitePattern(oldUrl) });
       for (const tab of tabs) {
@@ -591,7 +722,7 @@ async function handlePopup(message, index) {
         }
       }
     } else {
-      await addRoute(index, { url, title, projectId: project.id });
+      await trackPage(index, url, title, project.id, message.tabId);
     }
     return;
   }

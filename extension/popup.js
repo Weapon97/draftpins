@@ -1,4 +1,4 @@
-import { inPrototype, pageUrl, personalProject, suggestScope, webAddress } from './model.js';
+import { pageUrl, personalProject } from './model.js';
 import { exportBackup } from './backup.js';
 
 const $ = id => document.getElementById(id);
@@ -6,8 +6,6 @@ const status = $('status');
 const form = $('setup');
 const project = $('project');
 const setting = $('settings');
-const prototypeSettings = $('prototype-settings');
-const scopeInput = $('prototype-scope');
 const replacement = $('replacement');
 const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
 const url = pageUrl(tab?.url, true);
@@ -16,6 +14,7 @@ const defaultTitle = (tab?.title?.trim() || address?.hostname || '').slice(0, 10
 let isTracked = false;
 let trackedPageId;
 let busy = false;
+let joined = [], currentGroup;
 
 function showStatus(text = '', error = false) {
   status.textContent = text;
@@ -23,7 +22,7 @@ function showStatus(text = '', error = false) {
 }
 
 async function send(message) {
-  const response = await chrome.runtime.sendMessage({ url, ...message });
+  const response = await chrome.runtime.sendMessage({ url, tabId: tab?.id, ...message });
   if (response.error) throw new Error(response.error);
   return response.data;
 }
@@ -31,6 +30,10 @@ async function send(message) {
 function updatePageSettings() {
   const creatingProject = !project.value;
   $('project-name-label').hidden = !creatingProject;
+  let action = isTracked ? '保存' : '保存页面';
+  if (creatingProject) action = '创建并加入';
+  else if (project.value !== currentGroup) action = joined.includes(project.value) ? '切换分组' : '加入分组';
+  $('save').textContent = action;
   if (!isTracked) showPage($('title').value.trim() || defaultTitle);
 }
 
@@ -48,7 +51,7 @@ async function openWorkspace(intent) {
   window.close();
 }
 
-async function launch(button, route = {}, action = isTracked ? null : 'track') {
+async function launch(button, route = {}) {
   if (busy) return;
   busy = true;
   button.disabled = true;
@@ -56,35 +59,15 @@ async function launch(button, route = {}, action = isTracked ? null : 'track') {
   button.textContent = '正在打开…';
   showStatus();
   try {
-    if (action) await send({ type: action, ...route });
+    if (!isTracked) await send({ type: 'track', ...route });
     isTracked = true;
-    await openWorkspace(button.id === 'track' ? 'write' : 'view');
+    await openWorkspace(button.id === 'track' ? 'toolbar' : 'view');
   } catch (error) {
     showStatus(error.message, true);
     button.textContent = label;
     button.disabled = false;
     busy = false;
   }
-}
-
-function describeScope() {
-  const scope = webAddress(scopeInput.value.trim());
-  const valid = scope && !scope.hash && inPrototype(scope.href, url);
-  $('track-prototype').disabled = !valid;
-  $('scope-examples').hidden = !valid;
-  const example = $('scope-example'), hint = $('scope-hint');
-  if (!valid) {
-    $('scope-rule').textContent = '请输入同一网站的网址或上级目录，并包含当前页。';
-    example.textContent = hint.textContent = '';
-    return;
-  }
-  const directory = scope.pathname !== '/' && scope.pathname.endsWith('/');
-  $('scope-rule').textContent = directory ? '合并这个目录下的页面' : '将这个页面及其菜单作为同一原型';
-  example.textContent = scope.host + scope.pathname + scope.search;
-  $('included-url').textContent = directory ? scope.pathname + 'orders.html' + scope.search
-    : scope.pathname + scope.search + '#/orders';
-  $('excluded-url').textContent = scope.pathname === '/' ? '/other.html' : '/';
-  hint.textContent = (scope.search ? '网址须保留上面列出的参数。' : '') + '原型内统一编号，批注可关联到其他页面。';
 }
 
 form.addEventListener('submit', event => {
@@ -104,7 +87,7 @@ form.addEventListener('submit', event => {
   }
   const settings = { title, projectId: project.value, projectName };
   if (isTracked) saveSettings(settings);
-  else launch($('track'), settings);
+  else launch(event.submitter ?? $('track'), settings);
 });
 
 async function saveSettings(settings) {
@@ -115,14 +98,16 @@ async function saveSettings(settings) {
   save.textContent = '正在保存…';
   showStatus();
   try {
-    const { route, title, projectName } = await send({ type: 'update-page', pageId: trackedPageId, ...settings });
-    if (![...project.options].some(option => option.value === route.projectId)) {
-      project.add(new Option(projectName, route.projectId), project.options.length - 1);
+    const { route, title, groupId, projectName } = await send({ type: 'update-page', pageId: trackedPageId, ...settings });
+    if (![...project.options].some(option => option.value === groupId)) {
+      project.add(new Option(projectName, groupId), project.options.length - 1);
     }
-    project.value = route.projectId;
+    joined = route.groupIds;
+    currentGroup = groupId;
+    $('group-name').textContent = projectName;
+    project.value = groupId;
     $('title').value = title;
     $('project-name').value = '';
-    updatePageSettings();
     showPage(title);
     setting.open = false;
     showStatus('已保存页面设置');
@@ -134,7 +119,7 @@ async function saveSettings(settings) {
     showStatus(error.message, true);
   } finally {
     save.disabled = false;
-    save.textContent = '保存';
+    updatePageSettings();
     busy = false;
   }
 }
@@ -143,27 +128,12 @@ $('replace-form').addEventListener('submit', event => {
   event.preventDefault();
   launch($('replace'), { previousId: $('previous').value });
 });
-$('prototype-form').addEventListener('submit', event => {
-  event.preventDefault();
-  const projectName = $('project-name').value.trim();
-  if (!isTracked && !project.value && !projectName) {
-    setting.open = true;
-    showStatus('请输入新分组的名称。', true);
-    $('project-name').focus();
-    return;
-  }
-  launch($('track-prototype'), {
-    scope: scopeInput.value, title: $('title').value.trim() || defaultTitle,
-    projectId: project.value, projectName
-  }, 'track-prototype');
-});
-const disclosures = [setting, prototypeSettings, replacement, $('agent')];
+const disclosures = [setting, replacement, $('agent')];
 for (const section of disclosures) {
   section.addEventListener('toggle', () => {
     if (section.open) for (const other of disclosures) if (other !== section) other.open = false;
   });
 }
-scopeInput.addEventListener('input', describeScope);
 $('track').addEventListener('click', () => { if (isTracked) launch($('track')); });
 $('open').addEventListener('click', () => launch($('open')));
 project.addEventListener('change', updatePageSettings);
@@ -311,36 +281,28 @@ try {
     showStatus('请在普通窗口中打开要批注的网页。');
   } else {
     const state = await send({ type: 'setup' });
-    isTracked = Boolean(state.route || state.prototype);
+    isTracked = Boolean(state.route);
     trackedPageId = state.route?.id;
     $('page').hidden = false;
     $('tracked').hidden = !isTracked;
     $('open').hidden = !isTracked;
     if (isTracked) $('track').type = 'button';
-    $('save').hidden = !state.route;
-    setting.hidden = isTracked && !state.route;
-    form.hidden = false;
+    setting.hidden = false;
+    currentGroup = state.groupId ?? personalProject.id;
+    joined = state.route?.groupIds ?? [];
+    $('group-name').textContent = state.projects.find(item => item.id === currentGroup)?.name ?? personalProject.name;
     $('title').value = state.route?.title ?? defaultTitle;
-    project.add(new Option(personalProject.name, personalProject.id));
+    if (!state.route || joined.includes(personalProject.id)) project.add(new Option(personalProject.name, personalProject.id));
     for (const item of state.projects) {
       if (item.id !== personalProject.id) project.add(new Option(item.name, item.id));
     }
     project.add(new Option('新建分组…', ''));
-    prototypeSettings.hidden = false;
-    scopeInput.value = state.prototype?.scope ?? suggestScope(url);
-    describeScope();
-    if (state.prototype) {
-      $('scope-summary').textContent = '查看原型范围';
-      $('adjust-scope').hidden = $('track-prototype').hidden = true;
-    }
+    project.value = currentGroup;
     if (state.route) {
-      project.value = state.route.projectId;
       showPage(state.route.title);
-    } else if (state.prototype) {
-      showPage(defaultTitle);
     } else {
       for (const item of state.routes) {
-        const owner = state.projects.find(entry => entry.id === item.projectId);
+        const owner = state.projects.find(entry => entry.id === item.groupIds[0]);
         $('previous').add(new Option(`${owner.name} / ${item.title}`, item.id));
       }
       replacement.hidden = state.routes.length === 0;

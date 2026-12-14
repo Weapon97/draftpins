@@ -1,30 +1,16 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { runTool } from '../extension/agent-tools.js';
-import { numberPrototype, linkThread, discussion, expandPage, storedPage } from '../extension/linked-threads.js';
+import { linkThread, discussion, expandPage, storedPage } from '../extension/linked-threads.js';
 
 const routes = ['orders', 'finance'].map(id => ({
-  id, title: id, url: 'https://demo.example/draft/' + id, projectId: 'team'
+  id, title: id, url: 'https://demo.example/draft/' + id, groupIds: ['team']
 }));
 
-test('已有原型的重号在最大已发编号之后重新分配', async () => {
-  const prototype = { scope: 'https://demo.example/draft/' };
-  const index = { routes, prototypes: [prototype] };
-  const data = {
-    'page:orders': { id: 'orders', threads: [{ number: 1 }], lastThreadNumber: 5 },
-    'page:finance': { id: 'finance', threads: [{ number: 1 }, { number: 2 }] }
-  };
-  await numberPrototype(index, prototype, {
-    get: async keys => Object.fromEntries(keys.map(key => [key, structuredClone(data[key])])),
-    set: async changes => Object.assign(data, changes)
-  });
-  assert.equal(data.registry.prototypes[0].lastThreadNumber, 6);
-  assert.deepEqual(data['page:finance'].threads.map(t => t.number), [6, 2]);
-  assert.equal(data['page:orders'].threads[0].number, 1);
-});
+const projects = [{ id: 'team', name: '团队' }];
 
 test('MCP 跨页搜索按对话去重，单页授权只返回本页位置和附图', async () => {
-  const index = { routes };
+  const index = { routes, projects };
   const thread = { id: 'rule', number: 1, attachmentId: 'orders-photo',
     records: [{ kind: 'create', body: '先校验', at: '2026-12-01', version: 3, anchor: { description: '提交订单' } }] };
   const [source, target] = routes.map(route => ({ ...route, visits: [], threads: [] }));
@@ -53,7 +39,7 @@ test('MCP 删除不能越过人工编辑、关联位置或解决记录', async (
   const thread = { id: 'rule', number: 1, records: [first] };
   const page = { ...routes[0], visits: [{ to: 3 }], threads: [thread] };
   const tools = { getPage: async () => page };
-  const remove = () => runTool(grant, 'delete_comment', args, { routes }, tools);
+  const remove = () => runTool(grant, 'delete_comment', args, { routes, projects }, tools);
   for (const change of [
     { records: [{ ...first, edits: [{ body: '已人工调整' }] }] },
     { pinColor: 'red' }, // Older versions only allowed users to set a color.

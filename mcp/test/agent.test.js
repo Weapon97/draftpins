@@ -237,10 +237,10 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
   client = second;
   const other = (await request({ type: 'setup', url })).routes.find(route => route.id !== pageId);
   const activeTab = () => worker.evaluate(async () => (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0].id);
-  async function openTab(address) {
+  async function openTab(address, groupId) {
     const original = await activeTab();
     const [opened, { tabId }] = await Promise.all([
-      browser.waitForEvent('page'), read('open_tab', { url: address })
+      browser.waitForEvent('page'), read('open_tab', { url: address, groupId })
     ]);
     await opened.waitForURL(address);
     assert.equal(await activeTab(), original);
@@ -573,8 +573,32 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
   assert.equal(userMemo.author, 'user');
   assert.equal(userMemo.body, data.body);
   await popup.bringToFront();
-  await request({ type: 'track-prototype', url, scope: url + '/', title: '订单' });
-  const wide = { pageId, scope: 'prototype' };
+  const { groupId } = await request({ type: 'update-page', url, pageId, title: '订单详情', projectName: '订单' });
+  await request({ type: 'update-page', url: other.url, pageId: other.id, title: other.title, projectId: groupId });
+  await denied('open_tab', { groupId, url: url + '/unregistered' }, /不在指定分组/);
+  const wide = { pageId, groupId, scope: 'group' };
+  await denied('get_comment', ref, /groupId/);
+  ref.groupId = memo.groupId = 'personal';
+  assert.equal((await read('list_pages', { groupId })).items.length, 2);
+  assert.deepEqual((await read('list_comments', { pageId, groupId })).items, []);
+  const grouped = await openTab(url, groupId);
+  await grouped.opened.waitForSelector('html > [popover]:popover-open', { state: 'attached' });
+  const instance = { pageId, groupId, tabId: grouped.tabId };
+  await denied('inspect_page', { ...instance, groupId: 'personal' }, /不匹配/);
+  await denied('close_tab', { tabId: grouped.tabId, groupId: 'personal' }, /只能关闭/);
+  const targetB = await read('list_targets', { ...instance, query: '退款' }, third);
+  const [otherGroup, firstGroup] = await Promise.all([
+    read('create_comment', { ...instance, version, targetId: targetB.items[0].targetId, color: 'yellow', body: '仅订单组' }, third),
+    read('get_comment', ref)
+  ]);
+  assert.equal(otherGroup.number, firstGroup.number);
+  assert.equal(otherGroup.groupId, groupId);
+  assert.equal(firstGroup.color, 'red');
+  const sameNumber = { groupId, pageId, number: otherGroup.number };
+  assert.equal((await read('get_comment', sameNumber)).color, 'yellow');
+  assert.equal((await read('search_comments', { query: '仅订单组', groupId: 'personal' })).items.length, 0);
+  assert.equal((await read('search_comments', { query: '仅订单组', groupId })).items.length, 1);
+  assert.ok((await read('close_tab', { tabId: grouped.tabId, groupId }, third)).closed);
   const shared = await read('create_memo', { ...wide, title: '通用规则' });
   assert.equal((await read('list_memos', { ...wide, pageId: other.id })).items[0].memoId, shared.memoId);
   assert.equal((await read('get_memo', memo)).pinned, true);
@@ -591,7 +615,7 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
 
   const all = await read('list_projects', {}, third);
   assert.equal(all.scope, 'all');
-  assert.equal(all.projects.length, 2);
+  assert.equal(all.projects.length, 3);
   assert.ok(all.background && all.live && all.write && all.screenshots && all.messageImages);
   assert.ok(all.deleteOwnMemos);
   assert.equal((await read('list_memos', wide)).items[0].memoId, shared.memoId);
@@ -608,13 +632,18 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
   await popup.bringToFront();
   await popup.locator('#agent > summary').click();
   await popup.getByText('已连接', { exact: true }).waitFor();
-  assert.equal((await read('list_pages')).items.length, 3);
-  // The newly discovered prototype route isn't registered until the content
-  // script loads. The requested hash route must survive the round trip.
-  const child = await openTab(url + '/new#/confirm');
+  assert.equal((await read('list_pages')).items.length, 6);
+  // Opening a URL, even under an existing group's path, never enrolls it.
+  const childUrl = url + '/new#/confirm';
+  const child = await openTab(childUrl);
+  await child.opened.waitForSelector('html > [popover]:popover-open', { state: 'attached' });
+  assert.deepEqual((await read('list_pages', { tabId: child.tabId })).items, []);
+  await request({ type: 'track', url: childUrl, projectId: groupId, title: '确认订单' });
+  await child.opened.reload();
   await child.opened.waitForSelector('html > [popover]:popover-open', { state: 'attached' });
   const [discovered] = (await read('list_pages', { tabId: child.tabId })).items;
-  assert.equal(discovered.title, '/confirm');
+  assert.equal(discovered.url, childUrl);
+  assert.equal(discovered.title, '确认订单');
   assert.equal(discovered.tabState, 'background');
   await worker.evaluate(async id => {
     await chrome.tabs.update(id, { pinned: true });
@@ -622,6 +651,7 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
   }, child.tabId);
   await denied('close_tab', { tabId: child.tabId }, /接手/);
   await child.opened.close();
+  await request({ type: 'track', url: url + '/billing', projectId: groupId, title: '计费规则' });
   await exerciseBilling({ browser, openTab, url, read, denied, activeTab, popup, third });
 
   // Reload with a legacy identity while both stdio processes stay alive.

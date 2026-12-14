@@ -15,6 +15,7 @@ export function pageUrl(value, keepHashRoute = false) {
   return url.href;
 }
 
+// Only used to interpret the prototype rules in older data and backups.
 function pathWithin(path, base) {
   // A bare origin is a page, never permission to track the entire site.
   if (base === '/' || !base.endsWith('/')) return path === base;
@@ -43,12 +44,6 @@ export function prototypeAt(index, url) {
   return index.prototypes?.find(item => inPrototype(item.scope, url));
 }
 
-export function suggestScope(value) {
-  const url = new URL(pageUrl(value));
-  if (!url.pathname.endsWith('/') && !url.pathname.split('/').at(-1).includes('.')) url.pathname += '/';
-  return url.href;
-}
-
 export function sitePattern(url) {
   const { protocol, hostname } = new URL(url);
   return `${protocol}//${hostname}/*`;
@@ -56,8 +51,8 @@ export function sitePattern(url) {
 
 export const snapshotKey = (id, version) => `snapshot:${id}:${version}`;
 export const pageKey = id => `page:${id}`;
-export const workspaceFiles = ['semantics.js', 'anchors.js', 'interaction.js', 'inspection.js', 'review.js', 'diff.js', 'style.js', 'share.js', 'report.js', 'sticky-notes.js', 'memo-panel.js', 'workspace.js'];
-export const personalProject = { id: 'personal', name: '我的页面' };
+export const workspaceFiles = ['semantics.js', 'anchors.js', 'interaction.js', 'inspection.js', 'review.js', 'diff.js', 'style.js', 'share.js', 'report.js', 'sticky-notes.js', 'memo-panel.js', 'group-panel.js', 'workspace.js'];
+export const personalProject = { id: 'personal', name: '未分组' };
 export const pinColors = [
   { id: 'blue', label: '蓝色', value: '#1456f0' },
   { id: 'green', label: '绿色', value: '#16734c' },
@@ -96,5 +91,5 @@ export function observe(page, digest, at) {
   return { version: to, transition, isNew };
 }
 
-export const blankRegistry = () => ({ projects: [], routes: [] });
+export const blankRegistry = () => ({ groupsVersion: 2, projects: [], routes: [] });
 export const blankPage = id => ({ id, versions: [], visits: [], threads: [] });
