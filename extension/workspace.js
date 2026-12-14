@@ -1873,6 +1873,38 @@
       if (id) tint(option, id);
       colors.append(option);
     }
+    const tools = el('div', 'list-tools');
+    const download = button('导出评审单', exportReport, 'export-report');
+    download.prepend(iconFor('M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5'));
+    tools.append(colors, download);
+    const exportError = el('p', 'meta');
+    exportError.setAttribute('role', 'alert');
+    exportError.hidden = true;
+    let reportRows = [];
+    function setReportRows(rows) {
+      reportRows = rows;
+      download.disabled = !rows.length || download.hasAttribute('aria-busy');
+      download.title = rows.length ? `导出列表中的 ${rows.length} 条批注` : '没有可导出的批注';
+    }
+    async function exportReport() {
+      exportError.hidden = true;
+      download.disabled = true;
+      download.setAttribute('aria-busy', 'true');
+      download.lastChild.textContent = '正在导出…';
+      const title = wideSearch ? page.prototypeName : page.title;
+      try {
+        const report = await globalThis.prototypeNotesReport(title, clock(new Date()), reportRows, reportThread);
+        const name = title.replace(/[\\/:*?"<>|]/g, '-').slice(0, 60);
+        downloadFile(report, `DraftPins-${name}-评审单.html`);
+      } catch (error) {
+        exportError.hidden = false;
+        exportError.textContent = '评审单导出失败：' + error.message;
+      } finally {
+        download.removeAttribute('aria-busy');
+        download.lastChild.textContent = '导出评审单';
+        download.disabled = !reportRows.length;
+      }
+    }
     const scopes = el('div', 'search-scopes');
     const nearby = button(modal ? '当前弹窗' : '本页', () => switchScope(false));
     const whole = button('整个原型', () => switchScope(true));
@@ -1932,6 +1964,7 @@
       list.hidden = wideSearch;
       results.hidden = !wideSearch;
       if (wideSearch) {
+        setReportRows([]);
         feedback.textContent = '正在搜索…';
         results.replaceChildren();
         try {
@@ -1940,6 +1973,7 @@
           if (revisionNow !== revision || !field.isConnected) return;
           const found = prototypeHits(pages, term);
           for (const hit of found) results.append(resultRow(hit, term));
+          setReportRows(found);
           feedback.textContent = found.length ? `找到 ${found.length} 条批注` : '整个原型里没有匹配的批注。';
           if (resultScroll) { content.scrollTop = resultScroll; resultScroll = 0; }
         } catch (error) {
@@ -1949,7 +1983,7 @@
         return;
       }
       const byNumber = /^#(\d+)$/.exec(term);
-      let count = 0;
+      const visible = [];
       for (const { row, terms, replies, snippet, copy, thread } of entries) {
         const direct = byNumber ? thread.number === Number(byNumber[1]) : terms.some(value => value.includes(term));
         const reply = !direct && !byNumber && replies.find(record => excerpt(record).toLowerCase().includes(term));
@@ -1965,8 +1999,10 @@
           snippet.textContent = '回复：' + excerpt(reply);
           copy.append(snippet);
         } else snippet.remove();
-        if (!row.hidden) count++;
+        if (!row.hidden) visible.push({ thread });
       }
+      setReportRows(visible);
+      const count = visible.length;
       feedback.textContent = count ? `找到 ${count} 条批注` : filterColor
         ? '没找到匹配的批注，试试其他颜色。' : '没找到匹配的批注，试试其他关键词。';
       if (!filtering && threads.length && !count) {
@@ -1975,7 +2011,7 @@
       }
     }
     field.addEventListener('input', filter);
-    content.append(search, states, colors, scopes, feedback, empty, list, results);
+    content.append(search, states, tools, exportError, scopes, feedback, empty, list, results);
     filter();
   }
 
@@ -2002,9 +2038,13 @@
           [placed, '位置', placed.anchor.description], [placed, '位置', placed.anchor.layer?.title]];
         const match = byNumber ? Number(byNumber[1]) === thread.number && candidates[0]
           : candidates.find(([, , value]) => value?.toLowerCase().includes(term));
-        if (match && (!hits.has(thread.id) || owner.id === page.id)) {
+        if (!match) continue;
+        // Keep one search result, but preserve each matching page's own screenshot for export.
+        const places = hits.get(thread.id)?.places ?? [];
+        places.push({ owner, thread });
+        if (places.length === 1 || owner.id === page.id) {
           const [record, kind, text] = match;
-          hits.set(thread.id, { owner, thread, record, kind, text });
+          hits.set(thread.id, { owner, thread, record, kind, text, places });
         }
       }
     }
@@ -2516,7 +2556,7 @@
     return day + ' ' + shortTime.format(date);
   }
 
-  async function threadImage(thread, owner, mode) {
+  async function shareThread(thread, owner, mode) {
     const first = firstMessage(thread);
     const entries = mode === 'thread' ? messagesOf(thread) : [first];
     const messages = entries.map(item => {
@@ -2528,7 +2568,7 @@
         quote: mode === 'thread' && item.quote && excerpt(quotedMessage(thread, item.quote) ?? { body: '引用的消息已删除' })
       };
     });
-    return globalThis.prototypeNotesImage({
+    return {
       loadImage: id => readMessageImage(thread.id, id, owner?.id),
       mode, title: resultPath(owner ?? page, thread), number: thread.number, color: markColor(thread.pinColor).value,
       location: listLocation(placement(thread).anchor), messages,
@@ -2538,7 +2578,32 @@
         caption: mode === 'thread' || latest(first).version !== origin(thread).version || placement(thread) !== origin(thread)
           ? '原位置截图  ·  ' + versionLabel(origin(thread).version) : ''
       }
-    });
+    };
+  }
+
+  async function threadImage(thread, owner, mode) {
+    return globalThis.prototypeNotesImage(await shareThread(thread, owner, mode));
+  }
+
+  async function reportThread({ thread, owner, places = [] }) {
+    const entry = await shareThread(thread, owner, 'thread');
+    const photos = entry.photo ? [entry.photo] : [];
+    for (const place of places) {
+      if (place.thread === thread || !place.thread.attachmentId) continue;
+      photos.push({
+        data: await readPhoto(place.thread, place.owner.id),
+        caption: resultPath(place.owner, place.thread) + ' · 原位置截图 · ' + versionLabel(origin(place.thread).version)
+      });
+    }
+    return { ...entry, photos, state: solutionStatus(thread), solutions: thread.solutions ?? [] };
+  }
+
+  function downloadFile(blob, filename) {
+    const link = el('a');
+    link.download = filename;
+    link.href = URL.createObjectURL(blob);
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 10000);
   }
 
   function copyImageButton(thread, owner) {
@@ -2592,13 +2657,7 @@
         try {
           const blob = await png;
           feedback.textContent = '浏览器不允许复制图片。';
-          feedback.append(button('下载 PNG', () => {
-            const link = el('a');
-            link.download = 'DraftPins-' + thread.number + '.png';
-            link.href = URL.createObjectURL(blob);
-            link.click();
-            setTimeout(() => URL.revokeObjectURL(link.href), 10000);
-          }, 'link'));
+          feedback.append(button('下载 PNG', () => downloadFile(blob, 'DraftPins-' + thread.number + '.png'), 'link'));
         } catch (error) {
           feedback.textContent = '图片生成失败：' + error.message;
         }

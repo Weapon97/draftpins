@@ -193,7 +193,11 @@ h3{font-size:13px;color:var(--muted);margin:6px 0}
 .state-option span{font-size:12px;font-variant-numeric:tabular-nums}
 .state-option:hover,.state-option[aria-pressed=true]{color:var(--ink)}
 .state-option[aria-pressed=true]{font-weight:600;border-color:currentColor}
-.color-filter{display:flex;align-items:center;gap:5px;padding:2px 0 6px;border-bottom:1px solid var(--line)}
+.list-tools{display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:2px 0 6px;border-bottom:1px solid var(--line)}
+.color-filter{display:flex;align-items:center;gap:5px}
+.list-tools .export-report{display:inline-flex;align-items:center;gap:5px;margin-left:auto;padding:5px 7px;background:none;border:0;border-radius:7px;font-size:13px;font-weight:550}
+.export-report svg{width:16px;height:16px}
+.export-report:hover:enabled{background:var(--surface)}
 .all-colors{border:none;background:transparent;color:var(--muted);font-size:12px;border-radius:20px;padding:4px 10px;margin-right:3px}
 .all-colors:hover,.all-colors[aria-pressed=true]{background:var(--surface);color:var(--ink);font-weight:550}
 .content:has(>.thread-search){overflow-anchor:none}
