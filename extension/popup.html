@@ -67,6 +67,17 @@
   <details id="agent">
     <summary>Agent 协作<span id="agent-state">未开启</span></summary>
     <div class="fields">
+      <div id="agent-full-setting">
+        <label for="agent-full">全量授权<input type="checkbox" role="switch" id="agent-full" aria-describedby="agent-full-help"></label>
+        <p class="hint" id="agent-full-help">对所有分组和今后新增的页面开放全部权限。</p>
+      </div>
+      <div id="agent-full-review" hidden>
+        <p>能连接本机端口的程序都可在后台打开网页，关闭 Agent 新开的标签页。所有原型均允许后台查看、前台截图、读取图片、写批注和回复，以及读写和删除备忘录。</p>
+        <div>
+          <button type="button" id="agent-full-cancel" class="secondary">取消</button>
+          <button type="button" id="agent-full-save" class="primary">确认全量授权</button>
+        </div>
+      </div>
       <div id="agent-connected" hidden>
         <p id="agent-access"></p>
         <details id="agent-install">
@@ -102,10 +113,10 @@
           <option value="page">仅当前页</option>
           <option value="project">所在分组</option>
         </select></label>
-        <p class="hint">开启后，能连接本机端口的程序都可使用以下权限。请仅在可信电脑上开启。</p>
+        <p class="hint">仅在可信电脑上开启。能连接本机端口的程序可在后台打开网页、关闭 Agent 新开的标签页，并使用以下权限。</p>
         <div class="agent-permission">
-          <label><input id="agent-live" type="checkbox" aria-describedby="live-help">允许查看当前页面</label>
-          <p class="hint" id="live-help">可按需读取当前标签页的文字、控件和实时截图。请先收起敏感内容。</p>
+          <label><input id="agent-live" type="checkbox" aria-describedby="live-help">允许查看已打开的页面</label>
+          <p class="hint" id="live-help">前台和后台都能读取文字和控件。实时截图仅限前台，请先收起敏感内容。</p>
         </div>
         <div class="agent-permission">
           <label><input id="agent-write" type="checkbox" aria-describedby="write-help">允许写批注和回复</label>
@@ -121,7 +132,7 @@
         <label><input id="agent-images" type="checkbox">允许读取消息图片（含关联页、备忘录）</label>
         <button id="agent-save" class="primary">开启本机协作</button>
       </form>
-      <p class="hint" id="agent-empty" hidden>在已开启批注的页面上设置授权。</p>
+      <p class="hint" id="agent-empty" hidden>如需仅授权单页或分组，请在已开启批注的页面上设置。</p>
       <p class="hint" id="agent-error" role="alert"></p>
     </div>
   </details>

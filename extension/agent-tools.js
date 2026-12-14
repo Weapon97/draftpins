@@ -2,6 +2,7 @@ import { pageUrl, prototypeAt, sitePattern } from './model.js';
 import { memoIndex, memoScopes, memoTools, runMemo } from './memos.js';
 import { isMessage } from './message-images.js';
 import { captureInspection } from './capture.js';
+import { openTab, closeTab } from './agent-tabs.js';
 
 const latest = item => item.edits?.at(-1) ?? item;
 const versionOf = page => page.visits.at(-1)?.to ?? null;
@@ -50,23 +51,58 @@ function conversation(page, thread, offset) {
   }) };
 }
 
-async function matchingTabs(route, index) {
-  const tabs = await chrome.tabs.query({ url: sitePattern(route.url) });
-  const keepHash = Boolean(prototypeAt(index, route.url));
-  return tabs.filter(tab => !tab.incognito && pageUrl(tab.url, keepHash) === route.url);
+// Limit the browser query to the sites on this batch of authorized pages.
+// A site match alone is never a page match (notably for hash-based prototypes).
+async function matchingTabs(routes, index, tabId) {
+  const byUrl = new Map(routes.map(route => [route.url, []]));
+  if (!routes.length) return byUrl;
+  const candidates = tabId === undefined
+    ? await chrome.tabs.query({ url: [...new Set(routes.map(route => sitePattern(route.url)))] })
+    : [await chrome.tabs.get(tabId).catch(() => null)];
+  for (const tab of candidates) {
+    if (!tab?.url || tab.incognito || tab.pendingUrl) continue;
+    const url = pageUrl(tab.url, Boolean(prototypeAt(index, tab.url)));
+    byUrl.get(url)?.push(tab);
+  }
+  return byUrl;
 }
 
-async function currentTab(index) {
-  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-  if (!tab?.url || tab.incognito || tab.pendingUrl || !pageUrl(tab.url)) return null;
-  return { tab, url: pageUrl(tab.url, !!prototypeAt(index, tab.url)) };
+async function liveTabs(routes, index, grant, tabId) {
+  const [current] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  // Grants made before background inspection was offered remain foreground-only.
+  const matches = grant.background ? await matchingTabs(routes, index, tabId) : null;
+  function select(route) {
+    if (!matches) {
+      if (current?.url && !current.incognito && !current.pendingUrl && (tabId === undefined || current.id === tabId) &&
+          pageUrl(current.url, Boolean(prototypeAt(index, current.url))) === route.url) {
+        return { tab: current, tabState: 'current' };
+      }
+      return {};
+    }
+    const tabs = matches.get(route.url);
+    if (!tabs.length) return { tabState: 'closed' };
+    const ready = tabs.filter(tab => !tab.discarded && !tab.frozen);
+    if (!ready.length) return { tabState: 'unavailable' };
+    const tabIds = ready.map(tab => tab.id);
+    const active = ready.find(tab => tab.id === current?.id);
+    if (active) return { tab: active, tabState: 'current', tabIds };
+    // Two copies may show different forms or dialogs. Don't pick one at random.
+    if (ready.length > 1) return { tabState: 'multiple', tabIds };
+    return { tab: ready[0], tabState: 'background', tabIds };
+  }
+  return new Map(routes.map(route => [route.id, select(route)]));
 }
 
 async function liveTarget(route, index, name, args, grant) {
-  if (!grant.live) throw new Error('请在 DraftPins → Agent 协作中开启「允许查看当前页面」。');
-  const current = await currentTab(index);
-  if (current?.url !== route.url) throw new Error('请将已授权的原型页切到当前标签页，再调用 inspect_page。');
-  const { tab } = current;
+  if (!grant.live) throw new Error('请在 DraftPins → Agent 协作中开启「允许查看已打开的页面」。');
+  const { tab, tabState } = (await liveTabs([route], index, grant, args.tabId)).get(route.id);
+  if (!tab) {
+    if (!grant.background) throw new Error('原授权仅限前台。请在「Agent 协作 → 调整权限」中确认允许查看已打开的页面并更新授权，或切回该页。');
+    if (tabState === 'multiple') throw new Error('该页面有多个后台标签页。请指定目标 tabId，或将目标页切到前台。');
+    if (tabState === 'unavailable') throw new Error('浏览器已暂停或卸载该标签页，请先激活一次。');
+    if (args.tabId !== undefined) throw new Error('指定标签页与该页面不匹配或尚未加载，请用 list_pages 核对 tabId 和 pageId。');
+    throw new Error('请先打开该原型页，可用 open_tab 在后台打开原型链接。');
+  }
   async function send(action, options) {
     const reply = await chrome.tabs.sendMessage(tab.id, {
       ...options, type: 'workspace:agent-target', pageId: route.id, url: route.url, action
@@ -74,8 +110,11 @@ async function liveTarget(route, index, name, args, grant) {
     if (!reply || reply.error) throw new Error(reply?.error || '请刷新原型页，等待 DraftPins 加载后重试。');
     return reply;
   }
-  const view = await send(name, args);
-  if (name === 'inspect_page' && args.includeScreenshot) {
+  const wantsImage = name === 'inspect_page' && args.includeScreenshot;
+  const view = await send(name, wantsImage && tabState !== 'current' ? { ...args, includeScreenshot: false } : args);
+  if (wantsImage && !view.masks) {
+    view.screenshotError = '已读取后台页面结构，可直接批注。仅获取实时截图时需要切到前台。';
+  } else if (wantsImage) {
     try {
       Object.assign(view, await captureInspection(tab, view));
     } catch (error) {
@@ -87,29 +126,39 @@ async function liveTarget(route, index, name, args, grant) {
       await send('finish', { viewId: view.viewId });
     }
   }
-  const after = await currentTab(index);
-  if (after?.tab.id !== tab.id || after.url !== route.url) throw new Error('当前标签页已切换，请重新查看。');
-  return view;
+  const after = (await liveTabs([route], index, grant, args.tabId)).get(route.id);
+  if (after.tab?.id !== tab.id || after.tabState !== tabState) throw new Error('标签页已切换，请重新查看。');
+  return { ...view, tabState, tabId: tab.id };
 }
 
 export async function runTool(grant, name, args, index, { getPage, recordMessage, locationImage, readImage }) {
+  if (name === 'open_tab') return openTab(grant, args.url);
+  if (name === 'close_tab') return closeTab(grant, args.tabId);
   // Resolve membership on every request: moving a page must revoke the old group's access.
-  const routes = index.routes.filter(route => grant.pageId
+  const routes = grant.all ? index.routes : index.routes.filter(route => grant.pageId
     ? route.id === grant.pageId && route.url === grant.url : route.projectId === grant.projectId);
   if (name === 'list_projects') {
     const ids = new Set(routes.map(route => route.projectId));
-    return { projects: index.projects.filter(item => ids.has(item.id)),
-      memos: grant.memos ?? 'off', scope: grant.pageId ? 'page' : 'project', write: grant.write,
+    return { projects: grant.all ? index.projects : index.projects.filter(item => ids.has(item.id)),
+      memos: grant.memos ?? 'off', scope: grant.all ? 'all' : grant.pageId ? 'page' : 'project', write: grant.write,
+      background: grant.background === true, tabs: true,
       screenshots: grant.photos, messageImages: grant.images === true, live: grant.live === true };
   }
   if (name === 'list_pages') {
-    const result = slice(routes, args.offset);
-    const current = grant.live ? await currentTab(index) : null;
+    const specific = args.tabId !== undefined;
+    if (specific && !grant.live) throw new Error('请在 DraftPins → Agent 协作中开启「允许查看已打开的页面」。');
+    const result = specific ? { items: routes, nextOffset: null } : slice(routes, args.offset);
+    const tabs = grant.live ? await liveTabs(result.items, index, grant, args.tabId) : null;
+    if (specific) result.items = routes.filter(route => {
+      const state = tabs.get(route.id).tabState;
+      return state && state !== 'closed';
+    });
     result.items = await Promise.all(result.items.map(async route => {
       const page = await getPage(route, index);
+      const { tabState, tabIds } = tabs?.get(route.id) ?? {};
       return { pageId: route.id, title: route.title, projectId: route.projectId,
         memoScopes: memoScopes(index, route, grant), version: versionOf(page),
-        comments: page.threads.length, current: current?.url === route.url };
+        comments: page.threads.length, current: tabState === 'current', tabState, tabIds };
     }));
     return result;
   }
@@ -165,7 +214,7 @@ export async function runTool(grant, name, args, index, { getPage, recordMessage
   };
   if (name === 'list_targets' || name === 'inspect_page') {
     const view = await liveTarget(route, index, name, args, grant);
-    if (view.version !== version) throw new Error('当前标签页版本已过期，请刷新原型页。');
+    if (view.version !== version) throw new Error('目标标签页版本已过期，请刷新原型页。');
     return view;
   }
   const creating = ['create_comment', 'create_text_comment', 'create_area_comment'].includes(name);
@@ -209,7 +258,7 @@ export async function runTool(grant, name, args, index, { getPage, recordMessage
 
   const { threadId } = await recordMessage(page, message, grant.agentId);
   const updated = page.threads.find(item => item.id === threadId);
-  for (const tab of await matchingTabs(route, index)) {
+  for (const tab of (await matchingTabs([route], index)).get(route.url)) {
     void chrome.tabs.sendMessage(tab.id, {
       type: 'workspace:agent-change', pageId: page.id, thread: updated
     }, { frameId: 0 }).catch(() => {});

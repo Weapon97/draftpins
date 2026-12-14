@@ -2,6 +2,7 @@ import { blankPage, blankRegistry, inPrototype, observe, pageKey, pageUrl, perso
   prototypeAt, scopesOverlap, sitePattern, snapshotKey, webAddress, workspaceFiles } from './model.js';
 import { exportBackup, restoreBackup } from './backup.js';
 import { agentLink } from './agent-link.js';
+import { watchAgentTabs } from './agent-tabs.js';
 import { memoIndex, runMemo } from './memos.js';
 import { runTool } from './agent-tools.js';
 import { describePosition, discussion, discussionKey, expandPage, linkThread, numberPrototype,
@@ -28,6 +29,7 @@ function enqueue(work) {
   return job;
 }
 
+watchAgentTabs(enqueue);
 const manageAgent = agentLink(enqueue, async (grant, name, args) => {
   const index = await registry();
   return runTool(grant, name, args, index, { getPage, locationImage, readImage,

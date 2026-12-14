@@ -4,13 +4,16 @@
 
 ## 连接客户端
 
-在同一台电脑上安装 [Node.js](https://nodejs.org/) 22 或更新版本和 [DraftPins 浏览器扩展](https://github.com/Weapon97/draftpins#安装) 0.6.0 或更新版本。客户端会通过 `npx` 自动启动 MCP 服务，不用手动运行命令或关联项目文件夹。
+在同一台电脑上安装 [Node.js](https://nodejs.org/) 22 或更新版本和 [DraftPins 浏览器扩展](https://github.com/Weapon97/draftpins#安装) 0.7.0 或更新版本。客户端会通过 `npx` 自动启动 MCP 服务，不用手动运行命令或关联项目文件夹。
 
-1. 在已启用批注的原型页，点 **DraftPins → Agent 协作**，选择要授权的页面。新授权默认勾选查看页面、写批注和回复、读取位置截图及消息图片。只查批注和版本时，取消这四项。备忘录权限单独选择。
-2. 点「开启本机协作」，展开「连接 AI 客户端」。已有授权可直接复制配置，或点「调整权限」。
-3. 使用 [Magpie](#magpie) 管理 MCP 时，只需复制一次启动命令。也可以分别配置客户端：[Codex](#codex) · [Cursor](#cursor) · [Claude Code](#claude-code) · [VS Code](#vs-code)。保存后[检查连接](#检查连接)。
+打开 **DraftPins → Agent 协作**，选择一种授权方式：
 
-**请仅在可信的电脑上开启。** DraftPins 只监听 `127.0.0.1`，不再使用密钥。能连接本机端口的程序都可以使用你授予的权限。下方示例中，`~` 表示你的用户主目录。
+- **单页或分组**：在已开启批注的原型页选择范围，核对权限，点「开启本机协作」。默认勾选查看页面、写批注和回复、读取位置截图及消息图片。只查批注和版本时，取消这四项。备忘录权限单独选择。
+- **全量授权**：打开开关并确认。所有分组中已有和新增的 DraftPins 页面都将开放全部权限，包括后台查看、图片读取和备忘录删除。关闭开关恢复之前的授权；原来没有授权则断开。点「撤销授权」会清除所有授权。
+
+展开「连接 AI 客户端」。使用 [Magpie](#magpie) 时只需复制一次启动命令。也可以分别配置客户端：[Codex](#codex) · [Cursor](#cursor) · [Claude Code](#claude-code) · [VS Code](#vs-code)。保存后[检查连接](#检查连接)。
+
+**请仅在可信的电脑上开启。** DraftPins 只监听 `127.0.0.1`，不再使用密钥。能连接本机端口的程序默认可以在后台打开网页、关闭 Agent 新开的标签页，并使用你授予的读写权限。下方示例中，`~` 表示你的用户主目录。
 
 使用 JSON 的客户端，选好名称后按文件内容操作：
 
@@ -87,7 +90,7 @@ args = ["-y", "--prefer-online", "draftpins-mcp@latest"]
 
 插件显示「已连接」且返回了你授权的页面，就可以开始了。如果一直显示「待连接」，确认客户端已启动 `draftpins`，再点插件里的「重新连接」。
 
-**从旧版本升级**：扩展和 MCP 都需更新到 0.6.0 或更高版本。按上面的示例更新启动参数，移除 `draftpins` 中的 `DRAFTPINS_KEY` 环境变量，重启该 MCP。重新加载扩展、刷新原型页后，请核对原有权限并点「开启本机协作」。旧授权不会自动生效。
+**升级到 0.7.0**：重启该 MCP，重新加载扩展并刷新原型页。0.6.0 已有的查看权限仍限前台。如需后台查看，在「调整权限」里勾选「允许查看已打开的页面」并更新授权，也可以选择全量授权。从更早版本升级时，请移除 `draftpins` 的 `DRAFTPINS_KEY` 环境变量，按上面的示例更新启动参数并重新授权。
 
 **运行仓库中的版本**：在仓库根目录执行 `npm ci --prefix mcp`，将客户端配置中的 `command` 改为 `node`，`args` 改为只包含 `mcp/index.js` 绝对路径的数组，然后重启该 MCP。
 
@@ -101,17 +104,29 @@ args = ["-y", "--prefer-online", "draftpins-mcp@latest"]
 
 ## 让 Agent 审阅原型
 
-把原型切到浏览器当前标签页，打开要讨论的弹窗，再告诉 Agent：「检查这个页面，看看哪些操作缺少规则说明。把疑问标在对应的按钮、原文或区域上。」
+> 读这份 PRD，把里面的原型链接去重后在后台打开。检查退款流程，在对应按钮旁批注缺少的规则。完成后只关这次新开的页。
 
-1. 用 `list_pages` 找到 `current: true` 的页面。调用 `inspect_page` 获取当前视口的文字、控件状态、坐标和截图，传 `includeScreenshot: false` 可只读结构。如果浏览器没有授予临时截图权限，点击一次工具栏中的 DraftPins 再试。
-2. 使用返回的 `pageId`（来自页面列表）和 `version` 写入。控件用 `create_comment` 和 `targetId`；原文用 `create_text_comment`、`viewId`、`textId` 和片段内唯一的 `exact`；框选用 `create_area_comment`、`viewId` 和 `x,y,width,height`。
-3. 框选坐标以视口左上角为原点，单位为 CSS 像素，须在 `bounds` 内。如果截图缩放过，按 `viewport` 与 `imageSize` 的宽高比换算。切换页面、滚动、打开弹窗或重新查询后，请使用最新视图。
+Agent 用已有的文档工具提取链接。只要连接了本机 MCP，就可以开关标签页，无需额外授权。
+
+- **打开**：对每个链接调用 `open_tab({url})`，使用完整的 HTTP(S) 地址，保留查询参数和路由片段。返回的 `tabId` 标识新开的后台页，不代表页面已经加载。
+- **核对**：加载后调用 `list_pages({tabId})`，用实际匹配的 `pageId` 和 `tabId` 查看并批注。已启用整套原型时，范围内的新路由会自动登记。若加载后仍未匹配，请检查跳转后的页面是否已启用批注并允许后台查看，勿反复开页。
+- **关闭**：按用户要求调用 `close_tab({tabId})`。只传本任务用 `open_tab` 得到的编号。手动打开的页、用户切到过或固定过的页，以及撤销协作前打开的页都不能关闭。
+
+### 查看和批注
+
+1. 先用 `list_projects` 查看权限。`scope: "all"` 表示全量授权，`background: true` 表示可以查看后台页。按 `list_pages` 的 `nextOffset` 翻页，根据标题和分组选取 `pageId`，无需限定 `current: true`。
+2. 对 `tabState` 为 `current` 或 `background` 的页面调用 `inspect_page`，读取当前视口的文字、控件状态和坐标。弹窗打开时只返回弹窗内容。后台不截屏，默认请求会在 `screenshotError` 中说明原因，仍可直接批注。传 `includeScreenshot: false` 可仅请求结构。需要截图时将页面切到前台，如缺少截图权限再点一次工具栏里的 DraftPins。
+3. 写批注时传入页面的 `pageId` 和最新 `version`。控件用 `create_comment` 和 `targetId`；原文用 `create_text_comment`、`viewId`、`textId` 和片段内唯一的 `exact`；框选用 `create_area_comment`、`viewId` 和 `x,y,width,height`。坐标以视口左上角为原点，单位为 CSS 像素，范围须在 `bounds` 内。若截图缩放过，按 `viewport` 与 `imageSize` 的宽高比换算。目标页滚动、切换前后台、打开弹窗或重新查询后，请使用最新视图。
+
+同一页面可能开了多份，各自显示不同的表单或弹窗。`list_pages` 的 `tabIds` 列出可用实例；`inspect_page`、`list_targets` 和三种新建批注工具都可指定 `tabId`。指定后不会切换到同地址的其他页。未指定时优先前台，其次是唯一可用的后台页；`multiple` 时请明确指定。`closed` 表示页面未打开，`unavailable` 时先激活被浏览器暂停的标签页。查历史、回复和管理备忘录无需打开原型。
+
+如需交互或截图，已安装 `ego-browser` 的 Agent 可按该 Skill 在独立任务 Space 中打开原型。对比打开前后的 `list_pages`，仅在目标页面能唯一匹配新增实例时使用其 `tabId`；Ego 的页面标识不能直接用于 DraftPins。没有 Ego 时按上面的流程操作即可。
 
 ## 管理备忘录
 
 在 **DraftPins → Agent 协作 → 备忘录权限** 选择只读、读写或含删除的读写权限。默认关闭，独立于批注写入权限。读写权限可编辑用户和 Agent 写的备忘录；草稿仅在浏览器里可见。
 
-例如告诉助手：「把第 6 条批注的结论整理成本页备忘录，列出待确认的文案。」先用 `list_projects` 查看 `memos` 权限，再从 `list_pages` 取得 `pageId` 和 `memoScopes`。以下操作均传 `pageId`，`scope` 默认为 `page`。只有授权分组覆盖整个原型及其全部页面，才能传 `prototype`，从其中任意一页访问同一批备忘录。
+例如告诉助手：「把第 6 条批注的结论整理成本页备忘录，列出待确认的文案。」先用 `list_projects` 查看 `memos` 权限，再从 `list_pages` 取得 `pageId` 和 `memoScopes`。以下操作均传 `pageId`，`scope` 默认为 `page`。全量授权或授权分组覆盖整个原型及其全部页面时，才能传 `prototype`，从其中任意一页访问同一批备忘录。
 
 ```js
 await client.callTool({
@@ -152,6 +167,6 @@ await client.callTool({
 
 - Agent 可以用回复提出建议，只有用户能采纳、撤销方案、标记全部已解决或重新打开。`list_comments` 返回方案摘要和 `status`（`open` 未解决、`partial` 部分解决、`resolved` 已解决）。只有全部解决时，`resolved` 才为 `true`。
 - 用 `get_comment` 的 `solutions` 读取当前所有方案及各自的版本、时间和原回复引用（如有）。重新打开不会清空方案。`search_comments` 也会匹配历史文字，整理需求时请区分当前方案和 `resolutionHistory` 中的撤销、重新打开记录。
-- 查看当前页面、写入批注和读取已有附图分别授权。实时截图不写入批注或备份；客户端可能按其设置将读取的内容发送给模型，请先收起敏感内容。
-- 只能查看授权范围内的当前标签页，弹窗打开时只审阅弹窗。回复已有批注无需打开原型页，也不需要允许查看当前页面。
+- 按页或分组授权时，查看已打开的页面、写入批注和读取已有附图分别授权。实时截图不写入批注或备份；客户端可能按其设置将读取的内容发送给模型，请先收起敏感内容。
+- 后台查看仅限已授权的普通标签页，不访问隐身窗口。回复已有批注不需要查看页面的权限。
 - Agent 只能编辑本次授权下自己创建且未经你改写的首条批注，不能删除消息。点「撤销授权」会断开所有本机客户端。

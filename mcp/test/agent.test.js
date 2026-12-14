@@ -78,7 +78,13 @@ test('DraftPins: 本机多个无密钥 stdio MCP 与真实插件的授权、双�
   assert.deepEqual(await checked(), [true, true, true, true]);
   assert.equal(await popup.locator('#agent-scope').inputValue(), 'page');
   assert.equal(await popup.locator('#agent-memos').inputValue(), 'off');
+  const full = popup.locator('#agent-full');
+  assert.ok(!await full.isChecked());
   await shot('agent-setup');
+  await full.check();
+  await popup.locator('#agent-full-cancel').click();
+  assert.ok(!await full.isChecked());
+  assert.equal(await request({ type: 'agent-status' }), null);
   for (const option of await permissions.all()) await option.uncheck();
   await popup.locator('#agent-save').click();
   await popup.locator('#agent-connected').waitFor();
@@ -202,7 +208,10 @@ test('DraftPins: 本机多个无密钥 stdio MCP 与真实插件的授权、双�
   await popup.locator('#agent-state.online').waitFor({ state: 'hidden' });
 
   client = await start();
-  assert.equal((await client.listTools()).tools.length, 21);
+  const tools = (await client.listTools()).tools;
+  assert.equal(tools.length, 23);
+  assert.ok(tools.find(tool => tool.name === 'open_tab').annotations.openWorldHint);
+  assert.ok(tools.find(tool => tool.name === 'close_tab').annotations.destructiveHint);
   await popup.locator('#agent-retry').click();
   await popup.locator('#agent-state.online').waitFor();
   const pages = await read('list_pages');
@@ -219,13 +228,42 @@ test('DraftPins: 本机多个无密钥 stdio MCP 与真实插件的授权、双�
   assert.equal(concurrent[2].write, false);
   client = second;
   const other = (await request({ type: 'setup', url })).routes.find(route => route.id !== pageId);
+  const activeTab = () => worker.evaluate(async () => (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0].id);
+  async function openTab(address) {
+    const original = await activeTab();
+    const [opened, { tabId }] = await Promise.all([
+      browser.waitForEvent('page'), read('open_tab', { url: address })
+    ]);
+    await opened.waitForURL(address);
+    assert.equal(await activeTab(), original);
+    return { opened, tabId };
+  }
+  // Even a read-only connection can open links. Navigation alone doesn't
+  // grant access to the destination, or allow closing the user's own tabs.
+  assert.ok(!('tabIds' in pages.items[0]));
+  for (const address of ['javascript:alert(1)', 'file:///tmp/test', 'chrome://settings', '/orders', 'https://u:p@example.org/']) {
+    await denied('open_tab', { url: address }, /HTTP/);
+  }
+  const link = new URL('/untracked?src=prd#/details', url).href;
+  const external = await openTab(link);
+  await denied('list_pages', { tabId: external.tabId }, /允许查看/);
+  assert.equal((await read('list_pages')).items.length, 1);
+  assert.ok((await read('close_tab', { tabId: external.tabId })).closed);
+  await denied('close_tab', { tabId: external.tabId }, /只能关闭/);
   await denied('list_comments', { pageId: other.id }, /未授权/);
   assert.equal((await read('get_versions', { pageId })).versions.length, 1);
   assert.equal((await read('list_projects')).write, false);
   const targets = () => read('list_targets', { pageId, query: '退款' });
   assert.equal((await read('list_projects')).live, false);
-  await denied('inspect_page', { pageId }, /允许查看当前页面/);
-  await denied('list_targets', { pageId }, /允许查看当前页面/);
+  await denied('inspect_page', { pageId }, /允许查看已打开的页面/);
+  await denied('list_targets', { pageId }, /允许查看已打开的页面/);
+  // An existing 0.6 grant only covered the foreground tab.
+  await worker.evaluate(async grant => {
+    delete grant.background;
+    await chrome.storage.local.set({ agentGrant: { ...grant, live: true } });
+  }, grant);
+  assert.equal((await read('list_projects')).background, false);
+  await denied('inspect_page', { pageId }, /原授权仅限前台/);
   await popup.locator('#agent-adjust').click();
   assert.deepEqual(await checked(), [false, false, false, false]);
   await popup.locator('#agent-live').check();
@@ -355,7 +393,7 @@ test('DraftPins: 本机多个无密钥 stdio MCP 与真实插件的授权、双�
   await popup.locator('#agent-photos').check();
   await popup.locator('#agent-images').check();
   await popup.locator('#agent-save').click();
-  await popup.getByText('分组：我的页面 · 读写 · 可看页面 · 含附图').waitFor();
+  await popup.getByText('分组：我的页面 · 读写 · 含后台页面 · 含附图').waitFor();
   await popup.locator('#agent-state.online').waitFor();
   const image = (await call('get_screenshot', userRef)).content[1];
   assert.equal(image.mimeType, 'image/webp');
@@ -371,8 +409,58 @@ test('DraftPins: 本机多个无密钥 stdio MCP 与真实插件的授权、双�
   await denied('update_comment', { ...picture, revision: 2, version, images: Array(8).fill(png) }, /最多/);
   await read('update_comment', { ...picture, revision: 2, version, body: '继续保留图片。' });
   assert.equal((await messages())[0].imageCount, 2);
-  await denied('inspect_page', { pageId }, /当前标签页/);
+  // The extension popup is foreground, the prototype is not. Never capture or
+  // activate the wrong tab, even when the default screenshot request is used.
+  const foreground = await activeTab();
+  const states = (await read('list_pages')).items;
+  assert.equal(states.find(row => row.pageId === pageId).tabState, 'background');
+  assert.equal(states.find(row => row.pageId === other.id).tabState, 'closed');
+  await denied('inspect_page', { pageId: other.id }, /先打开/);
+  const background = await call('inspect_page', { pageId });
+  assert.equal(background.content.length, 1);
+  const behind = JSON.parse(background.content[0].text);
+  assert.equal(behind.tabState, 'background');
+  assert.match(behind.screenshotError, /后台/);
+  assert.ok(!('masks' in behind));
+  const status = behind.texts.find(item => item.text === '订单状态：已结算');
+  const bg = { pageId, version, body: '后台审阅', viewId: behind.viewId };
+  const button = behind.controls.find(item => item.label === '退款');
+  assert.equal((await read('create_text_comment', { ...bg, textId: status.textId, exact: '已结算' })).location, '已结算');
+  assert.equal((await read('create_area_comment', { ...bg, ...button.rect })).location, '框选区域');
+  const [target] = (await targets()).items;
+  assert.equal((await read('create_comment', { pageId, version, body: '后台标注', targetId: target.targetId })).location, '退款');
+  assert.equal(await activeTab(), foreground);
+  const [originalId] = states.find(row => row.pageId === pageId).tabIds;
+  await denied('close_tab', { tabId: originalId }, /只能关闭/);
+  const { opened: duplicate, tabId } = await openTab(url);
+  await duplicate.waitForSelector('html > [popover]:popover-open', { state: 'attached' });
+  const copies = (await read('list_pages')).items.find(row => row.pageId === pageId);
+  assert.equal(copies.tabState, 'multiple');
+  assert.deepEqual(new Set(copies.tabIds), new Set([originalId, tabId]));
+  await denied('inspect_page', { pageId }, /多个后台标签页/);
+  assert.deepEqual((await read('list_pages', { tabId })).items.map(row => row.pageId), [pageId]);
+  await denied('inspect_page', { pageId: other.id, tabId }, /不匹配/);
   await page.bringToFront();
+  // A foreground copy of the same URL must not win over an explicit tabId.
+  const exact = await read('inspect_page', { pageId, tabId });
+  assert.equal(exact.tabId, tabId);
+  assert.equal(exact.tabState, 'background');
+  const scoped = { pageId, version, tabId, viewId: exact.viewId, body: '指定后台副本' };
+  const textPart = exact.texts.find(item => item.text === '订单状态：已结算');
+  await read('create_text_comment', { ...scoped, textId: textPart.textId, exact: '已结算' });
+  await read('create_area_comment', { ...scoped, ...exact.controls.find(item => item.label === '退款').rect });
+  const buttons = await read('list_targets', { pageId, tabId, query: '退款' });
+  assert.equal(buttons.tabId, tabId);
+  await read('create_comment', { pageId, tabId, version, targetId: buttons.items[0].targetId, body: '后台控件' });
+  assert.equal(await activeTab(), originalId);
+  assert.ok((await read('close_tab', { tabId })).closed);
+  await denied('inspect_page', { pageId, tabId }, /不匹配/);
+  const retained = await openTab(link);
+  assert.deepEqual((await read('list_pages', { tabId: retained.tabId })).items, []);
+  await retained.opened.bringToFront();
+  await page.bringToFront();
+  await denied('close_tab', { tabId: retained.tabId }, /接手/);
+  await retained.opened.close();
   await page.keyboard.press('Escape');
   assert.equal((await read('list_pages')).items.find(p => p.current)?.pageId, pageId);
   await page.evaluate(() => {
@@ -382,6 +470,7 @@ test('DraftPins: 本机多个无密钥 stdio MCP 与真实插件的授权、双�
   const live = await call('inspect_page', { pageId });
   assert.ok(!live.isError, live.content[0].text);
   const view = JSON.parse(live.content[0].text);
+  assert.equal(view.tabState, 'current');
   for (const omitted of ['隐藏文案', '机密信息', '隐藏密码']) assert.ok(!live.content[0].text.includes(omitted));
   assert.equal(live.content[1]?.mimeType, 'image/png', view.screenshotError);
   const pixels = Buffer.from(live.content[1].data, 'base64');
@@ -421,8 +510,8 @@ test('DraftPins: 本机多个无密钥 stdio MCP 与真实插件的授权、双�
   await popup.locator('#agent-live').uncheck();
   await popup.locator('#agent-save').click();
   await popup.locator('#agent-state.online').waitFor();
-  await denied('inspect_page', { pageId }, /允许查看当前页面/);
-  await denied('create_text_comment', quote, /允许查看当前页面/);
+  await denied('inspect_page', { pageId }, /允许查看已打开的页面/);
+  await denied('create_text_comment', quote, /允许查看已打开的页面/);
   await read('reply_comment', { ...ref, version, body: '仅回复，不查看画面。' });
   await read('reply_comment', { ...ref, version, images: [png] });
   const photoReply = (await messages()).at(-1);
@@ -500,9 +589,67 @@ test('DraftPins: 本机多个无密钥 stdio MCP 与真实插件的授权、双�
   assert.equal((await read('list_memos', { pageId })).items.length, 0);
   await request({ type: 'update-page', url: url + '/other', pageId: other.id, title: '其他页面', projectName: '单独分组' });
   await denied('list_memos', wide, /未授权/);
-  await request({ type: 'agent-disable' });
+
+  // Full access is explicit, includes future pages, and can be narrowed again.
+  const restricted = await storedGrant();
+  await full.check();
+  await shot('agent-full-review');
+  assert.deepEqual(await storedGrant(), restricted);
+  await popup.locator('#agent-full-save').click();
+  await popup.getByText('全量授权 · 已连接').waitFor();
+  await shot('agent-full');
+  const all = await read('list_projects', {}, third);
+  assert.equal(all.scope, 'all');
+  assert.equal(all.projects.length, 2);
+  assert.ok(all.background && all.live && all.write && all.screenshots && all.messageImages);
+  assert.equal(all.memos, 'delete');
+  assert.equal((await read('list_memos', wide)).items[0].memoId, shared.memoId);
+  await request({ type: 'track', url: new URL('/added', url).href, title: '新增页面', projectName: '新增分组' });
+  const added = (await read('list_pages')).items.find(row => row.title === '新增页面');
+  assert.equal(added.tabState, 'closed');
+  const noteOnNewPage = await read('create_memo', { pageId: added.pageId, title: '检查权限' });
+  assert.ok((await read('delete_memo', { pageId: added.pageId, memoId: noteOnNewPage.memoId, revision: 1 })).deleted);
+  await full.uncheck();
+  await popup.getByText('已连接', { exact: true }).waitFor();
+  assert.deepEqual(await storedGrant(), restricted);
+  await denied('list_memos', wide, /未授权/);
+  await denied('get_versions', { pageId: added.pageId }, /未授权/);
+  assert.equal((await read('list_pages', {}, third)).items.length, 1);
+  await full.check();
+  await popup.locator('#agent-full-save').click();
+  await popup.getByText('全量授权 · 已连接').waitFor();
+  await popup.locator('#agent-disable').click();
+  await popup.getByText('未开启', { exact: true }).waitFor();
   await denied('list_pages', {}, /未连接/);
   assert.ok((await call('list_pages', {}, third)).isError);
+  // Full access can also start from an untracked page without tracking it.
+  const unrelated = await browser.newPage();
+  await unrelated.goto(new URL('/untracked', url).href);
+  await popup.reload();
+  await popup.locator('#page').waitFor();
+  await popup.bringToFront();
+  await popup.locator('#agent > summary').click();
+  await popup.locator('#agent-empty').waitFor();
+  await full.check();
+  await popup.locator('#agent-full-save').click();
+  await popup.getByText('全量授权 · 已连接').waitFor();
+  assert.equal((await read('list_pages')).items.length, 3);
+  // The newly discovered prototype route isn't registered until the content
+  // script loads. The requested hash route must survive the round trip.
+  const child = await openTab(url + '/new#/confirm');
+  await child.opened.waitForSelector('html > [popover]:popover-open', { state: 'attached' });
+  const [discovered] = (await read('list_pages', { tabId: child.tabId })).items;
+  assert.equal(discovered.title, '/confirm');
+  assert.equal(discovered.tabState, 'background');
+  await worker.evaluate(async id => {
+    await chrome.tabs.update(id, { pinned: true });
+    await chrome.tabs.update(id, { pinned: false });
+  }, child.tabId);
+  await denied('close_tab', { tabId: child.tabId }, /接手/);
+  await child.opened.close();
+  await full.uncheck();
+  await popup.getByText('未开启', { exact: true }).waitFor();
+  await denied('list_pages', {}, /未连接/);
   await Promise.all([client.close(), third.close()]);
   await occupy(0);
   await occupy(1);

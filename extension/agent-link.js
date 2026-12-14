@@ -37,10 +37,10 @@ export function agentLink(enqueue, run) {
     const grant = await settings();
     if (!grant?.local) return;
     if (!await chrome.alarms.get(alarm)) await chrome.alarms.create(alarm, { periodInMinutes: 0.5 });
-    open(grant, ports[0]);
+    open(ports[0]);
   }
 
-  function open(grant, port) {
+  function open(port) {
     const ws = new WebSocket('ws://127.0.0.1:' + port + '/draftpins/local');
     socket = ws;
     const timeout = setTimeout(() => ws.close(), 2500);
@@ -54,7 +54,7 @@ export function agentLink(enqueue, run) {
         updateState(false);
         // Give another running MCP instance time to take over.
         setTimeout(() => void enqueue(connect), 250);
-      } else if (port === ports[0]) open(grant, ports[1]);
+      } else if (port === ports[0]) open(ports[1]);
     };
     ws.onmessage = async event => {
       if (socket !== ws) return;
@@ -71,8 +71,13 @@ export function agentLink(enqueue, run) {
         if (typeof id !== 'string') return;
         const reply = await enqueue(async () => {
           if (socket !== ws || ws.readyState !== WebSocket.OPEN) return;
-          try { return { id, result: await run(grant, name, args) }; }
-          catch (error) { return { id, error: error.message }; }
+          // Permission changes and requests share the same queue. Read the
+          // effective grant here instead of reconnecting every client on save.
+          try {
+            const grant = await settings();
+            if (!grant?.local) throw new Error('本机协作未开启。');
+            return { id, result: await run(grant, name, args) };
+          } catch (error) { return { id, error: error.message }; }
         });
         if (socket === ws && reply) ws.send(JSON.stringify(reply));
       } catch {
@@ -87,12 +92,19 @@ export function agentLink(enqueue, run) {
 
   // Called only by the extension popup, in the same queue as data operations.
   return async function manage(message, index) {
-    let grant = await settings();
-    if (message.type === 'agent-disable') {
-      disconnect();
-      await chrome.storage.local.remove('agentGrant');
-      await chrome.alarms.clear(alarm);
-      return null;
+    const saved = await settings();
+    let grant = saved;
+    if (message.type === 'agent-disable') grant = null;
+    if (message.type === 'agent-full') {
+      if (message.enabled === true && !saved?.all) {
+        grant = {
+          local: true, agentId: saved?.agentId ?? crypto.randomUUID(), all: true,
+          live: true, background: true, write: true, photos: true, images: true, memos: 'delete',
+          previous: saved?.local ? saved : null
+        };
+      } else if (message.enabled === false && saved?.all) {
+        grant = saved.previous;
+      }
     }
     if (message.type === 'agent-enable') {
       const route = index.routes.find(item => item.id === message.pageId);
@@ -105,21 +117,33 @@ export function agentLink(enqueue, run) {
         agentId: grant?.agentId ?? crypto.randomUUID(),
         ...(group ? { projectId: route.projectId } : { pageId: route.id, url: route.url }),
         memos: ['read', 'write', 'delete'].includes(message.memos) ? message.memos : 'off',
-        write: message.write === true, photos: message.photos === true, images: message.images === true, live: message.live === true
+        write: message.write === true, photos: message.photos === true, images: message.images === true,
+        live: message.live === true, background: message.live === true
       };
-      disconnect();
-      await chrome.storage.local.set({ agentGrant: grant });
-      await connect();
+    }
+    if (grant !== saved) {
+      if (grant) {
+        await chrome.storage.local.set({ agentGrant: grant });
+        await connect();
+      } else {
+        await chrome.storage.local.remove('agentGrant');
+        disconnect();
+        await chrome.alarms.clear(alarm);
+      }
     }
     if (!grant) return null;
     if (message.type === 'agent-reconnect' && grant.local && !connected) {
       disconnect();
       await connect();
     }
-    const label = grant.pageId
+    const label = grant.all ? '所有分组' : grant.pageId
       ? index.routes.find(item => item.id === grant.pageId && item.url === grant.url)?.title
       : index.projects.find(item => item.id === grant.projectId)?.name;
-    return { connected, needsConfirmation: !grant.local, label: label ?? '原授权范围已失效', pageId: grant.pageId, projectId: grant.projectId,
-      memos: grant.memos ?? 'off', write: grant.write, photos: grant.photos, images: grant.images === true, live: grant.live === true };
+    return {
+      connected, needsConfirmation: !grant.local, all: grant.all === true, restoresPrevious: Boolean(grant.previous),
+      label: label ?? '原授权范围已失效', pageId: grant.pageId, projectId: grant.projectId,
+      live: grant.live === true, background: grant.background === true, write: grant.write,
+      photos: grant.photos, images: grant.images === true, memos: grant.memos ?? 'off'
+    };
   };
 }

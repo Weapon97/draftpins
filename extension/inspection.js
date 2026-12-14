@@ -50,7 +50,7 @@ globalThis.prototypeNotesInspection = ({ anchors, activeModal, getHost, getUI })
   }
 
   function scan() {
-    if (document.hidden || visualViewport?.scale !== 1) throw new Error('请切回原型标签页并退出双指缩放。');
+    if (visualViewport?.scale !== 1) throw new Error('请先在原型页退出双指缩放。');
     const layer = activeModal();
     const root = layer ?? document.body;
     const viewport = { width: innerWidth, height: innerHeight };
@@ -183,11 +183,19 @@ globalThis.prototypeNotesInspection = ({ anchors, activeModal, getHost, getUI })
         nextOffset: matches.length > offset + 30 ? offset + 30 : null };
     }
     const result = { version, viewId: current.viewId, ...view.data };
-    if (message.includeScreenshot) {
+    // Background tabs still have layout, but animation frames may be suspended.
+    if (message.includeScreenshot && !document.hidden) {
       getUI().classList.add('agent-capturing');
       // A worker restart or background tab must not strand a hidden toolbar.
       restoreTimer = setTimeout(reset, 4000);
-      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      await new Promise(resolve => {
+        // Switching away between frames must not stall the worker's request queue.
+        document.addEventListener('visibilitychange', resolve, { once: true });
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          document.removeEventListener('visibilitychange', resolve);
+          resolve();
+        }));
+      });
       if (current?.viewId !== result.viewId) throw new Error(stale);
       result.masks = view.masks;
     }

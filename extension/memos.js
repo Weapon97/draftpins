@@ -11,7 +11,7 @@ export function memoScopes(index, route, grant) {
   const scopes = ['page'];
   const prototype = prototypeAt(index, route.url);
   // A project grant must cover the entire prototype, including future pages.
-  if (prototype && (!grant || (!grant.pageId && prototype.projectId === grant.projectId &&
+  if (prototype && (!grant || grant.all || (!grant.pageId && prototype.projectId === grant.projectId &&
     index.routes.every(item => item.projectId === grant.projectId || !inPrototype(prototype.scope, item.url))))) {
     scopes.push('prototype');
   }
