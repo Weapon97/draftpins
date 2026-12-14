@@ -1,3 +1,94 @@
+// Shared by the on-page workspace and the extension's local URL picker.
+globalThis.prototypeNotesSharing = (() => {
+  const time = new Intl.DateTimeFormat('zh-CN', {
+    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false
+  });
+  const versionLabel = n => n ? `V${n}` : '未记录';
+  const clock = iso => time.format(new Date(iso));
+  const shortTime = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  const positions = thread => thread.positions ?? thread.records.filter(record => record.anchor);
+  const origin = thread => positions(thread)[0];
+  const isMessage = item => typeof item.body === 'string';
+  const excerpt = item => item.body || (item.imageIds?.length ? '［图片］' : '首条批注已删除');
+  const firstMessage = thread => thread.records.find(isMessage);
+  const messagesOf = thread => thread.records.filter(isMessage);
+  const latest = item => item.edits?.at(-1) ?? item;
+  const placement = thread => positions(thread).at(-1);
+
+  function listLocation(anchor, node) {
+    if (anchor.kind === 'quote') return `「${anchor.exact}」`;
+    if (anchor.description.length > 24 && ['div', 'section', 'article', 'li', 'dialog'].includes(anchor.tag) &&
+        !['button', 'link', 'tab'].includes(anchor.role)) {
+      return node?.getAttribute('aria-label') || node?.getAttribute('title') || '所选区域';
+    }
+    return anchor.description;
+  }
+
+  function solutionStatus(thread) {
+    if (thread.resolution) return 'resolved';
+    return thread.solutions?.length ? 'partial' : 'open';
+  }
+
+  function resultPath(owner, thread) {
+    const layer = placement(thread).anchor.layer;
+    return owner.title + (layer ? ' › ' + (layer.title || '弹窗') : '');
+  }
+
+  function quotedMessage(thread, quote) {
+    const source = thread.records.find(item => isMessage(item) && item.at === quote.at);
+    return quote.revision ? source?.edits?.[quote.revision - 1] : source;
+  }
+
+  function recordVersion(item, thread, ownerId) {
+    if (!item.pageId || item.pageId === ownerId) return versionLabel(item.version);
+    const source = thread?.locations?.find(place => place.pageId === item.pageId);
+    return (source?.title || '其他页面') + ' ' + versionLabel(item.version);
+  }
+
+  function imageTime(iso) {
+    const date = new Date(iso);
+    const day = date.toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit',
+      year: date.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' });
+    return day + ' ' + shortTime.format(date);
+  }
+
+  async function shareThread(thread, owner, mode, { color, loadImage, loadPhoto }) {
+    const first = firstMessage(thread);
+    const entries = mode === 'thread' ? messagesOf(thread) : [first];
+    const messages = entries.map(item => {
+      const current = latest(item);
+      return {
+        body: current.body,
+        imageIds: current.imageIds ?? [],
+        meta: (current.agentId ? 'Agent · ' : '') + recordVersion(current, thread, owner.id) + '  ·  ' + (mode === 'current' ? imageTime(current.at) : clock(current.at)),
+        quote: mode === 'thread' && item.quote && excerpt(quotedMessage(thread, item.quote) ?? { body: '引用的消息已删除' })
+      };
+    });
+    return {
+      loadImage,
+      mode, title: resultPath(owner, thread), number: thread.number, color,
+      location: listLocation(placement(thread).anchor), messages,
+      photo: thread.attachmentId && {
+        data: await loadPhoto(),
+        bounds: thread.attachmentBounds,
+        caption: mode === 'thread' || latest(first).version !== origin(thread).version || placement(thread) !== origin(thread)
+          ? '原位置截图  ·  ' + versionLabel(origin(thread).version) : ''
+      }
+    };
+  }
+
+  function downloadFile(blob, filename) {
+    const link = document.createElement('a');
+    link.download = filename;
+    link.href = URL.createObjectURL(blob);
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+  }
+
+  return { versionLabel, clock, shortTime, positions, origin, isMessage, excerpt, firstMessage, messagesOf, latest,
+    placement, listLocation, solutionStatus, resultPath, quotedMessage, recordVersion, shareThread, downloadFile };
+})();
+
 // Lay out the saved conversation, independent of panel size, scroll position and page styles.
 globalThis.prototypeNotesImage = async function ({ mode, title, number, color, location, photo, messages, loadImage }) {
   const width = 520, pad = 28, inner = width - pad * 2;

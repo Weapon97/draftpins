@@ -1,17 +1,50 @@
+globalThis.downloadNotesReport = async function (title, rows, loadThread) {
+  const { clock, downloadFile } = globalThis.prototypeNotesSharing;
+  const report = await globalThis.prototypeNotesReport(title, clock(new Date()), rows, loadThread);
+  const name = title.replace(/[\\/:*?"<>|]/g, '-').slice(0, 60);
+  downloadFile(report, `DraftPins-${name}-评审单.html`);
+};
+
 // A self-contained document: only saved attachments and the current wording of each message.
 globalThis.prototypeNotesReport = async function (title, date, rows, loadThread) {
   const states = { open: '未解决', partial: '部分解决', resolved: '已解决' };
   const escape = text => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
   const index = [], articles = [];
+  const conversations = new Map();
+  let section, pageCount = 0;
+
+  function addPhotos(photos) {
+    for (const photo of photos) {
+      articles.push(`<figure><img alt="原位置截图" src="${escape(photo.data)}">
+        <figcaption>${escape(photo.caption)}</figcaption></figure>`);
+    }
+  }
 
   // Keep images in separate Blob parts instead of building one large UTF-16 string.
   for (const row of rows) {
-    const { number, color, title: path, location, state, messages, photos, loadImage, solutions } = await loadThread(row);
-    const id = 'pin-' + number;
+    if (row.section && section !== row.section) {
+      section = row.section;
+      const key = 'page-' + ++pageCount;
+      index.push(`<a class="page" href="#${key}"><span>${escape(section.title)}</span></a>`);
+      articles.push(`<h2 id="${key}">${escape(section.title)}<small>${escape(section.url)}</small></h2>`);
+    }
+    const { number, color, title: path, location, messages, photos, loadImage } = await loadThread(row);
+    const state = globalThis.prototypeNotesSharing.solutionStatus(row.thread);
+    const solutions = row.thread.solutions ?? [];
+    const id = section ? `page-${pageCount}-pin-${number}` : 'pin-' + number;
     const badge = `<b style="color:${color}">#${number}</b>`;
+    const place = path === (section?.title ?? title) ? location : path + ' › ' + location;
+    // Numbers can repeat across prototypes. Only an identical thread ID shares a discussion.
+    const original = conversations.get(row.thread.id);
+    if (original) {
+      articles.push(`<aside><a href="#${original}">${badge}${escape(place)} · 查看关联批注 ↑</a>`);
+      addPhotos(photos);
+      articles.push('</aside>');
+      continue;
+    }
+    conversations.set(row.thread.id, id);
     const preview = messages[0].body || '［图片］';
     index.push(`<a href="#${id}">${badge}<span>${escape(preview.slice(0, 80))}</span></a>`);
-    const place = path === title ? location : path + ' › ' + location;
     articles.push(`<article id="${id}"><header>${badge}<span>${escape(place)}</span>
       <strong class="${state}">${states[state]}</strong></header>`);
     for (const [i, message] of messages.entries()) {
@@ -23,10 +56,7 @@ globalThis.prototypeNotesReport = async function (title, date, rows, loadThread)
       }
       articles.push(`<small>${i ? '回复 · ' : ''}${escape(message.meta)}</small>`);
       if (i) articles.push('</section>');
-      else for (const photo of photos) {
-        articles.push(`<figure><img alt="原位置截图" src="${escape(photo.data)}">
-          <figcaption>${escape(photo.caption)}</figcaption></figure>`);
-      }
+      else addPhotos(photos);
     }
     if (solutions.length) {
       articles.push('<section class="solutions"><strong>解决方案</strong>');
@@ -44,6 +74,13 @@ globalThis.prototypeNotesReport = async function (title, date, rows, loadThread)
 *{box-sizing:border-box}
 body{margin:0 auto;max-width:1120px;padding:40px 32px;color:#222120;background:#f7f6f3;font:15px/1.65 system-ui,"PingFang SC","Microsoft YaHei",sans-serif;overflow-wrap:anywhere}
 h1{font-size:26px;line-height:1.35;letter-spacing:-.02em;margin:0 0 8px}
+h2{font-size:20px;line-height:1.4;margin:36px 0 14px;scroll-margin:20px;break-after:avoid}
+h2:first-child{margin-top:0}
+h2 small{font-weight:400}
+.page{font-weight:650}
+.page:not(:first-child){border-top:1px solid #e4e1db;border-radius:0;margin-top:12px;padding-top:14px}
+aside{padding:12px 18px;background:#edeae5;border-radius:12px;break-inside:avoid}
+aside a{padding:0}
 small,figcaption{display:block;color:#696661;font-size:13px;margin-top:6px}
 main{display:grid;grid-template-columns:25% minmax(0,1fr);gap:32px;margin-top:28px}
 nav{position:sticky;top:20px;align-self:start;max-height:calc(100vh - 40px);overflow:auto}
@@ -53,7 +90,7 @@ a:hover{background:#eae8e3}
 a span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 b{flex:none;font-variant-numeric:tabular-nums}
 article{background:white;padding:24px 28px;border:1px solid #e4e1db;border-radius:14px;scroll-margin:20px}
-article+article{margin-top:18px}
+:is(article,aside)+:is(article,aside){margin-top:18px}
 article:target{border-color:#99958f}
 header{margin-bottom:12px;color:#625f5b}
 header b{font-size:17px}
@@ -68,10 +105,10 @@ blockquote{padding-left:12px;margin-bottom:8px;border-left:3px solid #d6d2ce;col
 .solutions{border:0;border-radius:8px;padding:14px 18px;background:#edf6f0}
 .solutions p{margin-top:6px}
 @media(max-width:760px),print{body{padding:18px}main{display:block;margin-top:20px}nav{display:none}article{padding:18px}}
-@media print{body{background:white}article,figure,section{break-inside:avoid}img{max-height:65vh;object-fit:contain}}
+@media print{body{background:white}h2:not(:first-child){break-before:page}article,figure,section{break-inside:avoid}img{max-height:65vh;object-fit:contain}}
 </style></head><body>
 <h1>${escape(title)} · 评审单</h1>
-<small>共 ${rows.length} 条批注　·　${escape(date)}　·　DraftPins</small>
+<small>共 ${pageCount ? pageCount + ' 个网址，' : ''}${conversations.size} 条批注　·　${escape(date)}　·　DraftPins</small>
 <main><nav aria-label="批注目录">`, ...index, '</nav><div>', ...articles, '</div></main></body></html>'],
   { type: 'text/html;charset=utf-8' });
 };

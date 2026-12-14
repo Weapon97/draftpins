@@ -2,6 +2,8 @@
   if (globalThis.prototypeNotesStarted) return;
   globalThis.prototypeNotesStarted = true;
 
+  const { versionLabel, clock, shortTime, positions, origin, isMessage, excerpt, firstMessage, messagesOf, latest,
+    placement, listLocation, solutionStatus, resultPath, quotedMessage, recordVersion, shareThread, downloadFile } = globalThis.prototypeNotesSharing;
   const anchors = globalThis.prototypeNotesAnchors;
   const diff = globalThis.prototypeNotesDiff;
   const pageAddress = (hashRoute = true) => {
@@ -10,17 +12,11 @@
   };
   const documentUrl = performance.getEntriesByType('navigation')[0]?.name ?? location.href;
   let url = pageAddress(), generation = 0;
-  const time = new Intl.DateTimeFormat('zh-CN', {
-    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false
-  });
   const reasonText = {
     ambiguous: '找到多个相似位置，请重新选一个',
     missing: '当前页面没找到原位置',
     hidden: '原位置暂未显示，打开对应界面后再试'
   };
-  const versionLabel = n => n ? `V${n}` : '未记录';
-  const clock = iso => time.format(new Date(iso));
-  const shortTime = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
   function listTime(iso, today) {
     const date = new Date(iso);
     const day = date.toDateString() === today.toDateString() ? '今天'
@@ -28,18 +24,10 @@
         month: 'numeric', day: 'numeric' });
     return `${day} ${shortTime.format(date)}`;
   }
-  const positions = thread => thread.positions ?? thread.records.filter(record => record.anchor);
-  const origin = thread => positions(thread)[0];
   const linked = thread => thread.locations?.length > 1;
   const chainPath = 'M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.8 1.8M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.8-1.8';
   let linking, linkBar, linkHint, pickLink;
   const picture = 'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM3 17l5-5 4 4 5-6 4 5M10 8a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0';
-  const isMessage = item => typeof item.body === 'string';
-  const excerpt = item => item.body || (item.imageIds?.length ? '［图片］' : '首条批注已删除');
-  const firstMessage = thread => thread.records.find(isMessage);
-  const messagesOf = thread => thread.records.filter(isMessage);
-  const latest = item => item.edits?.at(-1) ?? item;
-  const placement = thread => positions(thread).at(-1);
   const svgNS = 'http://www.w3.org/2000/svg';
   const pinCorner = 6, pinTipHalfWidth = 2.5, pinTipDepth = 4;
   const modalSelector = 'dialog:modal,[role="dialog"][aria-modal="true"],[role="alertdialog"][aria-modal="true"]';
@@ -1777,20 +1765,6 @@
 
   const listReasonText = { ambiguous: '有多个相似位置', missing: '未找到原位置', hidden: '原位置未显示' };
 
-  function listLocation(anchor, node) {
-    if (anchor.kind === 'quote') return `「${anchor.exact}」`;
-    if (anchor.description.length > 24 && ['div', 'section', 'article', 'li', 'dialog'].includes(anchor.tag) &&
-        !['button', 'link', 'tab'].includes(anchor.role)) {
-      return node?.getAttribute('aria-label') || node?.getAttribute('title') || '所选区域';
-    }
-    return anchor.description;
-  }
-
-  function solutionStatus(thread) {
-    if (thread.resolution) return 'resolved';
-    return thread.solutions?.length ? 'partial' : 'open';
-  }
-
   function threadButton(thread, today, historical = false) {
     const created = origin(thread);
     const item = button('', () => openThread(thread.id), 'thread');
@@ -1802,7 +1776,7 @@
     when.dateTime = displayed.at;
     when.title = clock(displayed.at);
     const place = historical ? listLocation(created.anchor) : listLocation(placement(thread).anchor, matches.get(thread.id)?.node);
-    meta.append(el('span', 'thread-place', place), el('span', '', historical ? ' · ' : ` · ${recordVersion(displayed, thread)} · `), when);
+    meta.append(el('span', 'thread-place', place), el('span', '', historical ? ' · ' : ` · ${recordVersion(displayed, thread, page.id)} · `), when);
     if (linked(thread)) meta.prepend(chainIcon());
     if (displayed.agentId) meta.prepend(el('span', 'agent-label', 'Agent'));
     if (!historical && thread.resolution) meta.prepend(el('span', 'solved-label', '✓ 已解决'));
@@ -1820,8 +1794,15 @@
     listedThreads = threadListKey(threads);
     const empty = el('p', 'empty', modal ? '这个弹窗还没有批注。'
       : '这页还没有批注。可以在按钮旁记一条规则，也可以给一段原文加说明。');
+    const choosePages = button('选网址', async () => {
+      try { await send('choose-report-pages'); }
+      catch (error) { setIssue(error.message); }
+    }, 'choose-report-pages');
+    choosePages.title = '选择网址，导出多页评审单';
     if (!threads.length && !page.prototypeId) {
-      content.append(empty);
+      choosePages.textContent = '选择其他网址导出评审单';
+      choosePages.className = 'link';
+      content.append(empty, choosePages);
       return;
     }
     const list = el('ul', 'list');
@@ -1876,7 +1857,9 @@
     const tools = el('div', 'list-tools');
     const download = button('导出评审单', exportReport, 'export-report');
     download.prepend(iconFor('M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5'));
-    tools.append(colors, download);
+    const reportActions = el('div', 'report-actions');
+    reportActions.append(download, choosePages);
+    tools.append(colors, reportActions);
     const exportError = el('p', 'meta');
     exportError.setAttribute('role', 'alert');
     exportError.hidden = true;
@@ -1893,9 +1876,7 @@
       download.lastChild.textContent = '正在导出…';
       const title = wideSearch ? page.prototypeName : page.title;
       try {
-        const report = await globalThis.prototypeNotesReport(title, clock(new Date()), reportRows, reportThread);
-        const name = title.replace(/[\\/:*?"<>|]/g, '-').slice(0, 60);
-        downloadFile(report, `DraftPins-${name}-评审单.html`);
+        await globalThis.downloadNotesReport(title, reportRows, reportThread);
       } catch (error) {
         exportError.hidden = false;
         exportError.textContent = '评审单导出失败：' + error.message;
@@ -2051,11 +2032,6 @@
     return [...hits.values()].sort((a, b) => b.record.at.localeCompare(a.record.at));
   }
 
-  function resultPath(owner, thread) {
-    const layer = placement(thread).anchor.layer;
-    return owner.title + (layer ? ' › ' + (layer.title || '弹窗') : '');
-  }
-
   function resultRow(hit, term) {
     const { owner, thread, kind, text, record } = hit;
     const row = el('li');
@@ -2116,11 +2092,6 @@
       meta.append(recordVersion(record, thread, owner.id) + ' · ', when);
       return meta;
     }));
-  }
-
-  function quotedMessage(thread, quote) {
-    const source = thread.records.find(item => isMessage(item) && item.at === quote.at);
-    return quote.revision ? source?.edits?.[quote.revision - 1] : source;
   }
 
   function showQuote(form, thread) {
@@ -2549,44 +2520,20 @@
     return send(targetId ? 'result-image' : 'location-image', { targetId, threadId: thread.id });
   }
 
-  function imageTime(iso) {
-    const date = new Date(iso);
-    const day = date.toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit',
-      year: date.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' });
-    return day + ' ' + shortTime.format(date);
-  }
-
-  async function shareThread(thread, owner, mode) {
-    const first = firstMessage(thread);
-    const entries = mode === 'thread' ? messagesOf(thread) : [first];
-    const messages = entries.map(item => {
-      const current = latest(item);
-      return {
-        body: current.body,
-        imageIds: current.imageIds ?? [],
-        meta: (current.agentId ? 'Agent · ' : '') + recordVersion(current, thread, owner?.id) + '  ·  ' + (mode === 'current' ? imageTime(current.at) : clock(current.at)),
-        quote: mode === 'thread' && item.quote && excerpt(quotedMessage(thread, item.quote) ?? { body: '引用的消息已删除' })
-      };
-    });
-    return {
+  function prepareShare(thread, owner, mode) {
+    return shareThread(thread, owner ?? page, mode, {
+      color: markColor(thread.pinColor).value,
       loadImage: id => readMessageImage(thread.id, id, owner?.id),
-      mode, title: resultPath(owner ?? page, thread), number: thread.number, color: markColor(thread.pinColor).value,
-      location: listLocation(placement(thread).anchor), messages,
-      photo: thread.attachmentId && {
-        data: await readPhoto(thread, owner?.id),
-        bounds: thread.attachmentBounds,
-        caption: mode === 'thread' || latest(first).version !== origin(thread).version || placement(thread) !== origin(thread)
-          ? '原位置截图  ·  ' + versionLabel(origin(thread).version) : ''
-      }
-    };
+      loadPhoto: () => readPhoto(thread, owner?.id)
+    });
   }
 
   async function threadImage(thread, owner, mode) {
-    return globalThis.prototypeNotesImage(await shareThread(thread, owner, mode));
+    return globalThis.prototypeNotesImage(await prepareShare(thread, owner, mode));
   }
 
   async function reportThread({ thread, owner, places = [] }) {
-    const entry = await shareThread(thread, owner, 'thread');
+    const entry = await prepareShare(thread, owner, 'thread');
     const photos = entry.photo ? [entry.photo] : [];
     for (const place of places) {
       if (place.thread === thread || !place.thread.attachmentId) continue;
@@ -2595,15 +2542,7 @@
         caption: resultPath(place.owner, place.thread) + ' · 原位置截图 · ' + versionLabel(origin(place.thread).version)
       });
     }
-    return { ...entry, photos, state: solutionStatus(thread), solutions: thread.solutions ?? [] };
-  }
-
-  function downloadFile(blob, filename) {
-    const link = el('a');
-    link.download = filename;
-    link.href = URL.createObjectURL(blob);
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+    return { ...entry, photos };
   }
 
   function copyImageButton(thread, owner) {
@@ -2693,18 +2632,12 @@
     target.append(details);
   }
 
-  function recordVersion(item, thread, ownerId = page.id) {
-    if (!item.pageId || item.pageId === ownerId) return versionLabel(item.version);
-    const source = thread?.locations?.find(place => place.pageId === item.pageId);
-    return (source?.title || '其他页面') + ' ' + versionLabel(item.version);
-  }
-
   function recordMeta(item, thread) {
     const meta = el('div', 'meta actions');
     const when = el('time', '', listTime(item.at, new Date()));
     when.dateTime = item.at;
     when.title = clock(item.at);
-    meta.append(item.pageId && item.pageId !== page.id ? recordVersion(item, thread) : versionLink(item.version), '·', when);
+    meta.append(item.pageId && item.pageId !== page.id ? recordVersion(item, thread, page.id) : versionLink(item.version), '·', when);
     return meta;
   }
 
@@ -2786,7 +2719,7 @@
       const when = el('time', '', listTime(item.at, new Date()));
       when.dateTime = item.at;
       when.title = clock(item.at);
-      meta.append(label + recordVersion(item, thread) + ' · ', when);
+      meta.append(label + recordVersion(item, thread, page.id) + ' · ', when);
       return meta;
     }
     if (resolution || solutions.length) {

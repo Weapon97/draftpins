@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>选择导出网址 · DraftPins</title>
+<link rel="stylesheet" href="report-pages.css">
+<main>
+  <header>
+    <img src="icons/draftpins-48.png" alt="DraftPins" width="32" height="32">
+    <h1>选择导出网址</h1>
+  </header>
+  <p>将所选网址的全部批注按页合并到一份 HTML 评审单。</p>
+  <input type="search" placeholder="搜索页面名称或网址" aria-label="搜索页面名称或网址" autofocus>
+  <div class="toolbar">
+    <label><input id="all" type="checkbox" disabled><span>全选</span></label>
+    <span>批注数</span>
+  </div>
+  <div id="pages"></div>
+  <p id="empty" role="status">正在读取本机批注…</p>
+  <footer>
+    <output></output>
+    <button id="cancel">取消</button>
+    <button id="download" disabled>导出评审单</button>
+  </footer>
+</main>
+<script src="share.js"></script>
+<script src="report.js"></script>
+<script type="module" src="report-pages.js"></script>
+</html>

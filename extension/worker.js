@@ -207,6 +207,11 @@ async function dispatch(message, sender) {
       linking: pending ? linkLabel(pending.thread) : null };
   }
   if (!route || route.id !== message.pageId) throw new Error('页面链接已变更，请重新打开 DraftPins。');
+  if (message.type === 'choose-report-pages') {
+    // Keep the cross-site address list and attachments inside an extension page.
+    await chrome.tabs.create({ url: chrome.runtime.getURL('report-pages.html#' + route.id), windowId: sender.tab.windowId });
+    return;
+  }
   if (message.type === 'marker-style') {
     const { markerStyle } = message;
     if (!['dots', 'numbers'].includes(markerStyle)) throw new Error('批注标记样式无效。');
