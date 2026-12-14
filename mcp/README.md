@@ -4,30 +4,37 @@
 
 ## 连接客户端
 
-在同一台电脑上安装 [Node.js](https://nodejs.org/) 22 或更新版本和 [DraftPins 浏览器扩展](https://github.com/Weapon97/draftpins#安装) 0.2.0 或更新版本。客户端会通过 `npx` 自动启动 MCP 服务，不用手动运行命令或关联项目文件夹。
+在同一台电脑上安装 [Node.js](https://nodejs.org/) 22 或更新版本和 [DraftPins 浏览器扩展](https://github.com/Weapon97/draftpins#安装) 0.6.0 或更新版本。客户端会通过 `npx` 自动启动 MCP 服务，不用手动运行命令或关联项目文件夹。
 
 1. 在已启用批注的原型页，点 **DraftPins → Agent 协作**，选择要授权的页面。新授权默认勾选查看页面、写批注和回复、读取位置截图及消息图片。只查批注和版本时，取消这四项。备忘录权限单独选择。
-2. 点「授权并生成配置」，展开「连接 AI 客户端」。已有授权可直接复制配置，或点「调整权限」。
-3. 为需要的客户端分别复制配置：[Codex](#codex) · [Cursor](#cursor) · [Claude Code](#claude-code) · [VS Code](#vs-code)。保存后[检查连接](#检查连接)。
+2. 点「开启本机协作」，展开「连接 AI 客户端」。已有授权可直接复制配置，或点「调整权限」。
+3. 使用 [Magpie](#magpie) 管理 MCP 时，只需复制一次启动命令。也可以分别配置客户端：[Codex](#codex) · [Cursor](#cursor) · [Claude Code](#claude-code) · [VS Code](#vs-code)。保存后[检查连接](#检查连接)。
 
-**请优先复制插件生成的配置**，里面已填好密钥。下方示例仅供对照，`~` 表示你的用户主目录。不要把密钥发到聊天里或提交到代码库。
+**请仅在可信的电脑上开启。** DraftPins 只监听 `127.0.0.1`，不再使用密钥。能连接本机端口的程序都可以使用你授予的权限。下方示例中，`~` 表示你的用户主目录。
 
 使用 JSON 的客户端，选好名称后按文件内容操作：
 
 - **新文件**：点「复制新配置」，整段粘贴并保存。
 - **已有配置**：复制原文件全文，在插件里展开「已有配置？合并后复制」，粘贴到输入框。看到「已合并并复制」后，将剪贴板里的完整配置粘贴回原文件并保存。插件只在本机处理标准 JSON，更新 `mcpServers.draftpins`，保留其他设置。
 
+### Magpie
+
+在插件中选「Magpie → 复制命令」。打开 Magpie 的「资源库 → MCP 服务器」，编辑或添加 `draftpins`，使用 stdio 启动：
+
+```sh
+npx -y --prefer-online draftpins-mcp@latest
+```
+
+如果原来用的是 `npx` 的绝对路径，保留该路径。保存后在 Magpie 窗口里只关闭再开启 `draftpins`，让运行中的网关采用新命令。仅写 `-y draftpins-mcp@latest` 时，[Magpie 可能复用旧安装](https://github.com/yetone/magpie/blob/main/docs/subsystems/library.md#L202-L203)。保留包名前的 `--prefer-online`，让 `npx` 在启动时检查更新。
+
 ### Codex
 
-选「Codex」，点「复制配置」，粘贴到 [Codex 用户配置](https://developers.openai.com/codex/mcp/) `~/.codex/config.toml` 末尾。如果已经配过 DraftPins，替换对应的两段即可，不要重复添加。
+选「Codex」，点「复制配置」，粘贴到 [Codex 用户配置](https://developers.openai.com/codex/mcp/) `~/.codex/config.toml` 末尾。如果已经配过 DraftPins，替换原配置，不要重复添加。
 
 ```toml
 [mcp_servers.draftpins]
 command = "npx"
 args = ["-y", "--prefer-online", "draftpins-mcp@latest"]
-
-[mcp_servers.draftpins.env]
-DRAFTPINS_KEY = "<插件生成的密钥>"
 ```
 
 ### Cursor
@@ -39,8 +46,7 @@ DRAFTPINS_KEY = "<插件生成的密钥>"
   "mcpServers": {
     "draftpins": {
       "command": "npx",
-      "args": ["-y", "--prefer-online", "draftpins-mcp@latest"],
-      "env": { "DRAFTPINS_KEY": "<插件生成的密钥>" }
+      "args": ["-y", "--prefer-online", "draftpins-mcp@latest"]
     }
   }
 }
@@ -65,7 +71,6 @@ DRAFTPINS_KEY = "<插件生成的密钥>"
       "type": "stdio",
       "command": "npx",
       "args": ["-y", "--prefer-online", "draftpins-mcp@latest"],
-      "env": { "DRAFTPINS_KEY": "<插件生成的密钥>" },
       "tools": ["*"]
     }
   }
@@ -80,17 +85,19 @@ DRAFTPINS_KEY = "<插件生成的密钥>"
 
 > 用 DraftPins 列出你能访问的页面和版本号，先不要写批注。
 
-插件显示「已连接」且返回了你授权的页面，就可以开始了。如果一直显示「待连接」，检查客户端是否已启动 `draftpins`，密钥是否与当前授权一致，再点插件里的「重新连接」。
+插件显示「已连接」且返回了你授权的页面，就可以开始了。如果一直显示「待连接」，确认客户端已启动 `draftpins`，再点插件里的「重新连接」。
 
-**从固定版本升级**：只需把 DraftPins 的 `args` 数组改为 `["-y", "--prefer-online", "draftpins-mcp@latest"]`，保留原密钥并重启客户端。以后启动 MCP 时，`npx` 会检查 npm 的 `latest` 版本。浏览器扩展仍需单独更新。
+**从旧版本升级**：扩展和 MCP 都需更新到 0.6.0 或更高版本。按上面的示例更新启动参数，移除 `draftpins` 中的 `DRAFTPINS_KEY` 环境变量，重启该 MCP。重新加载扩展、刷新原型页后，请核对原有权限并点「开启本机协作」。旧授权不会自动生效。
+
+**运行仓库中的版本**：在仓库根目录执行 `npm ci --prefix mcp`，将客户端配置中的 `command` 改为 `node`，`args` 改为只包含 `mcp/index.js` 绝对路径的数组，然后重启该 MCP。
 
 ### 同时连接多个客户端
 
-扩展和 MCP 都更新到 0.5.0 或更高版本后，在同一台电脑上使用同一份 `DRAFTPINS_KEY` 即可。各客户端仍通过 stdio 启动 DraftPins，已有网关的配置不需要改。可以分别调用 `list_pages` 确认每个客户端都能看到授权页面。
+每个客户端或网关会话都可以通过 stdio 启动自己的 DraftPins 进程。分别调用 `list_pages`，确认每个客户端都能看到授权页面。
 
-- **共享授权**：客户端共用一份浏览器授权和 Agent 身份。调整权限或撤销授权会同时影响所有客户端。若提示共享连接验证失败，请从扩展重新复制当前密钥，更新使用旧密钥的实例。
-- **自动接管**：第一个实例负责连接扩展，其他实例通过本机连接验证密钥后转发请求。负责连接的实例退出时，剩余实例自动接管；最后一个退出时释放端口。断线时未收到结果的写入不会自动重发，重试前先查保存结果。
-- **兼容旧实例**：若 `127.0.0.1:39127` 已被不支持共享的旧实例或其他程序占用，新版 MCP 和扩展会使用 `127.0.0.1:39128`。这两个端口用于本机 WebSocket 通信，不是 MCP 客户端要填写的 HTTP 地址。两个端口都被不兼容的程序占用时，请先确认占用进程。
+- **共享授权**：客户端共用一份浏览器授权和 Agent 身份。允许写入时，各客户端可以互相编辑本次授权下创建且未经你改写的首条批注。调整权限或撤销授权会同时影响所有客户端。
+- **自动接管**：第一个实例负责连接扩展，其他实例通过本机连接转发请求。负责连接的实例退出时，剩余实例自动接管；最后一个退出时释放端口。断线时未收到结果的写入不会自动重发，重试前先查保存结果。
+- **端口冲突**：若 `127.0.0.1:39127` 已被不支持共享的旧实例或其他程序占用，新版 MCP 和扩展会使用 `127.0.0.1:39128`。这两个端口用于本机 WebSocket 通信，不是 MCP 客户端要填写的 HTTP 地址。两个端口都被不兼容的程序占用时，请先确认占用进程。
 
 ## 让 Agent 审阅原型
 
@@ -102,7 +109,7 @@ DRAFTPINS_KEY = "<插件生成的密钥>"
 
 ## 管理备忘录
 
-扩展和 MCP 均需 0.4.0 或更高版本。[本地运行方式](#给批注加图)。在 **DraftPins → Agent 协作 → 备忘录权限** 选择只读、读写或含删除的读写权限。默认关闭，独立于批注写入权限。读写权限可编辑用户和 Agent 写的备忘录；草稿仅在浏览器里可见。
+在 **DraftPins → Agent 协作 → 备忘录权限** 选择只读、读写或含删除的读写权限。默认关闭，独立于批注写入权限。读写权限可编辑用户和 Agent 写的备忘录；草稿仅在浏览器里可见。
 
 例如告诉助手：「把第 6 条批注的结论整理成本页备忘录，列出待确认的文案。」先用 `list_projects` 查看 `memos` 权限，再从 `list_pages` 取得 `pageId` 和 `memoScopes`。以下操作均传 `pageId`，`scope` 默认为 `page`。只有授权分组覆盖整个原型及其全部页面，才能传 `prototype`，从其中任意一页访问同一批备忘录。
 
@@ -122,8 +129,6 @@ await client.callTool({
 - `delete_memo`：仅在用户明确要求且允许删除时，传 `memoId` 和最新的 `revision`，永久删除该备忘录、历史和图片。关联批注保留。遇到修订冲突，先重读最新内容再决定是否继续。
 
 ## 给批注加图
-
-图片功能需要扩展和 MCP 都更新到 0.3.0 或更高版本。要直接运行本仓库的版本，在仓库根目录执行 `npm ci --prefix mcp`，将客户端配置中的 `command` 改成 `node`，`args` 改为只包含 `mcp/index.js` 绝对路径的数组。保留原密钥，重启客户端。
 
 - **写入**：三种新建批注工具、`reply_comment` 和 `update_comment` 都接受 `images` 数组。每项为 `data:image/png;base64,…` 形式的完整数据 URL，也支持 `image/jpeg` 和 `image/webp`，不读取文件路径或外部链接。单张原图最多 5 MB，每条消息合计最多 9 张。新建和回复可不传 `body`，只发图片。
 - **编辑时追加**：先用 `get_comment` 读取最新对话。对自己有权修改的首条消息，传原始时间 `at` 和最新 `revision`。下例只追加图片，保留原文和原图；同时传 `body` 可改写正文。版本冲突时请重读对话。
@@ -149,4 +154,4 @@ await client.callTool({
 - 用 `get_comment` 的 `solutions` 读取当前所有方案及各自的版本、时间和原回复引用（如有）。重新打开不会清空方案。`search_comments` 也会匹配历史文字，整理需求时请区分当前方案和 `resolutionHistory` 中的撤销、重新打开记录。
 - 查看当前页面、写入批注和读取已有附图分别授权。实时截图不写入批注或备份；客户端可能按其设置将读取的内容发送给模型，请先收起敏感内容。
 - 只能查看授权范围内的当前标签页，弹窗打开时只审阅弹窗。回复已有批注无需打开原型页，也不需要允许查看当前页面。
-- Agent 只能编辑本次授权下自己创建且未经你改写的首条批注，不能删除消息。点「撤销授权」可断开连接并使密钥失效。
+- Agent 只能编辑本次授权下自己创建且未经你改写的首条批注，不能删除消息。点「撤销授权」会断开所有本机客户端。

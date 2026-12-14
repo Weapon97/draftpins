@@ -27,7 +27,7 @@ function check(condition) {
   if (!condition) throw new Error('备份格式不正确或内容不完整。');
 }
 
-// Restore only the records represented by a backup, never extension preferences or Agent credentials.
+// Restore only the records represented by a backup, never extension preferences or Agent permissions.
 export function restoreBackup(backup) {
   check(backup?.format === 'prototype-notes' && backup.schemaVersion === 1);
   const { projects, pages, prototypes = [], attachments = {} } = backup;

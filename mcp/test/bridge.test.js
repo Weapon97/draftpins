@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { randomBytes, randomUUID, createHmac } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
@@ -14,15 +13,10 @@ async function next(socket) {
   return JSON.parse(raw);
 }
 
-// Speak the original extension protocol so replies and disconnects can be
-// delivered in a controlled order, independently of Chrome's worker queue.
-async function browser(port, key) {
-  const socket = new WebSocket('ws://' + address + ':' + port + '/draftpins', { origin });
-  const { challenge } = await next(socket);
-  const nonce = randomUUID();
-  const proof = role => createHmac('sha256', key).update(role + ':' + challenge + ':' + nonce).digest('hex');
-  socket.send(JSON.stringify({ nonce, proof: proof('extension') }));
-  assert.equal((await next(socket)).proof, proof('server'));
+// Control reply order and disconnects independently of Chrome's worker queue.
+async function browser(port) {
+  const socket = new WebSocket('ws://' + address + ':' + port + '/draftpins/local', { origin });
+  assert.equal((await next(socket)).ready, 'draftpins-local-v1');
   return socket;
 }
 
@@ -32,15 +26,22 @@ test('共享桥接隔离请求，允许大图，断线后不重发写入', { tim
   await once(reservation, 'listening');
   const { port } = reservation.address();
   await new Promise(resolve => reservation.close(resolve));
-  const key = randomBytes(32).toString('hex');
-  const owner = await openBridge(key, [port]);
+  const owner = await openBridge([port]);
   t.after(() => owner.close());
-  const relay = await openBridge(key, [port]);
+  const relay = await openBridge([port]);
   t.after(() => relay.close());
 
-  const fromPage = new WebSocket('ws://' + address + ':' + port + '/draftpins/relay', { origin: 'https://example.org' });
-  await assert.rejects(once(fromPage, 'open'));
-  const socket = await browser(port, key);
+  const base = 'ws://' + address + ':' + port + '/draftpins/local';
+  for (const [url, options] of [
+    [base + '/relay', { origin: 'https://example.org' }],
+    [base + '/relay', { origin }],
+    [base, { origin: 'https://example.org' }],
+    [base, {}],
+    [base + '/relay', { headers: { Host: 'example.org:' + port } }]
+  ]) {
+    await assert.rejects(once(new WebSocket(url, options), 'open'));
+  }
+  const socket = await browser(port);
   const received = [];
   const pair = Promise.withResolvers();
   socket.on('message', raw => {
@@ -61,7 +62,7 @@ test('共享桥接隔离请求，允许大图，断线后不重发写入', { tim
   socket.terminate();
   await rejected;
 
-  const restored = await browser(port, key);
+  const restored = await browser(port);
   const reading = relay.call('list_comments', {});
   const message = await next(restored);
   assert.equal(message.name, 'list_comments');

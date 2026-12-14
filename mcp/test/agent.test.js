@@ -10,7 +10,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { openBridge } from '../bridge.js';
 
-test('DraftPins: stdio MCP 与真实插件的授权、双向批注和撤销', { timeout: 40000 }, async t => {
+test('DraftPins: 本机多个无密钥 stdio MCP 与真实插件的授权、双向批注和撤销', { timeout: 40000 }, async t => {
   const server = createServer((req, res) => {
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.end('<!doctype html><title>订单详情</title><style>body{font:16px system-ui;margin:70px}button{padding:10px 24px}</style><h1>订单详情</h1><p>订单状态：已结算</p><button id="refund">退款</button><dialog aria-label="退款审核"><button>确认退款</button></dialog>');
@@ -84,7 +84,10 @@ test('DraftPins: stdio MCP 与真实插件的授权、双向批注和撤销', { 
   await popup.locator('#agent-connected').waitFor();
   const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
   const args = ['-y', '--prefer-online', pkg.name + '@latest'];
-  const grant = await worker.evaluate(async () => (await chrome.storage.local.get('agentGrant')).agentGrant);
+  const storedGrant = () => worker.evaluate(async () => (await chrome.storage.local.get('agentGrant')).agentGrant);
+  const grant = await storedGrant();
+  assert.equal(grant.local, true);
+  assert.ok(!('key' in grant));
   const selector = popup.locator('#agent-client');
   const clipboard = () => popup.evaluate(() => navigator.clipboard.readText());
   assert.equal(await selector.inputValue(), 'codex');
@@ -93,8 +96,14 @@ test('DraftPins: stdio MCP 与真实插件的授权、双向批注和撤销', { 
   await popup.getByText('已复制 Codex 配置。').waitFor();
   const toml = await clipboard();
   assert.ok(toml.includes('command = "npx"') && toml.includes('args = ' + JSON.stringify(args)));
-  assert.ok(toml.includes('DRAFTPINS_KEY = "' + grant.key + '"'));
-  const serverConfig = { command: 'npx', args, env: { DRAFTPINS_KEY: grant.key } };
+  assert.doesNotMatch(toml, /DRAFTPINS_KEY|draftpins\.env/);
+  await selector.selectOption('magpie');
+  assert.ok(await popup.locator('#agent-merge').isHidden());
+  await popup.getByText('复制命令').click();
+  await popup.getByText('已复制 Magpie 启动命令。').waitFor();
+  assert.equal(await clipboard(), 'npx -y --prefer-online draftpins-mcp@latest');
+  await shot('agent-magpie');
+  const serverConfig = { command: 'npx', args };
   for (const [id, destination] of [['cursor', '.cursor/mcp.json'], ['copilot', '.copilot/mcp-config.json'],
     ['json', 'mcpServers'], ['claude', '.claude.json']]) {
     await selector.selectOption(id);
@@ -119,7 +128,7 @@ test('DraftPins: stdio MCP 与真实插件的授权、双向批注和撤销', { 
     await popup.evaluate(text => navigator.clipboard.writeText(text), text);
     await popup.locator('#agent-paste').press('ControlOrMeta+v');
   };
-  const existing = { theme: 'dark', mcpServers: { local: { command: 'local' }, draftpins: { command: 'old' } } };
+  const existing = { theme: 'dark', mcpServers: { local: { command: 'local' }, draftpins: { command: 'old', env: { DRAFTPINS_KEY: 'legacy' } } } };
   await paste(JSON.stringify(existing));
   await popup.getByText('已合并并复制', { exact: false }).waitFor();
   assert.deepEqual(JSON.parse(await clipboard()), { ...existing, mcpServers: { ...existing.mcpServers, draftpins: serverConfig } });
@@ -135,18 +144,23 @@ test('DraftPins: stdio MCP 与真实插件的授权、双向批注和撤销', { 
   await paste('{"mcpServers":[]}');
   await popup.getByText('配置和 mcpServers', { exact: false }).waitFor();
   assert.equal(await clipboard(), '{"mcpServers":[]}');
-  assert.ok(!JSON.stringify(await request({ type: 'export' })).includes(grant.key));
+  assert.ok(!JSON.stringify(await request({ type: 'export' })).includes(grant.agentId));
 
-  async function start(key) {
+  async function start() {
     const client = new Client({ name: 'draftpins-test', version: '1' });
     await client.connect(new StdioClientTransport({
-      command: process.execPath, args: [join(cli, 'index.js')],
-      env: { DRAFTPINS_KEY: key }
+      command: process.execPath, args: [join(cli, 'index.js')]
     }));
     t.after(() => client.close());
     return client;
   }
-  let client = await start('0'.repeat(64));
+  // An upgrade preserves the old selections without giving every local program access.
+  await request({ type: 'agent-disable' });
+  await worker.evaluate(async grant => {
+    delete grant.local;
+    await chrome.storage.local.set({ agentGrant: { ...grant, key: 'legacy' } });
+  }, grant);
+  let client = await start();
   const call = (name, args = {}, via = client) => via.callTool({ name, arguments: args });
   const read = async (name, args, via) => {
     const result = await call(name, args, via);
@@ -158,26 +172,36 @@ test('DraftPins: stdio MCP 与真实插件的授权、双向批注和撤销', { 
     assert.equal(result.isError, true);
     assert.match(result.content[0].text, reason);
   };
-  await request({ type: 'agent-reconnect' });
+  assert.ok((await request({ type: 'agent-reconnect' })).needsConfirmation);
+  assert.deepEqual(await storedGrant(), { ...grant, local: false });
   await denied('list_pages', {}, /未连接/);
   await client.close();
+  await popup.locator('#agent > summary').click();
+  await popup.locator('#agent > summary').click();
+  await popup.getByText('需重新授权').waitFor();
+  assert.deepEqual(await checked(), [false, false, false, false]);
+  await popup.locator('#agent-save').click();
+  await popup.locator('#agent-connected').waitFor();
+  assert.deepEqual(await storedGrant(), grant);
   // An existing non-sharing listener must stay alive. Joining the second
   // port should still work when the first one subsequently becomes free.
   const occupy = i => new Promise(resolve => listeners[i].listen(ports[i], '127.0.0.1', resolve));
   const release = i => new Promise(resolve => listeners[i].close(resolve));
   await occupy(0);
-  const compatible = await start(grant.key);
+  const compatible = await start();
+  // A gateway may make its first tool call before the extension reconnects.
+  const firstCall = read('list_pages', {}, compatible);
   await request({ type: 'agent-reconnect' });
   await popup.locator('#agent-state.online').waitFor();
-  assert.equal((await read('list_pages', {}, compatible)).items.length, 1);
+  assert.equal((await firstCall).items.length, 1);
   await release(0);
-  const joined = await start(grant.key);
+  const joined = await start();
   assert.equal((await read('list_pages', {}, joined)).items.length, 1);
   await joined.close();
   await compatible.close();
   await popup.locator('#agent-state.online').waitFor({ state: 'hidden' });
 
-  client = await start(grant.key);
+  client = await start();
   assert.equal((await client.listTools()).tools.length, 21);
   await popup.locator('#agent-retry').click();
   await popup.locator('#agent-state.online').waitFor();
@@ -186,8 +210,7 @@ test('DraftPins: stdio MCP 与真实插件的授权、双向批注和撤销', { 
   const { pageId, version } = pages.items[0];
   assert.equal(version, 1);
   const owner = client;
-  const [second, third] = await Promise.all([start(grant.key), start(grant.key)]);
-  await assert.rejects(openBridge('0'.repeat(64), ports), /密钥/);
+  const [second, third] = await Promise.all([start(), start()]);
   const concurrent = await Promise.all([
     read('list_pages'), read('get_versions', { pageId }, second), read('list_projects', {}, third)
   ]);
@@ -483,6 +506,6 @@ test('DraftPins: stdio MCP 与真实插件的授权、双向批注和撤销', { 
   await Promise.all([client.close(), third.close()]);
   await occupy(0);
   await occupy(1);
-  await assert.rejects(openBridge(grant.key, ports), /均被不支持共享的服务占用/);
-  assert.equal(await worker.evaluate(async () => Boolean((await chrome.storage.local.get('agentGrant')).agentGrant)), false);
+  await assert.rejects(openBridge(ports), /均被不支持共享的服务占用/);
+  assert.equal(await storedGrant(), undefined);
 });

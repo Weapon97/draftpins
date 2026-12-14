@@ -235,15 +235,16 @@ async function agentAction(type, options = {}) {
   $('agent-error').textContent = '';
   try {
     const grant = await send({ type, ...options });
+    const active = grant && !grant.needsConfirmation;
     agentConnection(Boolean(grant?.connected));
-    if (!grant) $('agent-state').textContent = '未开启';
-    $('agent-connected').hidden = !grant;
-    $('agent-empty').hidden = Boolean(grant || trackedPageId);
-    $('agent-form').hidden = Boolean(grant) || !trackedPageId;
+    if (!active) $('agent-state').textContent = grant ? '需重新授权' : '未开启';
+    $('agent-connected').hidden = !active;
+    $('agent-empty').hidden = Boolean(active || trackedPageId);
+    $('agent-form').hidden = Boolean(active) || !trackedPageId;
     $('agent-adjust').hidden = !trackedPageId;
     $('agent-adjust').setAttribute('aria-expanded', 'false');
-    $('agent-install').open = Boolean(grant && !grant.connected && type !== 'agent-reconnect');
-    $('agent-save').textContent = grant ? '更新授权范围' : '授权并生成配置';
+    $('agent-install').open = Boolean(active && !grant.connected && type !== 'agent-reconnect');
+    $('agent-save').textContent = active ? '更新授权范围' : '开启本机协作';
     const group = [...project.options].find(option => option.value === trackedProjectId);
     $('agent-scope').options[1].textContent = '整个分组 · ' + (group?.textContent ?? '');
     const sameGroup = grant?.projectId && grant.projectId === trackedProjectId;
@@ -252,7 +253,7 @@ async function agentAction(type, options = {}) {
     for (const permission of ['write', 'live', 'images', 'photos']) {
       $('agent-' + permission).checked = !grant || grant[permission] === true;
     }
-    if (!grant) return;
+    if (!active) return;
     $('agent-access').textContent = (grant.pageId ? '页面：' : '分组：') + grant.label +
       (grant.write ? ' · 读写' : ' · 只读') + (grant.live ? ' · 可看页面' : '') + (grant.photos ? ' · 含附图' : '') + (grant.images ? ' · 含消息图片' : '') +
       (grant.memos && grant.memos !== 'off' ? ' · 备忘录：' + $('agent-memos').selectedOptions[0].text : '');
@@ -280,7 +281,8 @@ $('agent-retry').addEventListener('click', () => agentAction('agent-reconnect'))
 $('agent-disable').addEventListener('click', () => agentAction('agent-disable'));
 const agentClient = $('agent-client');
 const destinations = {
-  codex: '添加到 ~/.codex/config.toml，再重启 Codex。已有 DraftPins 时替换原来的两段。',
+  codex: '添加到 ~/.codex/config.toml，再重启 Codex。已有 DraftPins 时替换原配置。',
+  magpie: '在资源库 → MCP 服务器中，将命令粘贴到 draftpins。保存后关闭再开启这一项。',
   cursor: '保存到 ~/.cursor/mcp.json，再在 Cursor 的 MCP 设置里启用 DraftPins。',
   claude: '退出 Claude Code 后保存到 ~/.claude.json。重启后输入 /mcp 查看状态。',
   copilot: '保存到 ~/.copilot/mcp-config.json。在命令面板运行 MCP: List Servers 启动。',
@@ -289,8 +291,9 @@ const destinations = {
 function showAgentClient() {
   feedback.textContent = '';
   $('agent-destination').textContent = destinations[agentClient.value];
-  $('agent-config').textContent = agentClient.value === 'codex' ? '复制配置' : '复制新配置';
-  $('agent-merge').hidden = agentClient.value === 'codex';
+  $('agent-config').textContent = agentClient.value === 'magpie' ? '复制命令' :
+    agentClient.value === 'codex' ? '复制配置' : '复制新配置';
+  $('agent-merge').hidden = ['codex', 'magpie'].includes(agentClient.value);
   $('agent-merge').open = false;
 }
 // Switching to the editor to copy an existing file closes the browser popup.
@@ -302,16 +305,13 @@ agentClient.addEventListener('change', () => {
 });
 showAgentClient();
 
-function agentConfig(client, key, original) {
+function agentConfig(client, original) {
   const command = 'npx';
   const args = ['-y', '--prefer-online', 'draftpins-mcp@latest'];
-  const env = { DRAFTPINS_KEY: key };
+  if (client === 'magpie') return [command, ...args].join(' ');
   if (client === 'codex') return `[mcp_servers.draftpins]
 command = "${command}"
-args = ${JSON.stringify(args)}
-
-[mcp_servers.draftpins.env]
-DRAFTPINS_KEY = "${key}"`;
+args = ${JSON.stringify(args)}`;
 
   let config = {};
   if (original !== undefined) {
@@ -335,8 +335,8 @@ DRAFTPINS_KEY = "${key}"`;
   }
   config.mcpServers ??= {};
   config.mcpServers.draftpins = client === 'copilot'
-    ? { type: 'stdio', command, args, env, tools: ['*'] }
-    : { command, args, env };
+    ? { type: 'stdio', command, args, tools: ['*'] }
+    : { command, args };
   return JSON.stringify(config, null, 2);
 }
 
@@ -345,12 +345,11 @@ async function copyAgentConfig(original) {
   feedback.textContent = '';
   feedback.classList.remove('error');
   try {
-    const { agentGrant } = await chrome.storage.local.get('agentGrant');
-    if (!agentGrant) throw new Error('请重新授权。');
-    const config = agentConfig(client, agentGrant.key, original);
+    const config = agentConfig(client, original);
     await navigator.clipboard.writeText(config);
     if (original !== undefined) feedback.textContent = '已合并并复制，粘贴回原文件后保存。';
     else if (client === 'codex') feedback.textContent = '已复制 Codex 配置。';
+    else if (client === 'magpie') feedback.textContent = '已复制 Magpie 启动命令。';
     else feedback.textContent = '已复制。仅新文件可直接粘贴，已有配置请先合并。';
   } catch (error) {
     feedback.classList.add('error');

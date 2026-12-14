@@ -1,106 +1,89 @@
 import { pageUrl } from './model.js';
 
-// The extension dials out only after the user grants access. Both endpoints
-// prove possession of the key without putting it in a URL or sending it.
 const alarm = 'draftpins-mcp';
 const ports = [39127, 39128];
-const encoder = new TextEncoder();
-const hex = bytes => Array.from(new Uint8Array(bytes), n => n.toString(16).padStart(2, '0')).join('');
 
 export function agentLink(enqueue, run) {
-  const links = new Map();
-  let connected = false;
-  const settings = async () => (await chrome.storage.local.get('agentGrant')).agentGrant;
+  let socket, connected = false;
 
-  function updateState() {
-    const value = [...links.values()].some(link => link.ready);
+  async function settings() {
+    const { agentGrant } = await chrome.storage.local.get('agentGrant');
+    // A grant to specific clients isn't consent to access by all local programs.
+    // Keep the user's selections and Agent identity until they explicitly opt in.
+    if (agentGrant && 'key' in agentGrant) {
+      delete agentGrant.key;
+      agentGrant.local = false;
+      await chrome.storage.local.set({ agentGrant });
+      await chrome.alarms.clear(alarm);
+    }
+    return agentGrant;
+  }
+
+  function updateState(value) {
     if (connected === value) return;
     connected = value;
     void chrome.runtime.sendMessage({ type: 'agent-link-state', connected }).catch(() => {});
   }
 
-  function disconnect(keepReady = false) {
-    for (const [port, link] of links) {
-      if (keepReady && link.ready) continue;
-      links.delete(port);
-      link.ws.close();
-    }
-    updateState();
+  function disconnect() {
+    const previous = socket;
+    socket = null;
+    previous?.close();
+    updateState(false);
   }
 
   async function connect() {
+    if (socket) return;
     const grant = await settings();
-    if (!grant) return;
+    if (!grant?.local) return;
+    if (!await chrome.alarms.get(alarm)) await chrome.alarms.create(alarm, { periodInMinutes: 0.5 });
     open(grant, ports[0]);
-    if (links.get(ports[0]).legacy) open(grant, ports[1]);
   }
 
   function open(grant, port) {
-    if (links.has(port)) return;
-    const ws = new WebSocket('ws://127.0.0.1:' + port + '/draftpins');
-    const link = { ws, ready: false };
-    links.set(port, link);
-    const current = () => links.get(port) === link;
-    const timeout = setTimeout(() => ws.close(), 5000);
-    let heartbeat, expected;
+    const ws = new WebSocket('ws://127.0.0.1:' + port + '/draftpins/local');
+    socket = ws;
+    const timeout = setTimeout(() => ws.close(), 2500);
+    let heartbeat;
     ws.onclose = () => {
       clearTimeout(timeout);
       clearInterval(heartbeat);
-      if (!current()) return;
-      links.delete(port);
-      updateState();
-      if (link.ready) {
-        // Allow another running MCP instance to take over before the next alarm.
+      if (socket !== ws) return;
+      socket = null;
+      if (connected) {
+        updateState(false);
+        // Give another running MCP instance time to take over.
         setTimeout(() => void enqueue(connect), 250);
       } else if (port === ports[0]) open(grant, ports[1]);
     };
     ws.onmessage = async event => {
-      if (!current()) return;
+      if (socket !== ws) return;
       try {
         const packet = JSON.parse(event.data);
-        if (!link.ready) {
-          if (!expected) {
-            if (typeof packet.challenge !== 'string' || !/^[a-f0-9-]{36}$/.test(packet.challenge)) return ws.close();
-            const key = await crypto.subtle.importKey('raw', encoder.encode(grant.key),
-              { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-            const nonce = crypto.randomUUID();
-            const pair = packet.challenge + ':' + nonce;
-            const sign = async role => hex(await crypto.subtle.sign('HMAC', key, encoder.encode(role + ':' + pair)));
-            expected = await sign('server');
-            ws.send(JSON.stringify({ nonce, proof: await sign('extension') }));
-            return;
-          }
-          if (packet.proof !== expected) return ws.close();
-          link.ready = true;
-          link.legacy = !packet.shared;
-          updateState();
-          if (port === ports[0] && link.legacy) open(grant, ports[1]);
+        if (!connected) {
+          if (packet.ready !== 'draftpins-local-v1') return ws.close();
           clearTimeout(timeout);
+          updateState(true);
           heartbeat = setInterval(() => ws.send('{}'), 20000);
           return;
         }
         const { id, name, args } = packet;
         if (typeof id !== 'string') return;
         const reply = await enqueue(async () => {
-          if (!current() || ws.readyState !== WebSocket.OPEN) return;
+          if (socket !== ws || ws.readyState !== WebSocket.OPEN) return;
           try { return { id, result: await run(grant, name, args) }; }
           catch (error) { return { id, error: error.message }; }
         });
-        if (current() && reply) ws.send(JSON.stringify(reply));
+        if (socket === ws && reply) ws.send(JSON.stringify(reply));
       } catch {
         ws.close();
       }
     };
   }
 
-  async function resume() {
-    if (!await settings()) return;
-    if (!await chrome.alarms.get(alarm)) await chrome.alarms.create(alarm, { periodInMinutes: 0.5 });
-    await connect();
-  }
   chrome.alarms.onAlarm.addListener(item => { if (item.name === alarm) void enqueue(connect); });
-  chrome.runtime.onStartup.addListener(() => enqueue(resume));
-  void enqueue(resume);
+  chrome.runtime.onStartup.addListener(() => enqueue(connect));
+  void enqueue(connect);
 
   // Called only by the extension popup, in the same queue as data operations.
   return async function manage(message, index) {
@@ -118,7 +101,7 @@ export function agentLink(enqueue, run) {
       if ((route.url !== message.url && pageUrl(message.url) !== route.url) ||
           (group && message.projectId !== route.projectId)) throw new Error('页面或分组已变化，请重新打开插件。');
       grant = {
-        key: grant?.key ?? hex(crypto.getRandomValues(new Uint8Array(32))),
+        local: true,
         agentId: grant?.agentId ?? crypto.randomUUID(),
         ...(group ? { projectId: route.projectId } : { pageId: route.id, url: route.url }),
         memos: ['read', 'write', 'delete'].includes(message.memos) ? message.memos : 'off',
@@ -126,17 +109,17 @@ export function agentLink(enqueue, run) {
       };
       disconnect();
       await chrome.storage.local.set({ agentGrant: grant });
-      await resume();
+      await connect();
     }
     if (!grant) return null;
-    if (message.type === 'agent-reconnect') {
-      disconnect(true);
+    if (message.type === 'agent-reconnect' && grant.local && !connected) {
+      disconnect();
       await connect();
     }
     const label = grant.pageId
       ? index.routes.find(item => item.id === grant.pageId && item.url === grant.url)?.title
       : index.projects.find(item => item.id === grant.projectId)?.name;
-    return { connected, label: label ?? '原授权范围已失效', pageId: grant.pageId, projectId: grant.projectId,
+    return { connected, needsConfirmation: !grant.local, label: label ?? '原授权范围已失效', pageId: grant.pageId, projectId: grant.projectId,
       memos: grant.memos ?? 'off', write: grant.write, photos: grant.photos, images: grant.images === true, live: grant.live === true };
   };
 }
