@@ -520,6 +520,112 @@ test('默认分组按页面记忆，切回未分组和打开同页副本互不�
   await expectGroup('仪表二期');
 });
 
+test('加入只建关联，确认迁移才合并同页两组的批注、截图和复查记录', async t => {
+  const { page, base, worker, site, ui, until, press, show, readStorage, downloads } = await workspace(t);
+  await page.goto(base + '/orders');
+  async function annotate(body) {
+    await press('写批注');
+    await show('点一下要批注的位置');
+    await page.locator('#refund').click();
+    await show('新批注');
+    await page.keyboard.insertText(body);
+    await press('保存批注');
+    await show(body);
+    await press('关闭', '.drawer button');
+  }
+  await annotate('历史退款规则');
+  await press('贴便签', '.launcher button');
+  await page.mouse.click(520, 240);
+  await until(() => ui(function () { return this.activeElement?.matches('.sticky-editor textarea'); }), '便签未打开');
+  await page.keyboard.insertText('历史便签');
+  await press('薄荷绿', '.sticky-editor button');
+  await press('保存便签');
+  await show('历史便签');
+  await press('未分组', '.group-trigger');
+  await press('迁移至分组…', '.group-menu button');
+  await show('1 条批注');
+  await press('取消', '.group-migration button');
+  await press('＋ 新建分组', '.group-menu button');
+  await page.keyboard.insertText('退款改版');
+  await press('创建', '.group-form button');
+  await press('本页批注 0', '.launcher button');
+  await show('这页还没有批注');
+  await press('关闭', '.drawer button');
+  await annotate('本期退款规则');
+  site.source = original.replace('>退款<', '>申请退款<');
+  await page.reload();
+  await press('1 条待复查', '.launcher button');
+  await press('确认已复查');
+  await show('已全部复查');
+  await press('关闭', '.drawer button');
+  await press('退款改版', '.group-trigger');
+  await press('未分组', '.group-menu button');
+  await press('1 条待复查', '.launcher button');
+  await show('历史退款规则');
+  await press('关闭', '.drawer button');
+  // Only the source has seen this next change at the time of migration.
+  site.source = original;
+  await page.reload();
+  await show('页面回到 V1');
+  await press('关闭版本提醒');
+  await show('1 条待复查');
+  const before = exportBackup(await readStorage());
+  const [old, current] = ['personal', before.pages[0].groupIds[1]].map(id =>
+    before.pages[0].threads.find(item => item.groupId === id));
+  assert.equal(old.number, current.number);
+  const draft = id => 'draft:memos:page:' + before.pages[0].id + ':' + id + ':new';
+  const from = draft('personal'), to = draft(current.groupId);
+  await worker.evaluate(data => chrome.storage.local.set(data), {
+    [from]: { body: '历史草稿' }, ['images:' + from]: ['历史附图'], [to]: { body: '新草稿' }
+  });
+  await press('未分组', '.group-trigger');
+  await press('迁移至分组…', '.group-menu button');
+  await show('确认迁移');
+  await page.mouse.move(80, 80);
+  await page.screenshot({ path: 'test-results/group-migration.png', clip: await ui(function () {
+    const rect = this.querySelector('.group-menu').getBoundingClientRect();
+    return { x: rect.left - 26, y: rect.top - 26, width: rect.width + 52, height: rect.height + 32 };
+  }) });
+  await press('确认迁移');
+  await show('两边都有未保存的备忘录草稿');
+  const unchanged = await readStorage();
+  assert.equal(unchanged[from].body, '历史草稿');
+  assert.equal(unchanged[to].body, '新草稿');
+  assert.deepEqual(exportBackup(unchanged).pages, before.pages);
+  await worker.evaluate(key => chrome.storage.local.remove(key), to);
+  await press('确认迁移');
+  await show('历史便签');
+  await press('本页批注 2', '.launcher button');
+  await show('历史退款规则');
+  await show('本期退款规则');
+  const records = await until(async () => {
+    const data = await readStorage();
+    if (!data['page:' + before.pages[0].id].visits.at(-1).pendingReviewIds) return data;
+  }, '合并后没有补齐目标组未计算的复查');
+  assert.equal(records[to].body, '历史草稿');
+  assert.deepEqual(records['images:' + to], ['历史附图']);
+  assert.ok(!records[from] && !records['images:' + from]);
+  const archive = exportBackup(records);
+  const restored = exportBackup(restoreBackup(archive));
+  const [saved] = restored.pages;
+  assert.deepEqual(saved.groupIds, [current.groupId]);
+  assert.deepEqual(saved.threads.map(row => row.number), [1, 2]);
+  assert.equal(saved.threads[1].id, old.id);
+  assert.equal(saved.threads[1].previousNumber, 1);
+  assert.deepEqual(restored.memos, [{ ...before.memos[0], groupId: current.groupId }]);
+  assert.deepEqual(restored.attachments, before.attachments);
+  assert.deepEqual(saved.versions, before.pages[0].versions);
+  assert.deepEqual(saved.visits[1].reviews[current.groupId].map(item => [item.id, Boolean(item.confirmed)]),
+    [[current.id, true], [old.id, false]]);
+  assert.deepEqual(saved.visits[2].reviews[current.groupId].map(item => item.id), [old.id, current.id]);
+  await press('导出评审单');
+  const report = await until(async () => (await readdir(downloads)).find(file => file.endsWith('.html')), '没有导出评审单');
+  const html = await readFile(join(downloads, report), 'utf8');
+  for (const item of [old, current]) {
+    assert.ok(html.includes(item.records[0].body) && html.includes(before.attachments[item.attachmentId]));
+  }
+});
+
 test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout: 60000 }, async t => {
   const { page, browser, worker, base, popup, popupUrl, cdp, downloads, site, ui, until, press, show,
     showCard, copyPng, pinHasColor, chooseMarkers, hoverPin, expectAnnotatedPage, readStorage, quickEntry } = await workspace(t);

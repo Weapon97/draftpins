@@ -207,11 +207,11 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
 
   client = await start();
   const tools = (await client.listTools()).tools;
-  assert.equal(tools.length, 34);
-  for (const name of ['create_group', 'rename_group', 'add_group_pages', 'remove_group_pages', 'delete_group']) {
+  assert.equal(tools.length, 35);
+  for (const name of ['create_group', 'rename_group', 'add_group_pages', 'migrate_ungrouped_pages', 'remove_group_pages', 'delete_group']) {
     const { inputSchema, annotations } = tools.find(tool => tool.name === name);
     assert.equal(annotations.readOnlyHint, false);
-    assert.equal(annotations.destructiveHint, ['remove_group_pages', 'delete_group'].includes(name));
+    assert.equal(annotations.destructiveHint, ['migrate_ungrouped_pages', 'remove_group_pages', 'delete_group'].includes(name));
     assert.equal(inputSchema.required.includes('groupId'), name !== 'create_group');
   }
   const colors = ['blue', 'green', 'yellow', 'orange', 'red', 'purple'];
@@ -239,6 +239,7 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
   assert.equal(concurrent[1].versions.length, 1);
   assert.equal(concurrent[2].write, true);
   assert.equal(concurrent[2].groupManagement, true);
+  assert.equal(concurrent[2].groupMigration, true);
   assert.equal(concurrent[2].deleteOwnComments, true);
   assert.deepEqual(concurrent[2].commentColors, colors);
   client = second;
@@ -687,6 +688,30 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
   const fresh = await reloaded;
   assert.equal((await read('get_comment', ref)).messages[0].author, 'agent');
   assert.equal((await read('get_comment', ref)).color, 'red');
+  const original = await read('get_comment', ref);
+  const photo = (await call('get_screenshot', ref)).content[1].data;
+  const linkedMemo = await read('create_memo', { pageId, groupId: 'personal', title: '原始需求', commentNumbers: [ref.number] });
+  const existingMemo = await read('create_memo', { pageId, groupId, title: '目标组备忘录' });
+  const move = { groupId, pageIds: [pageId, pageId, other.id] };
+  await denied('migrate_ungrouped_pages', { ...move, groupId: 'personal' }, /未分组/);
+  await denied('migrate_ungrouped_pages', { groupId, pageIds: [pageId, added.pageId] }, /未分组/);
+  assert.deepEqual((await read('get_comment', ref)).messages, original.messages);
+  const migrated = await read('migrate_ungrouped_pages', move, third);
+  assert.equal(migrated.pages.length, 2);
+  const newNumber = migrated.pages[0].renumbered.find(item => item.from === ref.number).to;
+  const movedRef = { pageId, groupId, number: newNumber };
+  const moved = await read('get_comment', movedRef);
+  assert.deepEqual(moved.messages, original.messages);
+  assert.deepEqual(moved.resolutionHistory, original.resolutionHistory);
+  assert.equal(moved.color, original.color);
+  assert.equal(moved.previousNumber, ref.number);
+  assert.ok((await call('get_screenshot', movedRef)).content[1].data === photo);
+  assert.equal((await read('get_comment', sameNumber)).body, '仅订单组');
+  assert.deepEqual((await read('get_memo', { pageId, groupId, memoId: linkedMemo.memoId })).commentNumbers, [newNumber]);
+  assert.equal((await read('get_memo', { pageId, groupId, memoId: existingMemo.memoId })).title, '目标组备忘录');
+  assert.deepEqual(await read('get_memo', { ...memo, groupId }), trimmed);
+  assert.ok(!(await read('list_pages', { groupId: 'personal' })).items.some(item => move.pageIds.includes(item.pageId)));
+  await denied('migrate_ungrouped_pages', move, /未分组/);
   assert.deepEqual(await fresh.evaluate(() => chrome.storage.local.get(['agentId', 'agentGrant'])), { agentId });
   await unrelated.goto(settings);
   await unrelated.locator('#agent-state.online').waitFor();

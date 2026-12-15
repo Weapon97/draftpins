@@ -1,7 +1,8 @@
 import { blankPage, pageKey, pageUrl, personalProject } from './model.js';
 import { chooseProject, inGroup, joinGroup, leaveGroup, memoKey, newRoute, renameGroup, setDocumentRole } from './groups.js';
+import { migrateUngroupedPages } from './group-migration.js';
 
-export const groupTools = ['create_group', 'rename_group', 'add_group_pages', 'remove_group_pages', 'delete_group'];
+export const groupTools = ['create_group', 'rename_group', 'add_group_pages', 'migrate_ungrouped_pages', 'remove_group_pages', 'delete_group'];
 
 export function canManageGroups(grant) {
   return Boolean(grant.all && grant.write && !grant.pageId && !grant.projectId);
@@ -86,6 +87,11 @@ export async function manageGroup(index, name, args, { store, getPage, notifyGro
   if (!group) throw new Error('分组不存在，请先调用 list_projects。');
   const groupId = group.id;
   if (groupId === personalProject.id) throw new Error('不能管理系统保留的「未分组」。');
+  if (name === 'migrate_ungrouped_pages') {
+    const result = await migrateUngroupedPages(index, group, args.pageIds, store);
+    await notifyGroup(index, groupId, { migrated: args.pageIds });
+    return result;
+  }
   const changes = { registry: index };
   const result = { groupId };
   if (create || name === 'add_group_pages') {

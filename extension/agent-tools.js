@@ -204,7 +204,8 @@ export async function runTool(grant, name, args, index, services) {
   if (name === 'list_projects') {
     const ids = new Set(routes.flatMap(route => route.groupIds));
     const projects = index.projects.filter(item => grant.all || (ids.has(item.id) && (!selected || selected === item.id)));
-    return { projects: projects.map(({ id, name }) => ({ id, name })), groups: true, groupManagement: canManageGroups(grant),
+    return { projects: projects.map(({ id, name }) => ({ id, name })), groups: true,
+      groupManagement: canManageGroups(grant), groupMigration: canManageGroups(grant),
       memos: grant.memos ?? 'off', deleteOwnMemos: grant.deleteOwnMemos === true,
       deleteOwnComments: Boolean(grant.write && grant.agentId), commentColors: pinColors.map(item => item.id),
       scope: grant.all ? 'all' : grant.pageId ? 'page' : 'project', write: grant.write,

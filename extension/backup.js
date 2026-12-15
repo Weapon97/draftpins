@@ -130,6 +130,13 @@ export function restoreBackup(backup) {
     }
     if (!legacy) {
       for (const visit of visits) {
+        if (visit.pendingReviewIds) {
+          check(Array.isArray(visit.pendingReviewIds) && visit.pendingReviewIds.every(id => {
+            const thread = page.threads.find(item => item.id === id);
+            const saved = thread && visit.reviews?.[thread.groupId];
+            return Array.isArray(saved) && !saved.some(item => item.id === id);
+          }));
+        }
         for (const [group, items] of Object.entries(visit.reviews ?? {})) {
           check(allGroups(route).includes(group) && Array.isArray(items) &&
             items.every(item => page.threads.some(t => t.groupId === group && t.id === item.id)));

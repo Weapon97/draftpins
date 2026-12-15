@@ -1,6 +1,7 @@
 import { chooseProject, inGroup, joinGroup, leaveGroup, mergePage, migrateGroups, newRoute, pageView,
   orderedGroups, rememberGroup, renameGroup, requireGroup, selectedGroup, setDocumentRole, tabGroupKey } from './groups.js';
 import { addGroupPages } from './group-management.js';
+import { migrateUngroupedPages, ungroupedCounts } from './group-migration.js';
 import { blankPage, blankRegistry, observe, pageKey, pageUrl, personalProject, pinColors,
   setPinColor, sitePattern, snapshotKey, workspaceFiles } from './model.js';
 import { exportBackup, restoreBackup } from './backup.js';
@@ -259,7 +260,18 @@ async function dispatch(message, sender) {
   const groupId = await currentGroup(route, sender.tab.id);
   if (message.groupId !== groupId) throw new Error('当前分组已更改，请重新打开批注。');
   if (message.type === 'list-groups') {
-    return orderedGroups(index.projects, groupId).map(({ name, id }) => ({ id, name, joined: inGroup(route, id) }));
+    const groups = orderedGroups(index.projects, groupId).map(({ name, id }) => ({ id, name, joined: inGroup(route, id) }));
+    const personal = groups.find(group => group.id === personalProject.id && group.joined);
+    if (personal) personal.counts = await ungroupedCounts(store, route.id);
+    return groups;
+  }
+  if (message.type === 'migrate-ungrouped') {
+    const target = chooseProject(index, message);
+    if (message.projectId && target.name !== message.projectName) throw new Error('目标分组已改名，请重新选择。');
+    const result = await migrateUngroupedPages(index, target, [route.id], store);
+    await selectGroup(sender.tab.id, route, target.id);
+    await notifyGroup(index, target.id, { migrated: [route.id], except: sender.tab.id });
+    return result;
   }
   if (message.type === 'group-pages') {
     const members = index.routes.filter(item => inGroup(item, groupId));
@@ -371,12 +383,17 @@ async function dispatch(message, sender) {
       const visit = page.visits.find(item => item.at === message.at && item.from);
       if (!visit) throw new Error('找不到这次版本变化。');
       // Two tabs may finish comparing the same snapshots. Never reopen checked items.
-      if (!visit.review) {
-        const ids = new Set(page.threads.map(thread => thread.id));
-        visit.review = message.items.filter(item => ids.has(item.id))
-          .map(({ id, reason }) => ({ id, reason }));
-        changed.push(visit);
-      } else return [visit];
+      let ids = new Set(page.threads.map(thread => thread.id));
+      if (visit.review) {
+        const pending = visit.pendingReviewIds?.filter(id => ids.has(id) && message.compared?.includes(id));
+        if (!pending?.length) return [visit];
+        ids = new Set(pending);
+        visit.pendingReviewIds = visit.pendingReviewIds.filter(id => !ids.has(id));
+        if (!visit.pendingReviewIds.length) delete visit.pendingReviewIds;
+      }
+      visit.review = (visit.review ?? []).concat(message.items.filter(item => ids.has(item.id))
+        .map(({ id, reason }) => ({ id, reason })));
+      changed.push(visit);
     } else {
       for (const visit of page.visits) {
         if (!message.visits.includes(visit.at)) continue;
@@ -620,7 +637,7 @@ async function selectGroup(tabId, route, groupId, documentId) {
   await chrome.storage.session.remove([jumpKey(tabId), linkKey(tabId)]);
 }
 
-async function notifyGroup(index, groupId, { pages, removed, except } = {}) {
+async function notifyGroup(index, groupId, { pages, removed, migrated, except } = {}) {
   const added = new Set(pages?.filter(page => page.added).map(page => page.pageId));
   const targets = index.routes.filter(route => inGroup(route, groupId) || removed?.includes(route.id));
   if (!targets.length) return;
@@ -630,10 +647,16 @@ async function notifyGroup(index, groupId, { pages, removed, except } = {}) {
     if (tab.id === except || tab.incognito) continue;
     const route = byUrl.get(pageUrl(tab.url, true));
     if (!route) continue;
+    const moved = migrated?.includes(route.id);
+    if (moved) {
+      void chrome.tabs.sendMessage(tab.id, {
+        type: 'workspace:group-change', groupId: personalProject.id
+      }).catch(() => {});
+    }
     // Do not switch existing tabs to a different review when adding the URL.
     const message = added.has(route.id) ? { type: 'workspace:enrolled', url: route.url }
       : { type: 'workspace:group-change', groupId,
-        membersOnly: Boolean(pages || (removed && !removed.includes(route.id))) };
+        membersOnly: Boolean(pages || (removed && !removed.includes(route.id)) || (migrated && !moved)) };
     void chrome.tabs.sendMessage(tab.id, message).catch(() => {});
   }
 }

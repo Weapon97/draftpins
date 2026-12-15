@@ -13,7 +13,10 @@ test('只读或限制范围的连接不能管理分组', async () => {
   for (const grant of [{ all: true, write: false }, { projectId: 'orders', write: true }, { pageId: 'edit', write: true }]) {
     const capabilities = await runTool(grant, 'list_projects', {}, index, {});
     assert.equal(capabilities.groupManagement, false);
+    assert.equal(capabilities.groupMigration, false);
     await assert.rejects(runTool(grant, 'create_group', { name: '退款' }, index, {}), /不允许管理分组/);
+    await assert.rejects(runTool(grant, 'migrate_ungrouped_pages', { groupId: 'orders', pageIds: ['edit'] }, index, {}),
+      /不允许管理分组/);
   }
 });
 

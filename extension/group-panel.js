@@ -64,6 +64,50 @@ globalThis.prototypeNotesGroups = function ({ el, button, iconFor, send, getPage
     field.select();
   }
 
+  function migrationForm(page, groups, counts) {
+    menu.replaceChildren();
+    const run = actions(menu);
+    const form = el('form', 'group-migration');
+    const target = el('select');
+    target.setAttribute('aria-label', '目标分组');
+    const candidates = groups.filter(group => group.id !== 'personal');
+    if (page.groupId === 'personal' && candidates.length > 1) {
+      const prompt = new Option('选择目标分组', '', true, true);
+      prompt.disabled = true;
+      target.add(prompt);
+    }
+    for (const group of candidates) target.add(new Option(group.name, group.id));
+    target.add(new Option('＋ 新建分组', ''));
+    const submit = el('button', 'action primary', '确认迁移');
+    const name = el('input');
+    name.placeholder = '新分组名称';
+    name.setAttribute('aria-label', name.placeholder);
+    name.maxLength = 100;
+    function updateTarget() {
+      submit.disabled = target.selectedOptions[0].disabled;
+      name.hidden = name.disabled = submit.disabled || Boolean(target.value);
+      name.required = !target.value;
+      position();
+      if (!name.hidden) name.focus();
+    }
+    target.onchange = updateTarget;
+    const totals = [];
+    if (counts.comments) totals.push(counts.comments + ' 条批注');
+    if (counts.memos) totals.push(counts.memos + ' 条备忘录');
+    const actionsRow = el('div', 'actions');
+    actionsRow.append(button('取消', showMenu), submit);
+    form.append(el('strong', '', '迁移至分组'), el('span', '', '未分组 · ' + totals.join('、')), target, name,
+      el('span', 'meta', '本页将移出「未分组」。截图、回复和复查记录会一起迁移。'), actionsRow);
+    form.onsubmit = event => {
+      event.preventDefault();
+      const projectId = target.value;
+      const projectName = projectId ? target.selectedOptions[0].textContent : name.value.trim();
+      run(() => change('migrate-ungrouped', { pageId: page.id, groupId: page.groupId, projectId, projectName }));
+    };
+    menu.append(form);
+    updateTarget();
+  }
+
   function showMenu() {
     const page = getPage();
     menu.replaceChildren();
@@ -86,10 +130,15 @@ globalThis.prototypeNotesGroups = function ({ el, button, iconFor, send, getPage
         menu.hidePopover();
         open();
       });
+      const counts = groups.find(group => group.id === 'personal')?.counts;
+      const hasHistory = counts?.comments || counts?.memos;
+      if (hasHistory) {
+        option(page.groupId === 'personal' ? '迁移至分组…' : '迁移未分组记录…', () => migrationForm(page, groups, counts));
+      }
       if (page) menu.append(el('hr'));
       const others = groups.filter(item => !item.joined && item.id !== 'personal');
       if (others.length) {
-        menu.append(el('div', 'meta', '将当前页面加入'));
+        menu.append(el('div', 'meta', hasHistory ? '仅加入页面，不迁移记录' : '将当前页面加入'));
         for (const item of others) option(item.name, () => run(() => change('join-group', { projectId: item.id })));
         menu.append(el('hr'));
       }

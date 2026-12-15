@@ -72,6 +72,10 @@ export function linkThread(source, target, thread, position) {
 export function removePosition(page, id) {
   page.threads = page.threads.filter(thread => thread.id !== id);
   for (const visit of page.visits) {
+    if (visit.pendingReviewIds) {
+      visit.pendingReviewIds = visit.pendingReviewIds.filter(item => item !== id);
+      if (!visit.pendingReviewIds.length) delete visit.pendingReviewIds;
+    }
     if (visit.review) visit.review = visit.review.filter(item => item.id !== id);
     for (const [key, items] of Object.entries(visit.reviews ?? {})) {
       visit.reviews[key] = items.filter(item => item.id !== id);

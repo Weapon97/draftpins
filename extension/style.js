@@ -417,6 +417,11 @@ textarea{resize:vertical;min-height:72px;border-radius:14px}
 .group-error:empty{display:none}
 .group-form{display:flex;gap:6px;padding:4px;width:100%}
 .group-form input{font:inherit;border:1px solid var(--stroke);border-radius:9px;padding:6px 10px;min-width:0;flex:1}
+.group-migration{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;padding:10px}
+.group-migration strong{font-size:16px}
+.group-migration select,.group-migration input{font:inherit;color:var(--ink);background:#fff;border:1px solid var(--stroke);border-radius:9px;padding:8px;min-width:0}
+.group-migration .meta{margin:0;line-height:1.6}
+.group-migration .actions{display:flex;justify-content:flex-end;gap:8px;margin-top:4px}
 .group-panel .line strong{overflow-wrap:anywhere;font-size:16px}
 .group-panel .line button{flex:none}
 .group-panel h3{margin:18px 0 6px}

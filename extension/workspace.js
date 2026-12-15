@@ -192,7 +192,7 @@
       // Resume interrupted comparisons; for older installations only backfill the latest transition.
       const last = page.visits.at(-1);
       for (const visit of page.visits) {
-        if (!visit.from || visit.review || (visit !== last && visit.review !== null)) continue;
+        if (!visit.from || (visit.review && !visit.pendingReviewIds) || (visit !== last && visit.review === undefined)) continue;
         await readReview(visit, visit.to === version ? snapshot.source : undefined, true);
         if (active !== generation) return;
       }
@@ -309,7 +309,7 @@
       }
       render();
     }
-    if (!version && !issue) await refresh();
+    if (!issue && (!version || page.visits.some(visit => visit.pendingReviewIds?.length))) await refresh();
     if (active === generation && jump && !intent) jumpToLocation(jump);
     if (active === generation && intent === 'write') writeComment();
     return active === generation;
@@ -3243,17 +3243,20 @@
   }
 
   async function readReview(visit, source, persist = false) {
-    if (visit.review || (!persist && reviews.get(visit.at)?.items)) return;
+    const pending = persist && visit.review && visit.pendingReviewIds;
+    if ((!pending && visit.review) || (!persist && reviews.get(visit.at)?.items)) return;
+    const threads = pending ? page.threads.filter(thread => pending.includes(thread.id)) : page.threads;
+    if (pending && !threads.length) return;
     const active = generation;
     try {
       const [before, after] = await Promise.all([
         send('snapshot', { version: visit.from }), source ?? send('snapshot', { version: visit.to })
       ]);
       if (active !== generation) return;
-      const items = globalThis.prototypeNotesReview(before, after, page.threads, visit);
+      const items = globalThis.prototypeNotesReview(before, after, threads, visit);
       if (!persist) reviews.set(visit.at, { items });
       else {
-        const saved = await send('save-review', { at: visit.at, items });
+        const saved = await send('save-review', { at: visit.at, items, compared: pending ? threads.map(t => t.id) : undefined });
         if (active === generation) mergeReviews(saved);
       }
     } catch (error) {
