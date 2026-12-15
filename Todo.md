@@ -1,6 +1,6 @@
 # DraftPins 待办
 
-## v0.8.6 · MCP 分组管理
+## 当前基线 · MCP 分组管理（[draftpins-mcp@0.8.6](https://www.npmjs.com/package/draftpins-mcp/v/0.8.6) 已发布）
 
 - [x] Agent 可建组、改名、批量加入或移出页面、删除空组。建组时可同时加入 PRD 和原型链接，按组设置页面角色。见[管理分组](mcp/README.md#用-agent-管理分组)。
 - [x] 移出保留评审记录，有记录的组不允许删除。空组可备份恢复。只读或限定范围的连接不能管理分组。
