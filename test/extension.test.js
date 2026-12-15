@@ -332,6 +332,9 @@ test('同网址两组：切换、版本复查、整组与选网址导出、移�
     return tab;
   };
   const prior = await open('/orders');
+  const priorSession = await browser.newCDPSession(prior);
+  const groupLabel = function () { return this.querySelector('.group-trigger')?.textContent; };
+  await until(async () => await ui(groupLabel, null, priorSession) === '未分组', '原页面应显示未分组');
   const fresh = await open('/requirements');
   const duplicate = await open('/requirements#heading');
   const untouched = await open('/reconcile.html#/orders');
@@ -372,11 +375,11 @@ test('同网址两组：切换、版本复查、整组与选网址导出、移�
     clip: await ui(function () { return this.querySelector('.drawer').getBoundingClientRect().toJSON(); }) });
   await press('加入分组 (2)');
   await show('共 3 个页面');
-  for (const tab of [fresh, duplicate]) {
+  assert.equal(await ui(groupLabel, null, priorSession), '未分组', '批量加入不能抢走已打开的评审');
+  await prior.reload();
+  for (const tab of [prior, fresh, duplicate]) {
     const session = await browser.newCDPSession(tab);
-    await until(() => ui(function () {
-      return this.querySelector('.group-trigger')?.textContent === '退款改版';
-    }, null, session), '新加入的网页没有显示本组工具栏');
+    await until(async () => await ui(groupLabel, null, session) === '退款改版', '新加入的网页没有显示本组工具栏');
   }
   await worker.evaluate(id => chrome.windows.remove(id), otherWindow);
   for (const tab of [prior, fresh, duplicate, untouched]) await tab.close();
@@ -389,6 +392,7 @@ test('同网址两组：切换、版本复查、整组与选网址导出、移�
   const backup = exportBackup(await readStorage());
   assert.equal(backup.pages.length, 3);
   const shared = backup.pages.find(item => item.url === url);
+  assert.ok(!Object.hasOwn(shared, 'preferredGroupId'), '本机分组偏好不应进入评审备份');
   assert.equal(shared.versions.length, 1);
   assert.deepEqual(shared.threads.map(t => t.number), [1, 1]);
   const [a, b] = shared.groupIds;
@@ -458,6 +462,62 @@ test('同网址两组：切换、版本复查、整组与选网址导出、移�
   await until(() => ui(function () {
     return this.querySelector('.group-trigger')?.textContent === '退款改版';
   }), '直接加入页面没有切换到所选分组');
+});
+
+test('默认分组按页面记忆，切回未分组和打开同页副本互不干扰', async t => {
+  const { page, browser, base, popup, ui, press, show, until } = await workspace(t);
+  const url = base + '/meter';
+  await page.goto(url);
+  await (await popup()).click('track');
+  const expectGroup = async (name, session) => until(() => ui(function (name) {
+    return this.querySelector('.group-trigger')?.textContent === name;
+  }, name, session), '工具栏未显示' + name);
+  async function create(from, name) {
+    await press(from, '.group-trigger');
+    await press('＋ 新建分组', '.group-menu button');
+    await page.keyboard.insertText(name);
+    await press('创建', '.group-form button');
+    await expectGroup(name);
+  }
+  await create('未分组', '仪表一期');
+  await create('仪表一期', '仪表二期');
+  const copy = await browser.newPage();
+  const other = await browser.newCDPSession(copy);
+  await copy.goto(url);
+  await expectGroup('仪表二期', other);
+  await page.bringToFront();
+  await press('仪表二期', '.group-trigger');
+  await show('查看本组页面');
+  assert.deepEqual(await ui(function () {
+    return [...this.querySelectorAll('.group-menu [aria-pressed]')].map(item =>
+      [item.textContent, item.getAttribute('aria-pressed')]);
+  }), [['仪表二期', 'true'], ['仪表一期', 'false'], ['未分组', 'false']]);
+  await press('仪表一期', '.group-menu button');
+  await press('仪表一期', '.group-trigger');
+  await press('未分组', '.group-menu button');
+  await expectGroup('未分组');
+  await page.reload();
+  await expectGroup('未分组');
+  await copy.reload();
+  await expectGroup('仪表二期', other);
+  await copy.close();
+  const fresh = await browser.newPage();
+  await fresh.goto(url);
+  await expectGroup('仪表一期', await browser.newCDPSession(fresh));
+  const settings = await popup();
+  assert.deepEqual(await settings.evaluate(() => [...document.querySelector('#project').options].map(item => item.text)),
+    ['仪表一期', '仪表二期', '未分组', '新建分组…']);
+  await settings.evaluate(() => { setTimeout(() => window.close()); });
+  await fresh.close();
+  await page.bringToFront();
+  await press('未分组', '.group-trigger');
+  await press('仪表一期', '.group-menu button');
+  await press('仪表一期', '.group-trigger');
+  await press('查看本组页面');
+  await press('管理当前页', 'summary');
+  await press('从本组移出');
+  await press('确认移出');
+  await expectGroup('仪表二期');
 });
 
 test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout: 60000 }, async t => {
@@ -1686,6 +1746,9 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
     await chrome.storage.local.set({ [key]: saved });
   }, 'page:' + prototype.id);
   await page.goto(url);
+  await expectToolbar('订单迭代');
+  await press('订单迭代', '.group-trigger');
+  await press('未分组', '.group-menu button');
   await press('本页批注 5', '.launcher button');
   await press('1', '.thread .num');
   await show('以财务入账时间为准。');

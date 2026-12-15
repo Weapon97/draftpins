@@ -1,5 +1,6 @@
 import { pageUrl, personalProject } from './model.js';
 import { exportBackup } from './backup.js';
+import { orderedGroups, selectedGroup } from './groups.js';
 
 const $ = id => document.getElementById(id);
 const status = $('status');
@@ -14,7 +15,7 @@ const defaultTitle = (tab?.title?.trim() || address?.hostname || '').slice(0, 10
 let isTracked = false;
 let trackedPageId;
 let busy = false;
-let joined = [], currentGroup;
+let projects, joined = [], currentGroup;
 
 function showStatus(text = '', error = false) {
   status.textContent = text;
@@ -99,13 +100,11 @@ async function saveSettings(settings) {
   showStatus();
   try {
     const { route, title, groupId, projectName } = await send({ type: 'update-page', pageId: trackedPageId, ...settings });
-    if (![...project.options].some(option => option.value === groupId)) {
-      project.add(new Option(projectName, groupId), project.options.length - 1);
-    }
+    if (!projects.some(item => item.id === groupId)) projects.push({ id: groupId, name: projectName });
     joined = route.groupIds;
     currentGroup = groupId;
     $('group-name').textContent = projectName;
-    project.value = groupId;
+    renderGroups();
     $('title').value = title;
     $('project-name').value = '';
     showPage(title);
@@ -276,11 +275,20 @@ $('export').addEventListener('click', async () => {
   }
 });
 
+function renderGroups() {
+  const groups = projects.filter(item => item.id !== personalProject.id);
+  if (!isTracked || joined.includes(personalProject.id)) groups.push(personalProject);
+  project.replaceChildren(...orderedGroups(groups, currentGroup).map(item => new Option(item.name, item.id)),
+    new Option('新建分组…', ''));
+  project.value = currentGroup;
+}
+
 try {
   if (!url || tab.incognito) {
     showStatus('请在普通窗口中打开要批注的网页。');
   } else {
     const state = await send({ type: 'setup' });
+    projects = state.projects;
     isTracked = Boolean(state.route);
     trackedPageId = state.route?.id;
     $('page').hidden = false;
@@ -290,19 +298,14 @@ try {
     setting.hidden = false;
     currentGroup = state.groupId ?? personalProject.id;
     joined = state.route?.groupIds ?? [];
-    $('group-name').textContent = state.projects.find(item => item.id === currentGroup)?.name ?? personalProject.name;
+    $('group-name').textContent = projects.find(item => item.id === currentGroup)?.name ?? personalProject.name;
     $('title').value = state.route?.title ?? defaultTitle;
-    if (!state.route || joined.includes(personalProject.id)) project.add(new Option(personalProject.name, personalProject.id));
-    for (const item of state.projects) {
-      if (item.id !== personalProject.id) project.add(new Option(item.name, item.id));
-    }
-    project.add(new Option('新建分组…', ''));
-    project.value = currentGroup;
+    renderGroups();
     if (state.route) {
       showPage(state.route.title);
     } else {
       for (const item of state.routes) {
-        const owner = state.projects.find(entry => entry.id === item.groupIds[0]);
+        const owner = projects.find(entry => entry.id === selectedGroup(item));
         $('previous').add(new Option(`${owner.name} / ${item.title}`, item.id));
       }
       replacement.hidden = state.routes.length === 0;

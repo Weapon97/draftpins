@@ -18,7 +18,7 @@ export function exportBackup({ registry: index = { projects: [], routes: [] }, .
     attachments: Object.fromEntries(Object.entries(records)
       .filter(([key]) => key.startsWith('attachment:')).map(([key, data]) => [key.slice('attachment:'.length), data])),
     ...(index.prototypes?.length && { prototypes: index.prototypes }),
-    pages: index.routes.map(route => {
+    pages: index.routes.map(({ preferredGroupId, ...route }) => {
       const page = records[pageKey(route.id)];
       return {
         ...route, ...expandPage(page, records, index),

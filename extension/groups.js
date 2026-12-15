@@ -3,8 +3,25 @@ import { pageKey, personalProject, prototypeAt } from './model.js';
 export const tabGroupKey = id => 'group:' + id;
 export const inGroup = (route, id) => route.groupIds.includes(id);
 export const allGroups = route => [...route.groupIds, ...(route.detachedGroupIds ?? [])];
+
+// Agent tabs and cross-page links request a group for the whole tab. A
+// toolbar selection is bound to one page, including a visit to 未分组.
 export function selectedGroup(route, requested) {
-  return inGroup(route, requested) ? requested : route.groupIds[0];
+  if (requested?.pageId) requested = requested.pageId === route.id ? requested.groupId : undefined;
+  if (inGroup(route, requested)) return requested;
+  if (inGroup(route, route.preferredGroupId)) return route.preferredGroupId;
+  return route.groupIds.find(id => id !== personalProject.id) ?? personalProject.id;
+}
+
+export function rememberGroup(route, groupId) {
+  if (groupId === personalProject.id || route.preferredGroupId === groupId) return false;
+  route.preferredGroupId = groupId;
+  return true;
+}
+
+export function orderedGroups(groups, current) {
+  const rank = group => group.id === current ? 0 : group.id === personalProject.id ? 2 : 1;
+  return groups.toSorted((a, b) => rank(a) - rank(b));
 }
 
 export const memoKey = (scope, owner, groupId) => scope === 'page'
@@ -59,6 +76,7 @@ export function leaveGroup(index, route, page) {
     throw new Error('本页仍有跨页批注，请先取消关联，再移出分组。');
   }
   route.groupIds = route.groupIds.filter(id => id !== groupId);
+  if (route.preferredGroupId === groupId) delete route.preferredGroupId;
   (route.detachedGroupIds ??= []).push(groupId);
   if (!route.groupIds.length) joinGroup(route, chooseProject(index, { projectId: personalProject.id }).id);
 }

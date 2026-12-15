@@ -1,5 +1,5 @@
 import { chooseProject, inGroup, joinGroup, leaveGroup, mergePage, migrateGroups, newRoute, pageView,
-  renameGroup, requireGroup, selectedGroup, setDocumentRole, tabGroupKey } from './groups.js';
+  orderedGroups, rememberGroup, renameGroup, requireGroup, selectedGroup, setDocumentRole, tabGroupKey } from './groups.js';
 import { addGroupPages } from './group-management.js';
 import { blankPage, blankRegistry, observe, pageKey, pageUrl, personalProject, pinColors,
   setPinColor, sitePattern, snapshotKey, workspaceFiles } from './model.js';
@@ -70,10 +70,20 @@ function trackedSites(index) {
   return [...new Set(index.routes.map(route => sitePattern(route.url)))];
 }
 
-async function currentGroup(route, tabId) {
+async function currentGroup(route, tabId, documentId) {
   const key = tabGroupKey(tabId);
-  const requested = (await chrome.storage.session.get(key))[key];
-  return selectedGroup(route, requested);
+  let requested = (await chrome.storage.session.get(key))[key];
+  if (!documentId || typeof requested === 'string') return selectedGroup(route, requested);
+  // A batch add must not switch an open personal review mid-edit. Once the
+  // document reloads, only an explicit choice of 未分组 should override a group.
+  if (requested?.documentId && requested.documentId !== documentId) requested = undefined;
+  const groupId = selectedGroup(route, requested);
+  if (requested?.pageId !== route.id || requested.groupId !== groupId) {
+    const selection = { pageId: route.id, groupId };
+    if (groupId === personalProject.id) selection.documentId = documentId;
+    await chrome.storage.session.set({ [key]: selection });
+  }
+  return groupId;
 }
 
 async function getPage(route, index, groupId) {
@@ -145,7 +155,7 @@ function linkLabel(thread) {
 async function trackPage(index, url, title, groupId, tabId) {
   const route = newRoute(index, url, title, groupId);
   await store.set({ registry: index, [pageKey(route.id)]: blankPage(route.id) });
-  await selectGroup(tabId, groupId);
+  if (groupId !== personalProject.id) await selectGroup(tabId, route, groupId);
 }
 
 function tabTitle(tab, url) {
@@ -219,7 +229,7 @@ async function dispatch(message, sender) {
     const { markerStyle } = await store.get('markerStyle');
     const display = { sourceUrl, pinColors, markerStyle: markerStyle === 'numbers' ? 'numbers' : 'dots' };
     if (!route) return { ...blankPage(null), ...display };
-    const groupId = await currentGroup(route, sender.tab.id);
+    const groupId = await currentGroup(route, sender.tab.id, sender.documentId);
     const pending = await pendingLink(sender.tab.id, groupId, index);
     const key = jumpKey(sender.tab.id);
     const jump = (await chrome.storage.session.get(key))[key];
@@ -235,20 +245,21 @@ async function dispatch(message, sender) {
     const group = chooseProject(index, message);
     if (!route) return trackPage(index, url, tabTitle(sender.tab, url), group.id, sender.tab.id);
     joinGroup(route, group.id);
+    rememberGroup(route, group.id);
     await store.set({ registry: index });
-    return selectGroup(sender.tab.id, group.id);
+    return selectGroup(sender.tab.id, route, group.id);
   }
   if (message.pageId === null) {
     if (message.type === 'capture-region') return captureRegion(sender.tab, message.area);
     if (message.type === 'record' && message.kind === 'create') {
-      return firstComment(index, route, url, sender.tab, message);
+      return firstComment(index, route, url, sender, message);
     }
   }
   if (!route || route.id !== message.pageId) throw new Error('页面链接已变更，请重新打开 DraftPins。');
   const groupId = await currentGroup(route, sender.tab.id);
   if (message.groupId !== groupId) throw new Error('当前分组已更改，请重新打开批注。');
   if (message.type === 'list-groups') {
-    return index.projects.map(({ name, id }) => ({ id, name, joined: inGroup(route, id) }));
+    return orderedGroups(index.projects, groupId).map(({ name, id }) => ({ id, name, joined: inGroup(route, id) }));
   }
   if (message.type === 'group-pages') {
     const members = index.routes.filter(item => inGroup(item, groupId));
@@ -313,7 +324,8 @@ async function dispatch(message, sender) {
     }
     const tab = open ? await chrome.tabs.update(open.id, { active: true })
       : await chrome.tabs.create({ url: target.entryUrl || target.url, windowId: sender.tab.windowId });
-    if (!open) await chrome.storage.session.set({ [tabGroupKey(tab.id)]: groupId });
+    if (!open) await selectGroup(tab.id, target, groupId);
+    if (rememberGroup(target, groupId)) await store.set({ registry: index });
     if (message.threadId) {
       const jump = { groupId, pageId: target.id, title: target.title, threadId: message.threadId };
       if (open) void chrome.tabs.sendMessage(tab.id, { type: 'workspace:jump', ...jump }).catch(() => {});
@@ -459,7 +471,7 @@ async function observeSource(page, { source, rendered }) {
 
 // Create the route, V1 snapshot and first comment in one storage write. A
 // second tab may already have saved this URL while the editor was open.
-async function firstComment(index, route, url, tab, message) {
+async function firstComment(index, route, url, { tab, documentId }, message) {
   const { source } = message;
   const extra = {};
   const groupId = personalProject.id;
@@ -470,8 +482,6 @@ async function firstComment(index, route, url, tab, message) {
       joinGroup(route, groupId);
       extra.registry = index;
     }
-    // A batch add in another tab must not redirect an existing personal draft.
-    if (await currentGroup(route, tab.id) !== groupId) await selectGroup(tab.id, groupId);
     page = await getPage(route, index, groupId);
   } else {
     const title = tabTitle(tab, url);
@@ -482,7 +492,9 @@ async function firstComment(index, route, url, tab, message) {
   const result = await observeSource(page, message);
   if (result.isNew) extra[snapshotKey(page.id, result.version)] = source;
   if (result.transition?.from) result.transition.review = page.threads.length ? null : [];
-  return recordMessage(page, { ...message, version: result.version }, index, tab.id, null, extra);
+  const saved = await recordMessage(page, { ...message, version: result.version }, index, tab.id, null, extra);
+  await selectGroup(tab.id, route, groupId, documentId);
+  return saved;
 }
 
 async function deleteThread(index, page, thread, except, locationCount) {
@@ -602,9 +614,9 @@ async function readImage(id) {
   return image;
 }
 
-async function selectGroup(tabId, id) {
+async function selectGroup(tabId, route, groupId, documentId) {
   if (!Number.isInteger(tabId)) return;
-  await chrome.storage.session.set({ [tabGroupKey(tabId)]: id });
+  await chrome.storage.session.set({ [tabGroupKey(tabId)]: { pageId: route.id, groupId, documentId } });
   await chrome.storage.session.remove([jumpKey(tabId), linkKey(tabId)]);
 }
 
@@ -636,14 +648,15 @@ async function changeGroup(index, route, tabId, groupId, message) {
     joinGroup(route, next.id);
   } else if (message.type === 'leave-group') {
     leaveGroup(index, route, await getPage(route, index, groupId));
-    next = requireGroup(index, route, route.groupIds[0]);
+    next = requireGroup(index, route, selectedGroup(route));
   } else if (message.type === 'edit-group') {
     renameGroup(index, current, message.name);
   } else if (message.type === 'document-role') {
     setDocumentRole(route, groupId, message.document);
   }
-  if (message.type !== 'switch-group') await store.set({ registry: index });
-  if (next !== current) await selectGroup(tabId, next.id);
+  const changed = next !== current && rememberGroup(route, next.id);
+  if (message.type !== 'switch-group' || changed) await store.set({ registry: index });
+  if (next !== current) await selectGroup(tabId, route, next.id);
   if (message.type === 'leave-group' || message.type === 'edit-group') {
     await notifyGroup(index, groupId, { except: tabId, removed: message.type === 'leave-group' ? [route.id] : null });
   }
@@ -676,8 +689,9 @@ async function handlePopup(message, index) {
     route.title = title;
     const group = chooseProject(index, message);
     joinGroup(route, group.id);
+    rememberGroup(route, group.id);
     await store.set({ registry: index });
-    await selectGroup(message.tabId, group.id);
+    await selectGroup(message.tabId, route, group.id);
     return { route, groupId: group.id, title, projectName: group.name };
   }
   if (message.type === 'track') {
