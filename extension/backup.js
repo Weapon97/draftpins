@@ -37,7 +37,8 @@ export function restoreBackup(backup) {
   check(backup?.format === 'prototype-notes' && [1, 2].includes(backup.schemaVersion));
   const legacy = backup.schemaVersion === 1;
   const { projects, pages, prototypes = [], attachments = {} } = backup;
-  check(Array.isArray(pages) && pages.length && Array.isArray(projects) && Array.isArray(prototypes));
+  check(Array.isArray(pages) && Array.isArray(projects) && Array.isArray(prototypes));
+  check(pages.length || (!legacy && projects.length));
   const validId = id => typeof id === 'string' && /^[a-z0-9-]+$/i.test(id);
   const projectIds = new Set(projects.map(item => item.id));
   check(projectIds.size === projects.length && projects.every(item => validId(item.id) && typeof item.name === 'string'));

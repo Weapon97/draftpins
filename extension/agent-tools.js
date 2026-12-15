@@ -1,3 +1,4 @@
+import { canManageGroups, groupTools, manageGroup } from './group-management.js';
 import { inGroup, selectedGroup, tabGroupKey } from './groups.js';
 import { hasUserPinColor, pageUrl, pinColors, prototypeAt, sitePattern } from './model.js';
 import { memoIndex, memoScopes, memoTools, runMemo } from './memos.js';
@@ -176,10 +177,18 @@ async function liveTarget(route, name, args, grant) {
   return { ...view, tabState, tabId: tab.id };
 }
 
-export async function runTool(grant, name, args, index, { getPage, recordMessage, deleteThread, locationImage, readImage }) {
+export async function runTool(grant, name, args, index, services) {
+  if (groupTools.includes(name)) {
+    if (!canManageGroups(grant)) throw new Error('当前连接不允许管理分组。');
+    return manageGroup(index, name, args, services);
+  }
+  const { getPage, recordMessage, deleteThread, locationImage, readImage } = services;
   const selected = args.groupId ?? grant.projectId;
-  if (selected && (!index.projects.some(group => group.id === selected) ||
-      (grant.projectId && grant.projectId !== selected))) throw new Error('分组不存在，请先调用 list_projects。');
+  if (grant.projectId && grant.projectId !== selected) throw new Error('分组不存在，请先调用 list_projects。');
+  // The group can be deleted before cleanup. The tab still has to belong
+  // to this Agent and the exact group it was opened for.
+  if (name === 'close_tab') return closeTab(grant, args.tabId, selected);
+  if (selected && !index.projects.some(group => group.id === selected)) throw new Error('分组不存在，请先调用 list_projects。');
   const routes = index.routes.filter(route =>
     (!selected || inGroup(route, selected)) && (grant.all || (grant.pageId
       ? route.id === grant.pageId && route.url === grant.url : inGroup(route, grant.projectId))));
@@ -187,16 +196,15 @@ export async function runTool(grant, name, args, index, { getPage, recordMessage
     if (selected) {
       const url = pageUrl(args.url, true);
       if (!routes.some(route => route.url === url)) {
-        throw new Error('该网址不在指定分组，请先在插件中加入分组。');
+        throw new Error('该网址不在指定分组，请先核对网址和分组。');
       }
     }
     return openTab(grant, args.url, selected);
   }
-  if (name === 'close_tab') return closeTab(grant, args.tabId, selected);
   if (name === 'list_projects') {
     const ids = new Set(routes.flatMap(route => route.groupIds));
     const projects = index.projects.filter(item => grant.all || (ids.has(item.id) && (!selected || selected === item.id)));
-    return { projects: projects.map(({ id, name }) => ({ id, name })), groups: true,
+    return { projects: projects.map(({ id, name }) => ({ id, name })), groups: true, groupManagement: canManageGroups(grant),
       memos: grant.memos ?? 'off', deleteOwnMemos: grant.deleteOwnMemos === true,
       deleteOwnComments: Boolean(grant.write && grant.agentId), commentColors: pinColors.map(item => item.id),
       scope: grant.all ? 'all' : grant.pageId ? 'page' : 'project', write: grant.write,

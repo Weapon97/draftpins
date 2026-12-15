@@ -1,11 +1,28 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { runTool } from '../extension/agent-tools.js';
 import { exportBackup, restoreBackup } from '../extension/backup.js';
-import { migrateGroups, pageView } from '../extension/groups.js';
+import { leaveGroup, migrateGroups, pageView } from '../extension/groups.js';
 
 const at = '2026-12-14T08:00:00.000Z';
 const anchor = { kind: 'element', description: '确认' };
 const record = { at, version: 1, kind: 'create', body: '同一条规则' };
+
+test('只读或限制范围的连接不能管理分组', async () => {
+  const index = { projects: [{ id: 'orders', name: '订单' }], routes: [] };
+  for (const grant of [{ all: true, write: false }, { projectId: 'orders', write: true }, { pageId: 'edit', write: true }]) {
+    const capabilities = await runTool(grant, 'list_projects', {}, index, {});
+    assert.equal(capabilities.groupManagement, false);
+    await assert.rejects(runTool(grant, 'create_group', { name: '退款' }, index, {}), /不允许管理分组/);
+  }
+});
+
+test('只建组、未加入页面时也能恢复备份', () => {
+  const registry = { groupsVersion: 2, projects: [{ id: 'orders', name: '订单' }], routes: [] };
+  const restored = restoreBackup(exportBackup({ registry }));
+  assert.deepEqual(restored.registry.projects, registry.projects);
+  assert.deepEqual(restored.registry.routes, []);
+});
 
 test('旧原型跨项目：共享讨论、各自位置、待复查和便签一起迁移，恢复后继续隔离', () => {
   const scope = 'https://demo.example/orders/';
@@ -40,6 +57,7 @@ test('旧原型跨项目：共享讨论、各自位置、待复查和便签一�
     const group = pageView(page, 'orders'), other = pageView(page, legacy.pages[i].projectId);
     assert.equal(group.threads[0].number, 7);
     assert.equal(group.threads[0].locations.length, 2);
+    assert.throws(() => leaveGroup(restored.registry, restored.registry.routes[i], group), /跨页批注/);
     assert.equal(group.visits[1].review[0].confirmed, !i);
     assert.deepEqual(other.threads, []);
     assert.deepEqual(other.visits[1].review, []);

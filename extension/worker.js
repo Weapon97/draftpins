@@ -1,4 +1,6 @@
-import { inGroup, joinGroup, mergePage, migrateGroups, pageView, requireGroup, selectedGroup, tabGroupKey } from './groups.js';
+import { chooseProject, inGroup, joinGroup, leaveGroup, mergePage, migrateGroups, newRoute, pageView,
+  renameGroup, requireGroup, selectedGroup, setDocumentRole, tabGroupKey } from './groups.js';
+import { addGroupPages } from './group-management.js';
 import { blankPage, blankRegistry, observe, pageKey, pageUrl, personalProject, pinColors,
   setPinColor, sitePattern, snapshotKey, workspaceFiles } from './model.js';
 import { exportBackup, restoreBackup } from './backup.js';
@@ -32,7 +34,7 @@ function enqueue(work) {
 watchAgentTabs(enqueue);
 const agentStatus = agentLink(enqueue, async (grant, name, args) => {
   const index = await registry();
-  return runTool(grant, name, args, index, { getPage, locationImage, readImage,
+  return runTool(grant, name, args, index, { getPage, locationImage, readImage, store, notifyGroup,
     deleteThread: (page, thread) => deleteThread(index, page, thread, null, 1),
     recordMessage: (page, message, agentId) => recordMessage(page, message, index, null, agentId) });
 });
@@ -81,18 +83,6 @@ async function getPage(route, index, groupId) {
   const keys = page.threads.filter(thread => thread.positions).map(thread => discussionKey(thread.id));
   return { ...expandPage(page, keys.length ? await store.get(keys) : {}, index),
     title: route.title, projectName: group.name };
-}
-
-function chooseProject(index, { projectId, projectName }) {
-  const existing = index.projects.find(item => item.id === projectId);
-  if (existing) return existing;
-  if (projectId && projectId !== personalProject.id) throw new Error('分组已不存在，请重新选择。');
-  const name = projectId === personalProject.id ? personalProject.name : projectName?.trim();
-  if (!name || name.length > 100) throw new Error('请输入 1 至 100 字的分组名称。');
-  if ((name === personalProject.name && projectId !== personalProject.id) || index.projects.some(item => item.name === name)) throw new Error('分组已存在，请直接选择。');
-  const project = { id: projectId || crypto.randomUUID(), name };
-  index.projects.push(project);
-  return project;
 }
 
 async function pageRecord(page) {
@@ -152,12 +142,6 @@ function linkLabel(thread) {
   return { threadId: thread.id, number: thread.number, body: (first.edits?.at(-1) ?? first).body.slice(0, 120) || '［图片］' };
 }
 
-function newRoute(index, url, title, groupId) {
-  const route = { id: crypto.randomUUID(), url, title, groupIds: [groupId] };
-  index.routes.push(route);
-  return route;
-}
-
 async function trackPage(index, url, title, groupId, tabId) {
   const route = newRoute(index, url, title, groupId);
   await store.set({ registry: index, [pageKey(route.id)]: blankPage(route.id) });
@@ -188,21 +172,14 @@ async function addGroupTabs(index, groupId, choices, selected) {
   // Bind consent to both the tab and its URL. Never save a page the user
   // didn't see in the picker if a tab navigated or moved to another window.
   const changes = { registry: index };
-  const added = [];
-  for (const { tabId, url } of selected) {
+  const pages = selected.map(({ tabId, url }) => {
     const choice = choices.get(url);
     if (!choice?.tabIds.includes(tabId)) throw new Error('所选标签页已变化，请重新选择。');
-    choices.delete(url);
-    const route = index.routes.find(item => item.url === url);
-    if (route) joinGroup(route, groupId);
-    else {
-      const created = newRoute(index, url, choice.title, groupId);
-      changes[pageKey(created.id)] = blankPage(created.id);
-      added.push(choice);
-    }
-  }
+    return choice;
+  });
+  addGroupPages(index, groupId, pages, changes);
   await store.set(changes);
-  for (const { tabIds, url } of added) {
+  for (const { tabIds, url } of pages) {
     for (const tabId of tabIds) {
       void chrome.tabs.sendMessage(tabId, { type: 'workspace:enrolled', url }).catch(() => {});
     }
@@ -213,7 +190,7 @@ async function dispatch(message, sender) {
   const index = await registry();
   if (sender.url === chrome.runtime.getURL('popup.html')) {
     if (message.type === 'agent-status') return agentStatus();
-    if (message.type === 'tracked-sites') return trackedSites(index);
+    if (message.type === 'has-saved-data') return Boolean(index.routes.length || index.projects.length);
     return handlePopup(message, index);
   }
   if (!sender.tab || sender.frameId !== 0) throw new Error('无法确认当前页面。');
@@ -631,6 +608,24 @@ async function selectGroup(tabId, id) {
   await chrome.storage.session.remove([jumpKey(tabId), linkKey(tabId)]);
 }
 
+async function notifyGroup(index, groupId, { pages, removed, except } = {}) {
+  const added = new Set(pages?.filter(page => page.added).map(page => page.pageId));
+  const targets = index.routes.filter(route => inGroup(route, groupId) || removed?.includes(route.id));
+  if (!targets.length) return;
+  const byUrl = new Map(targets.map(route => [route.url, route]));
+  const tabs = await chrome.tabs.query({ url: [...new Set(targets.map(route => sitePattern(route.url)))] });
+  for (const tab of tabs) {
+    if (tab.id === except || tab.incognito) continue;
+    const route = byUrl.get(pageUrl(tab.url, true));
+    if (!route) continue;
+    // Do not switch existing tabs to a different review when adding the URL.
+    const message = added.has(route.id) ? { type: 'workspace:enrolled', url: route.url }
+      : { type: 'workspace:group-change', groupId,
+        membersOnly: Boolean(pages || (removed && !removed.includes(route.id))) };
+    void chrome.tabs.sendMessage(tab.id, message).catch(() => {});
+  }
+}
+
 async function changeGroup(index, route, tabId, groupId, message) {
   const current = requireGroup(index, route, groupId);
   let next = current;
@@ -640,35 +635,17 @@ async function changeGroup(index, route, tabId, groupId, message) {
     next = chooseProject(index, message);
     joinGroup(route, next.id);
   } else if (message.type === 'leave-group') {
-    if (groupId === personalProject.id) throw new Error('未分组页面不能移除。');
-    const page = await getPage(route, index, groupId);
-    if (page.threads.some(t => t.locations?.length > 1)) {
-      throw new Error('本页仍有跨页批注，请先取消关联，再移出分组。');
-    }
-    route.groupIds = route.groupIds.filter(id => id !== groupId);
-    (route.detachedGroupIds ??= []).push(groupId);
-    if (!route.groupIds.length) joinGroup(route, chooseProject(index, { projectId: personalProject.id }).id);
+    leaveGroup(index, route, await getPage(route, index, groupId));
     next = requireGroup(index, route, route.groupIds[0]);
   } else if (message.type === 'edit-group') {
-    const name = message.name.trim();
-    if (!name || name.length > 100 || groupId === personalProject.id) throw new Error('请输入 1 至 100 字的分组名称。');
-    if (name === personalProject.name || index.projects.some(g => g !== current && g.name === name)) throw new Error('分组名称已存在。');
-    current.name = name;
+    renameGroup(index, current, message.name);
   } else if (message.type === 'document-role') {
-    const ids = new Set(route.documentGroupIds);
-    if (message.document) ids.add(groupId);
-    else ids.delete(groupId);
-    route.documentGroupIds = [...ids];
+    setDocumentRole(route, groupId, message.document);
   }
   if (message.type !== 'switch-group') await store.set({ registry: index });
   if (next !== current) await selectGroup(tabId, next.id);
   if (message.type === 'leave-group' || message.type === 'edit-group') {
-    for (const tab of await chrome.tabs.query({ url: trackedSites(index) })) {
-      if (tab.id !== tabId) void chrome.tabs.sendMessage(tab.id, {
-        type: 'workspace:group-change', groupId,
-        pageId: message.type === 'leave-group' ? route.id : undefined
-      }).catch(() => {});
-    }
+    await notifyGroup(index, groupId, { except: tabId, removed: message.type === 'leave-group' ? [route.id] : null });
   }
   return next.id;
 }
@@ -676,7 +653,7 @@ async function changeGroup(index, route, tabId, groupId, message) {
 async function handlePopup(message, index) {
   if (message.type === 'export') return exportBackup(await store.get(null));
   if (message.type === 'import') {
-    if (index.routes.length) throw new Error('为避免覆盖已有批注，请在还没有保存页面的浏览器配置中导入。');
+    if (index.routes.length || index.projects.length) throw new Error('请在还没有保存页面或分组的浏览器配置中导入。');
     if (!message.resource.startsWith('blob:' + chrome.runtime.getURL(''))) throw new Error('请选择本机的备份文件。');
     const backup = await (await fetch(message.resource)).json();
     const records = restoreBackup(backup);

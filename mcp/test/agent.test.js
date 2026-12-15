@@ -207,7 +207,13 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
 
   client = await start();
   const tools = (await client.listTools()).tools;
-  assert.equal(tools.length, 29);
+  assert.equal(tools.length, 34);
+  for (const name of ['create_group', 'rename_group', 'add_group_pages', 'remove_group_pages', 'delete_group']) {
+    const { inputSchema, annotations } = tools.find(tool => tool.name === name);
+    assert.equal(annotations.readOnlyHint, false);
+    assert.equal(annotations.destructiveHint, ['remove_group_pages', 'delete_group'].includes(name));
+    assert.equal(inputSchema.required.includes('groupId'), name !== 'create_group');
+  }
   const colors = ['blue', 'green', 'yellow', 'orange', 'red', 'purple'];
   for (const name of ['create_comment', 'create_text_comment', 'create_area_comment', 'update_comment']) {
     const schema = tools.find(tool => tool.name === name).inputSchema;
@@ -232,6 +238,7 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
   assert.deepEqual(concurrent[0], pages);
   assert.equal(concurrent[1].versions.length, 1);
   assert.equal(concurrent[2].write, true);
+  assert.equal(concurrent[2].groupManagement, true);
   assert.equal(concurrent[2].deleteOwnComments, true);
   assert.deepEqual(concurrent[2].commentColors, colors);
   client = second;
@@ -573,8 +580,14 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
   assert.equal(userMemo.author, 'user');
   assert.equal(userMemo.body, data.body);
   await popup.bringToFront();
-  const { groupId } = await request({ type: 'update-page', url, pageId, title: '订单详情', projectName: '订单' });
-  await request({ type: 'update-page', url: other.url, pageId: other.id, title: other.title, projectId: groupId });
+  const { groupId, pages: registered } = await read('create_group', { name: '订单', pages: [
+    { url, title: '不要覆盖原名' }, { pageId: other.id, role: 'document' }, { url: url + '#summary' }
+  ] });
+  assert.deepEqual(registered.map(item => [item.pageId, item.role, item.title, item.added]),
+    [[pageId, 'page', '订单详情', true], [other.id, 'document', '其他页面', true]]);
+  assert.equal((await read('list_pages', { groupId: 'personal' })).items.find(item => item.pageId === other.id).role, 'page');
+  await denied('create_group', { name: ' 订单 ' }, /已存在/);
+  await denied('rename_group', { groupId: 'personal', name: '系统' }, /未分组/);
   await denied('open_tab', { groupId, url: url + '/unregistered' }, /不在指定分组/);
   const wide = { pageId, groupId, scope: 'group' };
   await denied('get_comment', ref, /groupId/);
@@ -638,9 +651,13 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
   const child = await openTab(childUrl);
   await child.opened.waitForSelector('html > [popover]:popover-open', { state: 'attached' });
   assert.deepEqual((await read('list_pages', { tabId: child.tabId })).items, []);
-  await request({ type: 'track', url: childUrl, projectId: groupId, title: '确认订单' });
-  await child.opened.reload();
-  await child.opened.waitForSelector('html > [popover]:popover-open', { state: 'attached' });
+  await read('add_group_pages', { groupId, pages: [{ url: childUrl, title: '确认订单' }] });
+  await popup.waitForFunction(async url => {
+    const { registry } = await chrome.storage.local.get('registry');
+    const { id } = registry.routes.find(route => route.url === url);
+    const key = 'page:' + id;
+    return (await chrome.storage.local.get(key))[key].versions.length === 1;
+  }, childUrl);
   const [discovered] = (await read('list_pages', { tabId: child.tabId })).items;
   assert.equal(discovered.url, childUrl);
   assert.equal(discovered.title, '确认订单');
@@ -651,8 +668,10 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
   }, child.tabId);
   await denied('close_tab', { tabId: child.tabId }, /接手/);
   await child.opened.close();
-  await request({ type: 'track', url: url + '/billing', projectId: groupId, title: '计费规则' });
+  await read('add_group_pages', { groupId, pages: [{ url: url + '/billing', title: '计费规则' }] });
   await exerciseBilling({ browser, openTab, url, read, denied, activeTab, popup, third });
+
+  await exerciseGroups({ browser, openTab, url, read, denied, groupId, sameNumber, third });
 
   // Reload with a legacy identity while both stdio processes stay alive.
   await worker.evaluate(async agentId => {
@@ -677,6 +696,49 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
   await occupy(1);
   await assert.rejects(openBridge(ports), /均被不支持共享的服务占用/);
 });
+
+async function exerciseGroups({ browser, openTab, url, read, denied, groupId, sameNumber, third }) {
+  const before = browser.pages().length;
+  const doc = { url: url + '/prd', title: '退款 PRD', role: 'document' };
+  const page = { url: url + '/view#/edit', title: '修改退款' };
+  const name = '退款改版';
+  await denied('create_group', { name, pages: [doc, { url: 'file:///private' }] }, /HTTP/);
+  assert.ok(!(await read('list_projects')).projects.some(group => group.name === name));
+  const created = await read('create_group', { name, pages: [doc, page, { ...page, url: page.url + '#section' }] });
+  const id = created.groupId;
+  assert.equal(browser.pages().length, before, '建组不自动打开网址');
+  const members = async () => (await read('list_pages', { groupId: id }, third)).items;
+  assert.deepEqual((await members()).map(item => [item.url, item.role, item.version]), [
+    [doc.url, 'document', null], [page.url, 'page', null]
+  ]);
+  const ids = created.pages.map(item => item.pageId);
+  await denied('add_group_pages', { groupId: id, pages: [page, { ...page, url: url + '/other-view' },
+    { pageId: ids[1], role: 'page' }, { ...page, role: 'document' }] }, /同一网址/);
+  assert.equal((await members()).length, 2);
+  const added = await read('add_group_pages', { groupId: id, pages: [{ url: doc.url }, { pageId: ids[1], role: 'document' }] });
+  assert.deepEqual(added.pages.map(item => [item.added, item.role]), [[false, 'document'], [false, 'document']]);
+  await denied('rename_group', { groupId: id, name: '订单' }, /已存在/);
+  await read('rename_group', { groupId: id, name: '退款二期' });
+  assert.equal((await read('list_projects', {}, third)).projects.find(group => group.id === id).name, '退款二期');
+  await denied('delete_group', { groupId: id, name }, /不匹配/);
+  await denied('delete_group', { groupId: id, name: '退款二期' }, /空分组/);
+  await denied('remove_group_pages', { groupId: id, pageIds: [ids[0], sameNumber.pageId] }, /不在指定分组/);
+  assert.equal((await members()).length, 2);
+  const { tabId } = await openTab(doc.url, id);
+  await read('remove_group_pages', { groupId: id, pageIds: ids });
+  assert.equal((await members()).length, 0);
+  assert.ok((await read('delete_group', { groupId: id, name: '退款二期' })).deleted);
+  assert.ok(!(await read('list_projects')).projects.some(item => item.id === id));
+  await denied('close_tab', { tabId, groupId }, /只能关闭/);
+  assert.ok((await read('close_tab', { tabId, groupId: id })).closed);
+
+  const pages = (await read('list_pages', { groupId })).items;
+  await read('remove_group_pages', { groupId, pageIds: pages.map(p => p.pageId) });
+  await denied('delete_group', { groupId, name: '订单' }, /保留/);
+  await read('add_group_pages', { groupId, pages: pages.map(({ pageId }) => ({ pageId })) });
+  assert.equal((await read('get_comment', sameNumber)).body, '仅订单组');
+  assert.equal((await read('list_pages', { groupId })).items.find(item => item.role === 'document').title, '其他页面');
+}
 
 async function getUI(browser, page) {
   const cdp = await browser.newCDPSession(page);

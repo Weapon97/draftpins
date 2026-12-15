@@ -10,9 +10,57 @@ export function selectedGroup(route, requested) {
 export const memoKey = (scope, owner, groupId) => scope === 'page'
   ? 'memos:page:' + owner + ':' + groupId : 'memos:group:' + groupId;
 
+function groupName(index, value, current) {
+  const name = typeof value === 'string' && value.trim();
+  if (!name || name.length > 100) throw new Error('请输入 1 至 100 字的分组名称。');
+  if (name === personalProject.name || index.projects.some(group => group !== current && group.name === name)) {
+    throw new Error('分组已存在，请直接选择。');
+  }
+  return name;
+}
+
+export function chooseProject(index, { projectId, projectName }) {
+  const existing = index.projects.find(item => item.id === projectId);
+  if (existing) return existing;
+  if (projectId && projectId !== personalProject.id) throw new Error('分组已不存在，请重新选择。');
+  const project = projectId === personalProject.id ? { ...personalProject }
+    : { id: crypto.randomUUID(), name: groupName(index, projectName) };
+  index.projects.push(project);
+  return project;
+}
+
+export function renameGroup(index, group, name) {
+  if (group.id === personalProject.id) throw new Error('不能重命名「未分组」。');
+  group.name = groupName(index, name, group);
+}
+
+export function newRoute(index, url, title, groupId) {
+  const route = { id: crypto.randomUUID(), url, title, groupIds: [groupId] };
+  index.routes.push(route);
+  return route;
+}
+
+export function setDocumentRole(route, groupId, document) {
+  const ids = new Set(route.documentGroupIds);
+  if (document) ids.add(groupId);
+  else ids.delete(groupId);
+  route.documentGroupIds = [...ids];
+}
+
 export function joinGroup(route, id) {
   if (!inGroup(route, id)) route.groupIds.push(id);
   if (route.detachedGroupIds) route.detachedGroupIds = route.detachedGroupIds.filter(item => item !== id);
+}
+
+export function leaveGroup(index, route, page) {
+  const { groupId } = page;
+  if (groupId === personalProject.id) throw new Error('未分组页面不能移除。');
+  if (page.threads.some(t => t.locations?.length > 1)) {
+    throw new Error('本页仍有跨页批注，请先取消关联，再移出分组。');
+  }
+  route.groupIds = route.groupIds.filter(id => id !== groupId);
+  (route.detachedGroupIds ??= []).push(groupId);
+  if (!route.groupIds.length) joinGroup(route, chooseProject(index, { projectId: personalProject.id }).id);
 }
 
 export function requireGroup(index, route, id) {

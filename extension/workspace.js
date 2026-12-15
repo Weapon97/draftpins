@@ -368,7 +368,7 @@
   chrome.runtime.onMessage.addListener((message, _sender, respond) => {
     if (message.groupId && message.groupId !== page?.groupId) return;
     if (message.type === 'workspace:group-change') {
-      if (!message.pageId || message.pageId === page?.id) void load();
+      if (!message.membersOnly || (panel && (view === 'group' || wideSearch))) void load();
       return;
     }
     if (message.type === 'workspace:marker-style') {

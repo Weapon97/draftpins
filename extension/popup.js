@@ -233,8 +233,8 @@ $('agent-paste').addEventListener('paste', event => {
 });
 
 $('import').addEventListener('click', async () => {
-  if ((await send({ type: 'tracked-sites' })).length) {
-    showStatus('为避免覆盖已有批注，请在还没有保存页面的浏览器配置中导入。');
+  if (await send({ type: 'has-saved-data' })) {
+    showStatus('请在还没有保存页面或分组的浏览器配置中导入。');
     return;
   }
   $('backup-file').click();
@@ -247,7 +247,7 @@ $('backup-file').addEventListener('change', async event => {
   $('import').disabled = true;
   try {
     const count = await send({ type: 'import', resource });
-    showStatus('已导入 ' + count + ' 个页面。请重新打开插件，并刷新原型页。');
+    showStatus(count ? '已导入 ' + count + ' 个页面。请重新打开插件，并刷新原型页。' : '已恢复分组。请重新打开插件。');
   } catch (error) {
     showStatus('无法导入：' + error.message, true);
   } finally {
