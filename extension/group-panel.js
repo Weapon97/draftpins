@@ -126,16 +126,12 @@ globalThis.prototypeNotesGroups = function ({ el, button, iconFor, send, getPage
           : run(() => change('switch-group', { targetGroupId: group.id })));
         item.setAttribute('aria-pressed', String(active));
       }
-      if (page && page.groupId !== 'personal') option('查看本组页面', () => {
-        menu.hidePopover();
-        open();
-      });
+      if (page) menu.append(el('hr'));
       const counts = groups.find(group => group.id === 'personal')?.counts;
       const hasHistory = counts?.comments || counts?.memos;
       if (hasHistory) {
         option(page.groupId === 'personal' ? '迁移至分组…' : '迁移未分组记录…', () => migrationForm(page, groups, counts));
       }
-      if (page) menu.append(el('hr'));
       const others = groups.filter(item => !item.joined && item.id !== 'personal');
       if (others.length) {
         menu.append(el('div', 'meta', hasHistory ? '仅加入页面，不迁移记录' : '将当前页面加入'));

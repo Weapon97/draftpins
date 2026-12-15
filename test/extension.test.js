@@ -319,9 +319,13 @@ test('同网址两组：切换、版本复查、整组与选网址导出、移�
   await press('写批注', '.launcher button');
   await annotate('退款审核人');
   await press('退款改版', '.group-trigger');
-  await show('查看本组页面');
-  await page.screenshot({ path: 'test-results/groups-preview.png', clip: { x: 160, y: 505, width: 800, height: 335 } });
-  await press('查看本组页面');
+  await show('＋ 新建分组');
+  assert.deepEqual(await ui(function () {
+    return [...this.querySelectorAll('.group-menu button')].map(item => item.textContent);
+  }), ['退款改版', '预付费', '＋ 新建分组']);
+  await page.screenshot({ path: 'test-results/groups-preview.png', clip: { x: 160, y: 564, width: 800, height: 276 } });
+  await press('退款改版', '.group-menu button');
+  await press('本组页面', '.launcher > button');
   await show('管理当前页');
   const selectTabs = () => press('＋ 从已打开的标签页添加');
   await selectTabs();
@@ -487,7 +491,7 @@ test('默认分组按页面记忆，切回未分组和打开同页副本互不�
   await expectGroup('仪表二期', other);
   await page.bringToFront();
   await press('仪表二期', '.group-trigger');
-  await show('查看本组页面');
+  await show('＋ 新建分组');
   assert.deepEqual(await ui(function () {
     return [...this.querySelectorAll('.group-menu [aria-pressed]')].map(item =>
       [item.textContent, item.getAttribute('aria-pressed')]);
@@ -496,6 +500,7 @@ test('默认分组按页面记忆，切回未分组和打开同页副本互不�
   await press('仪表一期', '.group-trigger');
   await press('未分组', '.group-menu button');
   await expectGroup('未分组');
+  assert.ok(await ui(function () { return !this.querySelector('.launcher').innerText.includes('本组页面'); }));
   await page.reload();
   await expectGroup('未分组');
   await copy.reload();
@@ -512,8 +517,10 @@ test('默认分组按页面记忆，切回未分组和打开同页副本互不�
   await page.bringToFront();
   await press('未分组', '.group-trigger');
   await press('仪表一期', '.group-menu button');
-  await press('仪表一期', '.group-trigger');
-  await press('查看本组页面');
+  await expectGroup('仪表一期');
+  await page.setViewportSize({ width: 375, height: 640 });
+  await page.screenshot({ path: 'test-results/group-toolbar-narrow.png', clip: { x: 0, y: 480, width: 375, height: 160 } });
+  await press('本组页面', '.launcher > button');
   await press('管理当前页', 'summary');
   await press('从本组移出');
   await press('确认移出');

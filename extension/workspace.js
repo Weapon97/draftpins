@@ -35,7 +35,7 @@
   const areaPath = 'M9 3H5a2 2 0 0 0-2 2v4M15 3h4a2 2 0 0 1 2 2v4M21 15v4a2 2 0 0 1-2 2h-4M9 21H5a2 2 0 0 1-2-2v-4';
   const pencilPath = 'M15 5l4 4M4 16 16.5 3.5a2.83 2.83 0 0 1 4 4L8 20l-5 1z';
   let writeButton, listButton, listLabel, listCount, returnButton, pickHint, pickCancel;
-  let markerControls, eyeButton, markerMenu, groups;
+  let markerControls, eyeButton, markerMenu, groups, groupPagesButton;
   let memos, memoButton, memoCount, stickyButton, stickyLayer;
   let grip, previousButton, nextButton, reviewButton, movingToolbar;
   let markersHidden = false;
@@ -582,15 +582,9 @@
       openReview();
     }, 'launcher-action pending-button');
     groups = globalThis.prototypeNotesGroups({
-      el, button, iconFor, send, getPage: () => page, reload: () => load(), exportGroup,
-      open() {
-        panel = true;
-        view = 'group';
-        highlight = null;
-        drawOutline(null);
-        render();
-      }
+      el, button, iconFor, send, getPage: () => page, reload: () => load(), exportGroup, open: openGroupPages
     });
+    groupPagesButton = toolbarButton('本组页面', 'M3 7V5a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM3 10h18', openGroupPages);
     markerControls = createMarkerControls();
     returnButton = toolbarButton('返回批注', 'M10 5l-7 7 7 7M3 12h17', returnToThread);
     picker = el('div', 'pick');
@@ -608,7 +602,8 @@
     linkHint = el('span');
     pickLink = button('选择位置', () => startPick(), 'launcher-action primary');
     linkBar.append(iconFor(chainPath), linkHint, pickLink, button('取消', cancelLink, 'launcher-action'));
-    launcher.append(grip, groups.trigger, groups.menu, writeButton, previousButton, listButton, nextButton, stickyButton, memoButton, reviewButton, markerControls, returnButton, picker, linkBar);
+    launcher.append(grip, groups.trigger, groups.menu, groupPagesButton, writeButton, previousButton, listButton,
+      nextButton, stickyButton, memoButton, reviewButton, markerControls, returnButton, picker, linkBar);
     composer = el('section', 'composer');
     composer.setAttribute('aria-label', '新批注');
     status = el('div', 'status');
@@ -1090,11 +1085,19 @@
     parent.append(slot);
   }
 
+  function openGroupPages() {
+    openList('group');
+  }
+
   function openPageComments() {
     syncLayer();
     resolveAll();
+    openList('threads');
+  }
+
+  function openList(name) {
     panel = true;
-    view = 'threads';
+    view = name;
     highlight = null;
     drawOutline(null);
     render();
@@ -1662,6 +1665,7 @@
     if ((markerControls.hidden || launcher.hidden) && markerMenu.matches(':popover-open')) markerMenu.hidePopover();
     groups.update(page);
     groups.trigger.hidden = !page.id || Boolean(pick || revealing || linking);
+    groupPagesButton.hidden = groups.trigger.hidden || page.groupId === 'personal';
     if ((groups.trigger.hidden || launcher.hidden) && groups.menu.matches(':popover-open')) groups.menu.hidePopover();
     grip.hidden = Boolean(pick || revealing || linking);
     updateMarkerControls();
@@ -1720,7 +1724,7 @@
       identity.append(el('h1', '', page.title));
       heading.append(identity, closeButton(() => {
         closeDrawer();
-        listButton.focus({ preventScroll: true });
+        (view === 'group' ? groupPagesButton : listButton).focus({ preventScroll: true });
       }));
       const header = el('header', 'header');
       const meta = el('div', 'header-meta actions');
