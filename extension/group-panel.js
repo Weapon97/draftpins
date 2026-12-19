@@ -188,7 +188,10 @@ globalThis.prototypeNotesGroups = function ({ el, button, iconFor, send, getPage
         if (!tabs.length) throw new Error('当前窗口没有可添加的标签页。请先在这个窗口打开其他网页。');
         chooseTabs(host, tabs);
       }), 'link'));
-      tools.append(button('导出本组评审单', () => run(exportGroup), 'action primary'));
+      const reports = el('div', 'group-reports');
+      reports.append(button('导出本组评审单', () => run(exportGroup), 'action primary'),
+        button('选择模板并预览', () => run(() => exportGroup(true)), 'action'));
+      tools.append(reports);
       host.append(tools);
       const more = el('details');
       more.append(el('summary', '', '管理当前页'));

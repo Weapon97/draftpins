@@ -243,6 +243,7 @@
     hidePreview();
     setIssue('');
     if (!host) return;
+    shadow.querySelector('.report-preview')?.close();
     if (markerMenu.matches(':popover-open')) markerMenu.hidePopover();
     launcher.querySelector('.jump-hint')?.remove();
     pins.replaceChildren();
@@ -1342,7 +1343,7 @@
       event.stopImmediatePropagation();
       return cancelLink();
     }
-    if (event.key === 'Escape' && shadow.querySelector(':popover-open,.photo-viewer:modal')) return;
+    if (event.key === 'Escape' && shadow.querySelector(':popover-open,dialog:modal')) return;
     if (event.key === 'Escape' && previewPin) {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -1559,13 +1560,13 @@
   }
 
   let locateButton;
-  async function exportGroup() {
+  async function exportGroup(preview = false) {
     const active = generation;
     const pages = await send('group-threads');
     if (generation !== active) return;
     const rows = pages.flatMap(section => section.threads.toReversed().map(thread => ({ section, owner: section, thread })));
     if (!rows.length) throw new Error('本组还没有批注。');
-    await globalThis.downloadNotesReport(page.projectName, rows, reportThread);
+    await globalThis.exportNotesReport({ title: page.projectName, rows, loadThread: reportThread }, preview ? shadow : null);
   }
 
   function updateToolbar(here) {
@@ -1960,10 +1961,12 @@
       colors.append(option);
     }
     const tools = el('div', 'list-tools');
-    const download = button('导出评审单', exportReport, 'export-report');
-    download.prepend(iconFor('M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5'));
+    const download = button('导出评审单', () => exportReport(false), 'export-report');
+    const preview = button('模板', () => exportReport(true), 'preview-report');
+    preview.title = '选择模板并预览';
+    preview.setAttribute('aria-label', preview.title);
     const reportActions = el('div', 'report-actions');
-    reportActions.append(download, choosePages);
+    reportActions.append(download, preview, choosePages);
     tools.append(colors, reportActions);
     const exportError = el('p', 'meta');
     exportError.setAttribute('role', 'alert');
@@ -1971,24 +1974,25 @@
     let reportRows = [];
     function setReportRows(rows) {
       reportRows = rows;
-      download.disabled = !rows.length || download.hasAttribute('aria-busy');
-      download.title = rows.length ? `导出列表中的 ${rows.length} 条批注` : '没有可导出的批注';
+      preview.disabled = download.disabled = !rows.length || download.hasAttribute('aria-busy');
+      download.title = rows.length ? `直接导出列表中的 ${rows.length} 条完整批注` : '没有可导出的批注';
     }
-    async function exportReport() {
+    async function exportReport(previewing) {
       exportError.hidden = true;
-      download.disabled = true;
+      preview.disabled = download.disabled = true;
       download.setAttribute('aria-busy', 'true');
-      download.lastChild.textContent = '正在导出…';
-      const title = wideSearch ? page.projectName : page.groupId === 'personal' ? page.title : page.projectName + ' · ' + page.title;
+      if (!previewing) download.textContent = '正在导出…';
+      const source = wideSearch ? { title: page.projectName } :
+        { title: page.title, group: page.projectName, version };
       try {
-        await globalThis.downloadNotesReport(title, reportRows, reportThread);
+        await globalThis.exportNotesReport({ ...source, rows: reportRows, loadThread: reportThread }, previewing ? shadow : null);
       } catch (error) {
         exportError.hidden = false;
         exportError.textContent = '评审单导出失败：' + error.message;
       } finally {
         download.removeAttribute('aria-busy');
-        download.lastChild.textContent = '导出评审单';
-        download.disabled = !reportRows.length;
+        download.textContent = '导出评审单';
+        preview.disabled = download.disabled = !reportRows.length;
       }
     }
     const scopes = el('div', 'search-scopes');
@@ -2736,29 +2740,24 @@
     return send(targetId ? 'result-image' : 'location-image', { targetId, threadId: thread.id });
   }
 
-  function prepareShare(thread, owner, mode) {
-    return shareThread(thread, owner ?? page, mode, {
+  function imageSources(thread, owner) {
+    return {
       color: markColor(thread.pinColor).value,
       loadImage: id => readMessageImage(thread.id, id, owner?.id),
       loadPhoto: () => readPhoto(thread, owner?.id)
-    });
+    };
+  }
+
+  function prepareShare(thread, owner, mode) {
+    return shareThread(thread, owner ?? page, mode, imageSources(thread, owner));
   }
 
   async function threadImage(thread, owner, mode) {
     return globalThis.prototypeNotesImage(await prepareShare(thread, owner, mode));
   }
 
-  async function reportThread({ thread, owner, places = [] }) {
-    const entry = await prepareShare(thread, owner, 'thread');
-    const photos = entry.photo ? [entry.photo] : [];
-    for (const place of places) {
-      if (place.thread === thread || !place.thread.attachmentId) continue;
-      photos.push({
-        data: await readPhoto(place.thread, place.owner.id),
-        caption: resultPath(place.owner, place.thread) + ' · 原位置截图 · ' + versionLabel(origin(place.thread).version)
-      });
-    }
-    return { ...entry, photos };
+  function reportThread({ thread, owner }) {
+    return globalThis.prototypeNotesSharing.shareContent(thread, owner ?? page, 'thread', imageSources(thread, owner));
   }
 
   function copyImageButton(thread, owner) {

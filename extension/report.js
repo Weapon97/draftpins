@@ -1,132 +1,301 @@
-globalThis.downloadNotesReport = async function (title, rows, loadThread) {
-  const { clock, downloadFile } = globalThis.prototypeNotesSharing;
-  const report = await globalThis.prototypeNotesReport(title, clock(new Date()), rows, loadThread);
-  const name = title.replace(/[\\/:*?"<>|]/g, '-').slice(0, 60);
-  downloadFile(report, `DraftPins-${name}-评审单.html`);
-};
-
-// A self-contained document: only saved attachments and the current wording of each message.
-globalThis.prototypeNotesReport = async function (title, date, rows, loadThread) {
-  const { readable, render, style } = globalThis.prototypeNotesMarkdown;
+// Both the preview and the offline file use this renderer. No page HTML or scripts are copied.
+globalThis.prototypeNotesReport = (() => {
+  const { blocks, render, readable, style } = globalThis.prototypeNotesMarkdown;
+  const { solutionStatus, placement, clock, downloadFile } = globalThis.prototypeNotesSharing;
+  const fields = { totals: '汇总统计', quotes: '原文引用', body: '完整正文', photos: '位置截图', replies: '讨论记录', solutions: '解决方案' };
+  const templates = {
+    full: ['完整批注', Object.keys(fields)],
+    product: ['需求确认', ['totals', 'quotes', 'body', 'solutions']],
+    list: ['问题清单', ['totals']],
+    bugs: ['缺陷报告', ['totals', 'quotes', 'body', 'photos']],
+    decisions: ['评审结论', ['totals', 'solutions']]
+  };
   const states = { open: '未解决', partial: '部分解决', resolved: '已解决' };
-  const escape = text => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
-  const index = [], articles = [];
-  const conversations = new Map();
-  let section, pageCount = 0;
 
-  function addPhotos(photos) {
-    for (const photo of photos) {
-      articles.push(`<figure><img alt="原位置截图" src="${escape(photo.data)}">
-        <figcaption>${escape(photo.caption)}</figcaption></figure>`);
-    }
+  function el(tag, cls, text) {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined) node.textContent = text;
+    return node;
   }
 
-  // Keep images in separate Blob parts instead of building one large UTF-16 string.
-  for (const row of rows) {
-    if (row.section && section !== row.section) {
-      section = row.section;
-      const key = 'page-' + ++pageCount;
-      index.push(`<a class="page" href="#${key}"><span>${escape(section.title)}</span></a>`);
-      articles.push(`<h2 id="${key}">${escape(section.title)}<small>${escape(section.url)}</small></h2>`);
-    }
-    const { number, color, title: path, location, messages, photos, loadImage } = await loadThread(row);
-    const state = globalThis.prototypeNotesSharing.solutionStatus(row.thread);
-    const solutions = row.thread.solutions ?? [];
-    const id = section ? `page-${pageCount}-pin-${number}` : 'pin-' + number;
-    const badge = `<b style="color:${color}">#${number}</b>`;
-    const place = path === (section?.title ?? title) ? location : path + ' › ' + location;
-    // Numbers can repeat across prototypes. Only an identical thread ID shares a discussion.
-    const original = conversations.get(row.thread.id);
-    if (original) {
-      articles.push(`<aside><a href="#${original}">${badge}${escape(place)} · 查看关联批注 ↑</a>`);
-      addPhotos(photos);
-      articles.push('</aside>');
-      continue;
-    }
-    conversations.set(row.thread.id, id);
-    const preview = readable(messages[0]) || '［图片］';
-    index.push(`<a href="#${id}">${badge}<span>${escape(preview.slice(0, 80))}</span></a>`);
-    articles.push(`<article id="${id}"><header>${badge}<span class="pin-context"><strong>批注位置：</strong> ${escape(place)}</span>
-      <strong class="${state}">${states[state]}</strong></header>`);
-    for (const [i, message] of messages.entries()) {
-      if (i) articles.push('<section>');
-      if (message.quote) articles.push(`<blockquote>${escape(message.quote)}</blockquote>`);
-      if (message.body) articles.push(render(message).outerHTML);
-      for (const imageId of message.imageIds) {
-        articles.push(`<img alt="消息图片" src="${escape(await loadImage(imageId))}">`);
+  function subjectOf(message) {
+    const text = readable(message).trim().split('\n')[0];
+    const heading = message.format === 'markdown' && /^h[234]$/.test(blocks(message.body)[0]?.tag) &&
+      !/^(复现步骤|实际结果|预期结果)[:：]?$/.test(text);
+    const chars = Array.from(text);
+    const subject = !heading && chars.length > 64 ? chars.slice(0, 64).join('') + '…' : text;
+    return { heading, subject: subject || '［图片］' };
+  }
+
+  // A group search already folds linked hits. A whole-group or URL export supplies one row per page.
+  function collect(rows, loadThread) {
+    const discussions = new Map();
+    for (const row of rows) {
+      const { thread, section } = row;
+      let item = discussions.get(thread.id);
+      if (!item) {
+        const entry = loadThread(row);
+        item = {
+          ...entry, id: 'pin-' + (discussions.size + 1), section, places: [],
+          status: solutionStatus(thread), solutions: thread.solutions ?? [],
+          ...subjectOf(entry.messages[0])
+        };
+        discussions.set(thread.id, item);
       }
-      articles.push(`<small>${i ? '回复 · ' : ''}${escape(message.meta)}</small>`);
-      if (i) articles.push('</section>');
-      else addPhotos(photos);
+      const others = (row.places ?? []).filter(place => place.thread !== thread);
+      for (const place of [row, ...others]) {
+        const entry = place === row && !item.places.length ? item : loadThread(place);
+        const anchor = placement(place.thread).anchor;
+        item.places.push({
+          title: entry.title, photo: entry.photo, location: entry.location, context: anchor.documentContext,
+          url: (place.section ?? place.owner)?.url,
+          quote: anchor.kind === 'quote' ? anchor.exact : '', number: entry.number
+        });
+      }
     }
-    if (solutions.length) {
-      articles.push('<section class="solutions"><strong>解决方案</strong>');
-      for (const solution of solutions) articles.push(render(solution).outerHTML);
-      articles.push('</section>');
-    }
-    articles.push('</article>');
+    return [...discussions.values()];
   }
 
-  return new Blob([`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+  // Pair only explicit consecutive fields. Keep all unstructured text in its original order.
+  function defectBody(entry) {
+    // Adjacent labelled lines normally render as a single paragraph. Split only at
+    // an explicit result label so each side retains its own Markdown or plain text.
+    const lines = entry.body.split(/\r?\n/);
+    const actual = lines.findIndex(line => /^(?:\*\*)?实际结果(?:\*\*)?[:：]/.test(line));
+    if (actual >= 0 && /^(?:\*\*)?预期结果(?:\*\*)?[:：]/.test(lines[actual + 1])) {
+      if (entry.format !== 'markdown') {
+        const note = el('div', 'note');
+        if (actual) note.append(el('p', '', lines.slice(0, actual).join('\n')));
+        const pair = el('div', 'comparison');
+        pair.append(el('p', '', lines[actual]), el('p', '', lines[actual + 1]));
+        note.append(pair);
+        if (lines.length > actual + 2) note.append(el('p', '', lines.slice(actual + 2).join('\n')));
+        return note;
+      }
+      lines.splice(actual + 2, 0, '');
+      lines.splice(actual + 1, 0, '');
+      lines.splice(actual, 0, '');
+      return render({ ...entry, body: lines.join('\n') });
+    }
+    return render(entry);
+  }
+
+  function compareResults(note) {
+    const children = [...note.children];
+    const field = node => {
+      if (node.matches('h2,h3,h4')) return node.textContent.trim().replace(/[:：]$/, '');
+      if (node.matches('p')) return node.textContent.match(/^(实际结果|预期结果)[:：]/)?.[1];
+    };
+    const actual = children.findIndex(node => field(node) === '实际结果');
+    if (actual < 0) return;
+    const end = start => {
+      let i = start + 1;
+      if (children[start].matches('p')) return i;
+      while (i < children.length && !field(children[i])) i++;
+      return i;
+    };
+    const expected = end(actual);
+    if (!children[expected] || field(children[expected]) !== '预期结果') return;
+    const pair = el('div', 'comparison');
+    children[actual].before(pair);
+    for (const start of [actual, expected]) {
+      const side = el('div', 'prose');
+      side.append(...children.slice(start, end(start)));
+      pair.append(side);
+    }
+  }
+
+  function create({ title, group, version, rows, loadThread }) {
+    const items = collect(rows, loadThread);
+    const date = clock(new Date());
+    const images = new WeakMap();
+    function image(load, alt) {
+      const img = el('img');
+      img.alt = alt;
+      img.loading = 'lazy';
+      img.decoding = 'async';
+      images.set(img, load);
+      return img;
+    }
+
+    function build(template, options, preview) {
+      const label = templates[template][0];
+      const compact = template === 'list' || template === 'decisions';
+      const stateLabel = status => template === 'product' && status === 'open' ? '待确认' : states[status];
+      const report = el('main', 'report ' + template);
+      const header = el('header');
+      const heading = el('h1', '', title);
+      if (version) heading.append(el('small', '', 'V' + version));
+      const brand = el('b', 'brand', 'DraftPins');
+      const line = el('div', 'info', label);
+      if (options.totals) {
+        const totals = Object.keys(states).flatMap(key => {
+          const count = items.filter(item => item.status === key).length;
+          return count ? [count + ' 条' + stateLabel(key)] : [];
+        });
+        line.append(el('span', '', totals.join('　')));
+      }
+      header.append(heading, brand, line);
+      report.append(header);
+      const directory = el('details', 'directory');
+      const nav = el('nav');
+      nav.setAttribute('aria-label', '批注目录');
+      directory.append(el('summary', '', '目录'), nav);
+      if (items.length > 1) header.append(directory);
+
+      function link(id, text, cls) {
+        const a = el('a', cls, text);
+        a.href = '#' + id;
+        nav.append(a);
+      }
+
+      function locations(article, item) {
+        for (const [i, place] of item.places.entries()) {
+          const context = el('p', 'pin-context');
+          const prefix = i ? '关联位置：' : '批注位置：';
+          const { section, row, column } = place.context ?? {};
+          const local = place.quote ? [section, row, column] : [place.location];
+          const ownPage = template !== 'decisions' && !i && item.section?.title === place.title;
+          const path = [ownPage || place.title === title ? '' : place.title, ...local].filter(Boolean).join(' › ') || place.title;
+          context.append(el('strong', '', prefix), ' ' + path);
+          if (i && place.number !== item.number) context.append(' · #' + place.number);
+          article.append(context);
+          if (place.url && (i || !item.section || template === 'decisions')) article.append(el('small', 'meta', place.url));
+          if (place.quote && options.quotes) article.append(el('blockquote', 'pin-quote', place.quote));
+          if (options.photos && place.photo) {
+            const photo = el('details', 'photo');
+            photo.open = !preview;
+            photo.append(el('summary', '', place.photo.caption), image(place.photo.load, '原位置截图'));
+            article.append(photo);
+          }
+        }
+      }
+
+      function message(parent, item, entry, reply) {
+        if (entry.quote && options.quotes) parent.append(el('blockquote', 'pin-quote', entry.quote));
+        if (entry.body) {
+          const defect = !reply && template === 'bugs';
+          const note = defect ? defectBody(entry) : render(entry);
+          if (!reply && item.heading && note.firstElementChild?.matches('h2,h3,h4')) note.firstElementChild.remove();
+          if (defect && note.matches('.prose')) compareResults(note);
+          if (note.hasChildNodes()) parent.append(note);
+        }
+        for (const id of entry.imageIds) parent.append(image(() => item.loadImage(id), '消息图片'));
+        parent.append(el('small', 'meta', (reply ? '回复 · ' : '') + entry.meta));
+      }
+
+      function solutions(article, item) {
+        const box = el('section', 'solutions');
+        if (template !== 'decisions') box.append(el('strong', '', '已采纳方案'));
+        for (const solution of item.solutions) box.append(render(solution));
+        article.append(box);
+      }
+
+      function appendItem(item, index) {
+        const { status, subject, number, messages } = item;
+        link(item.id, '#' + number + '　' + subject);
+        const record = el('details', 'record');
+        record.id = item.id;
+        const adopted = template === 'decisions' && options.solutions && item.solutions.length;
+        const extra = options.quotes || options.photos || options.body ||
+          (options.replies && messages.length > 1) || (options.solutions && item.solutions.length);
+        record.open = Boolean(adopted || (preview ? !compact && index === 0 : !compact || extra));
+        const summary = el('summary', 'subject');
+        const badge = el('b', 'number', '#' + number);
+        badge.style.color = item.color;
+        const name = el('span', !item.heading && !compact && options.body ? 'excerpt' : '', subject);
+        summary.append(badge, name);
+        if (compact) summary.append(el('span', 'module', item.places[0].context?.section?.split(' › ').at(-1) || item.title));
+        summary.append(el('span', 'state ' + status, stateLabel(status)));
+        const article = el('article');
+        if (adopted) solutions(article, item);
+        if (template !== 'bugs') locations(article, item);
+        if (options.body) message(article, item, messages[0], false);
+        if (template === 'bugs') locations(article, item);
+        if (options.replies) {
+          for (const reply of messages.slice(1)) {
+            const block = el('section', 'reply');
+            message(block, item, reply, true);
+            article.append(block);
+          }
+        }
+        if (!adopted && options.solutions && item.solutions.length) solutions(article, item);
+        record.append(summary, article);
+        report.append(record);
+      }
+
+      if (template === 'decisions') {
+        const sections = new Map([['已采纳方案', []], ['已解决', []], ['仍待确认', []]]);
+        for (const item of items) {
+          const category = options.solutions && item.solutions.length ? '已采纳方案' :
+            item.status === 'resolved' ? '已解决' : '仍待确认';
+          sections.get(category).push(item);
+        }
+        for (const [name, entries] of sections) {
+          if (!entries.length) continue;
+          report.append(el('h2', 'section-title', name));
+          entries.forEach(appendItem);
+        }
+      } else {
+        let current, count = 0;
+        for (const [index, item] of items.entries()) {
+          if (item.section && current !== item.section) {
+            current = item.section;
+            const section = el('h2', 'page-title', current.title);
+            section.id = 'page-' + ++count;
+            section.append(el('small', '', current.url));
+            link(section.id, current.title, 'page');
+            report.append(section);
+          }
+          if (template === 'list' && (!index || report.lastElementChild.matches('.page-title'))) {
+            const labels = el('div', 'columns');
+            for (const key of ['编号', '问题', '模块', '状态']) labels.append(el('span', '', key));
+            report.append(labels);
+          }
+          appendItem(item, index);
+        }
+      }
+      if (preview && template === 'bugs') {
+        const example = report.querySelector('.comparison')?.closest('.record');
+        if (example) {
+          report.querySelector('.record[open]').open = false;
+          example.open = true;
+        }
+      }
+      const footer = el('footer', '', group ?? 'DraftPins');
+      footer.append(el('span', '', date));
+      report.append(footer);
+      return report;
+    }
+
+    async function download(template = 'full', options = presets(template)) {
+      const report = build(template, options, false);
+      const label = templates[template][0];
+      const titleNode = el('title', '', title + ' · ' + label);
+      const head = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${escape(title)} · 评审单</title>
-<style>
-*{box-sizing:border-box}
-body{margin:0 auto;max-width:1120px;padding:40px 32px;color:#222120;background:#f7f6f3;font:15px/1.65 system-ui,"PingFang SC","Microsoft YaHei",sans-serif;overflow-wrap:anywhere}
-h1{font-size:26px;line-height:1.35;letter-spacing:-.02em;margin:0 0 8px}
-h2{font-size:20px;line-height:1.4;margin:36px 0 14px;scroll-margin:20px;break-after:avoid}
-h2:first-child{margin-top:0}
-h2 small{font-weight:400}
-.page{font-weight:650}
-.page:not(:first-child){border-top:1px solid #e4e1db;border-radius:0;margin-top:12px;padding-top:14px}
-aside{padding:12px 18px;background:#edeae5;border-radius:12px;break-inside:avoid}
-aside a{padding:0}
-small,figcaption{display:block;color:#696661;font-size:13px;margin-top:6px}
-main{display:grid;grid-template-columns:25% minmax(0,1fr);gap:32px;margin-top:28px}
-nav{position:sticky;top:20px;align-self:start;max-height:calc(100vh - 40px);overflow:auto}
-a,header{display:flex;align-items:baseline;gap:12px;font-size:14px}
-a{color:inherit;text-decoration:none;padding:8px;border-radius:6px}
-a:hover{background:#eae8e3}
-a span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-b{flex:none;font-variant-numeric:tabular-nums}
-article{background:white;padding:24px 28px;border:1px solid #e4e1db;border-radius:14px;scroll-margin:20px}
-:is(article,aside)+:is(article,aside){margin-top:18px}
-article:target{border-color:#99958f}
-header{margin-bottom:12px;color:#625f5b}
-header b{font-size:17px}
-header>strong{margin-left:auto;flex:none;font-size:13px}
-.open{color:#9b4a16}.partial{color:#7350a0}.resolved,.solutions strong{color:#176445}
-p,blockquote{margin:0;white-space:pre-wrap}
-article>.note{font-size:16px}
-article>.note,article>section{max-width:46em}
-article>blockquote{margin-bottom:12px}
-article .pin-context{white-space:pre-wrap}
-article .pin-context strong{font-size:inherit}
-article .note+small{margin-top:12px}
-img{display:block;max-width:100%;height:auto;margin-top:12px;border-radius:7px;border:1px solid #e7e4e0}
-figure{margin:16px 0 0}
-section{margin-top:18px;padding-top:16px;border-top:1px solid #ebe9e5}
-blockquote{padding-left:12px;margin-bottom:8px;border-left:3px solid #d6d2ce;color:#625f5b;font-size:14px}
-.solutions{border:0;border-radius:8px;padding:14px 18px;background:#edf6f0}
-.solutions>.note{margin-top:6px}
-${style}
-@media(max-width:760px),print{body{padding:18px}main{display:block;margin-top:20px}nav{display:none}article{padding:18px}}
-@media print{
-  body{background:white}
-  main>div>h2:not(:first-child){break-before:page}
-  article,figure,section{break-inside:avoid}
-  .prose .table-wrap{overflow:visible}
-  .prose table{overflow:visible;table-layout:fixed}
-  .prose :is(th,td){min-width:0}
-  .prose table .right{white-space:normal}
-  thead{display:table-header-group}
-  header{break-after:avoid}
-  img{max-height:65vh;object-fit:contain}
-}
-</style></head><body>
-<h1>${escape(title)} · 评审单</h1>
-<small>共 ${pageCount ? pageCount + ' 个网址，' : ''}${conversations.size} 条批注　·　${escape(date)}　·　DraftPins</small>
-<main><nav aria-label="批注目录">`, ...index, '</nav><div>', ...articles, '</div></main></body></html>'],
-  { type: 'text/html;charset=utf-8' });
-};
+${titleNode.outerHTML}<style>${reportStyle}</style></head><body>`;
+      // Only renderer-created images have these placeholders. Keep their data in separate Blob parts.
+      const parts = [head];
+      const segments = report.outerHTML.split(/<img [^>]*>/);
+      parts.push(segments[0]);
+      for (const [i, img] of report.querySelectorAll('img').entries()) {
+        img.removeAttribute('loading');
+        img.src = await images.get(img)();
+        parts.push(img.outerHTML, segments[i + 1]);
+      }
+      parts.push('</body></html>');
+      const fileTitle = group && group !== '未分组' ? group + ' · ' + title : title;
+      const name = fileTitle.replace(/[\\/:*?"<>|]/g, '-').slice(0, 60);
+      downloadFile(new Blob(parts, { type: 'text/html;charset=utf-8' }), `DraftPins-${name}-${label}.html`);
+    }
+
+    return { build, download, loadImage: img => images.get(img)() };
+  }
+
+  const presets = template => Object.fromEntries(templates[template][1].map(key => [key, true]));
+  const reportStyle = globalThis.prototypeNotesReportStyle + style;
+  return { create, templates, fields, presets, reportStyle, el };
+})();

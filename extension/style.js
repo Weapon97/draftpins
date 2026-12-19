@@ -198,10 +198,10 @@ h3{font-size:13px;color:var(--muted);margin:6px 0}
 .color-filter .pin-swatch{width:24px;height:24px}
 .color-filter .pin-swatch::before{inset:3px}
 .report-actions{display:flex;align-items:center;margin-left:auto;background:var(--surface);border-radius:8px}
-.report-actions button{display:inline-flex;align-items:center;gap:4px;padding:5px 6px;background:none;border:0;border-radius:7px;font-size:12px;font-weight:550}
-.report-actions::before{content:'';width:1px;height:14px;background:var(--stroke)}
-.export-report{order:-1}
-.export-report svg{width:15px;height:15px}
+.report-actions button{padding:6px 4px;background:none;border:0;border-radius:7px;font-size:12px;font-weight:550}
+.report-actions button+button{box-shadow:-1px 0 var(--stroke)}
+.report-preview::backdrop{background:#15151b75}
+.group-reports{display:flex;flex-wrap:wrap;gap:8px}
 .report-actions button:hover:enabled{background:var(--hover)}
 .all-colors{border:none;background:transparent;color:var(--muted);font-size:12px;border-radius:20px;padding:4px 7px}
 .all-colors:hover,.all-colors[aria-pressed=true]{background:var(--surface);color:var(--ink);font-weight:550}

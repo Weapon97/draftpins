@@ -467,6 +467,13 @@ test('Markdown 批注：预览、浮卡、方案、备份和离线评审单共�
   assert.equal(thread.solutions[1].format, 'markdown');
   assert.equal(thread.records.at(-1).format, undefined);
   await press('本页批注 1');
+  await shot('.drawer', 'export-menu');
+  await press('选择模板并预览', '.report-actions button');
+  assert.equal(await ui(function () {
+    return this.querySelector('.report-preview > div').shadowRoot.querySelector('[aria-pressed=true]').innerText;
+  }), '需求确认');
+  await shot('.report-preview', 'templates');
+  await page.keyboard.press('Escape');
   await press('导出评审单');
   const file = await until(async () => (await readdir(downloads)).find(name => name.endsWith('.html')), '未导出评审单');
   const report = await browser.newPage();
@@ -476,13 +483,120 @@ test('Markdown 批注：预览、浮卡、方案、备份和离线评审单共�
   assert.equal(await report.locator('article section > p.note').innerText(), plain);
   assert.equal(await report.locator('.solutions .prose ol li del').innerText(), '删除变量');
   assert.match(await report.locator('.solutions').innerText(), /<img src=x>/);
-  assert.doesNotMatch(await report.locator('nav').innerText(), /###|\*\*|---:/);
+  assert.equal(await report.locator('.subject span').first().innerText(), '短信里的「当前余额」取哪个值？');
   await report.locator('article > .prose').screenshot({ path: fileURLToPath(new URL('../test-results/markdown-report.png', import.meta.url)), scale: 'css' });
   await report.emulateMedia({ media: 'print' });
   await report.setViewportSize({ width: 780, height: 1100 });
   await report.screenshot({ path: fileURLToPath(new URL('../test-results/markdown-print.png', import.meta.url)), scale: 'css' });
   assert.equal(await report.locator('thead').evaluate(node => getComputedStyle(node).display), 'table-header-group');
   assert.equal(await report.locator('.prose .table-wrap').evaluate(node => node.scrollWidth > node.clientWidth), false);
+});
+
+test('导出模板：切换布局、选项和网址，预览与离线 HTML 保持相同范围', async t => {
+  const { page, base, browser, worker, downloads, until } = await workspace(t);
+  const at = '2026-12-14T08:00:00.000Z';
+  const groupId = 'meters';
+  const content = [
+    ['关闭开关后，余额为 0 还会停表吗？', '否则余额为 0 直接停表'],
+    ['0 天后 08:00 停表，22:00 触发时怎么办？', 'N=0 为当天'],
+    ['22:00 触发的短信次日补发吗？', '默认开、08:00-20:00', '如果发前已充值，是否取消？'],
+    ['短信里的「当前余额」取哪个值？', '{当前余额} 取仪表当前余额', '| 余额类型 | 金额 |\n| --- | ---: |\n| 账面当前余额 | 10.00 元 |\n| 待收款预扣金额 | 35.00 元 |\n| **可用余额** | **−25.00 元** |']
+  ];
+  const quote = (exact, section) => ({ kind: 'quote', exact, description: exact, documentContext: { section } });
+  const stamp = { at, version: 1 };
+  const threads = content.map(([heading, exact, body], i) => ({
+    id: 'pin' + i, groupId, number: 128 + i, pinColor: 'purple',
+    records: [{ ...stamp, kind: 'create', anchor: quote(exact, i < 2 ? '3.6 规则汇总' : '3.3 预付费设置'),
+      format: 'markdown', body: '### ' + heading + (body ? '\n\n' + body : '') }]
+  }));
+  const linked = {
+    groupId, id: 'linked', number: 132, locations: ['prd', 'form'].map(pageId => ({ ...stamp, pageId })),
+    records: [{ ...stamp, kind: 'create', format: 'markdown', body: '## 停表整点范围\n### 复现步骤\n1. 打开选择器\n### 实际结果\n可选 24 点\n### 预期结果\n只提供 0～23 点' },
+      { ...stamp, kind: 'add', body: '旧版纯文本 **原样** <script>', imageIds: ['reply'] }],
+    solutions: [{ ...stamp, id: 'solution', body: '保存时校验整点范围' }], resolution: stamp
+  };
+  const pages = ['prd', 'form'].map((id, i) => ({
+    id, title: i ? '设置原型' : '智能仪表预付费 PRD', url: base + '/' + id, groupIds: [groupId],
+    versions: [{ number: 1, html: original, digest: 'original' }], visits: [{ at, to: 1 }],
+    threads: [{ ...linked, attachmentId: id, positions: [{ ...stamp, anchor: quote(i ? '指定整点' : '停表时间', '延迟停表') }] },
+      ...(i ? [] : threads)]
+  }));
+  const attachments = await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    return Object.fromEntries(['prd', 'form', 'reply'].map((id, i) => {
+      ctx.fillStyle = ['red', 'green', 'blue'][i];
+      ctx.fillRect(0, 0, 100, 100);
+      return [id, canvas.toDataURL('image/webp')];
+    }));
+  });
+  const records = restoreBackup({ format: 'prototype-notes', schemaVersion: 2, pages, attachments,
+    projects: [{ id: groupId, name: '智能抄表' }] });
+  await worker.evaluate(data => chrome.storage.local.set(data), records);
+  await page.goto(new URL('report-pages.html#prd:meters', worker.url()).href);
+  await page.click('#preview');
+  const preview = page.locator('.report-preview');
+  await preview.waitFor({ timeout: 3000 });
+  assert.equal(await preview.locator('.record').count(), 5);
+  assert.doesNotMatch(await preview.locator('.report').textContent(), /设置原型/);
+  await preview.locator('.close').click();
+  await page.check('#all');
+  await page.click('#preview');
+  await preview.waitFor({ timeout: 3000 });
+  const offline = await browser.newPage();
+  await preview.locator('.directory summary').click();
+  await preview.locator('nav a').last().click();
+  assert.equal(await preview.locator('.record[open]').last().locator('.number').innerText(), '#132');
+  assert.equal(new URL(page.url()).hash, '#prd:meters');
+  await preview.locator('.directory summary').click();
+  for (const name of ['完整批注', '需求确认', '问题清单', '缺陷报告', '评审结论']) {
+    await preview.getByRole('button', { name, exact: true }).click();
+    const ids = await preview.locator('.number').allTextContents();
+    assert.equal(new Set(ids).size, 5);
+    await preview.locator('.download').click();
+    const html = await until(async () => {
+      const file = (await readdir(downloads)).find(f => f.endsWith(name + '.html'));
+      if (!file) return;
+      const text = await readFile(join(downloads, file), 'utf8');
+      if (text.endsWith('</html>')) return text;
+    }, '没有导出' + name);
+    await offline.setContent(html);
+    assert.deepEqual(await offline.locator('.number').allTextContents(), ids);
+    assert.equal(await offline.locator('.info').textContent(), await preview.locator('.info').textContent());
+    assert.equal(await offline.locator('script').count(), 0);
+    assert.doesNotMatch(await offline.locator('nav').textContent(), /###|\*\*|---:/);
+    assert.equal(await offline.locator('.photo img').count(), ['完整批注', '缺陷报告'].includes(name) ? 2 : 0);
+    assert.equal(await offline.locator('.comparison').count(), name === '缺陷报告' ? 1 : 0);
+    if (name === '完整批注') {
+      for (const image of Object.values(attachments)) assert.ok(html.includes(image));
+      assert.equal(await offline.locator('.pin-context').count(), 6);
+      assert.equal(await offline.locator('.reply .note').innerText(), linked.records[1].body);
+    } else assert.ok(!html.includes(attachments.reply));
+    if (name === '需求确认') {
+      assert.equal(await offline.locator('td.right strong').innerText(), '−25.00 元');
+      assert.match(await offline.locator('main').innerText(), /如果发前已充值，是否取消/);
+    }
+    if (name === '评审结论') {
+      assert.equal(ids[0], '#132');
+      assert.equal(await offline.locator('.solutions .note').innerText(), '保存时校验整点范围');
+    }
+  }
+  await preview.locator('[data-template=list]').click();
+  await preview.locator('.more').click();
+  await preview.locator('input[name=body]').check();
+  assert.ok(await preview.locator('td.right strong').isVisible());
+  assert.equal(await preview.locator('td.right strong').innerText(), '−25.00 元');
+  await page.setViewportSize({ width: 360, height: 760 });
+  assert.ok(await preview.locator('.scroll').evaluate(el => el.scrollWidth === el.clientWidth));
+  await preview.locator('[data-template=full]').click();
+  await preview.locator('input[name=photos]').uncheck();
+  await preview.locator('input[name=replies]').uncheck();
+  await preview.locator('input[name=quotes]').uncheck();
+  await preview.locator('[data-template=list]').click();
+  assert.equal(await preview.locator('input[name=body]').isChecked(), true);
+  await preview.locator('[data-template=full]').click();
+  assert.equal(await preview.locator('.photo,.reply,.pin-quote').count(), 0);
+  assert.equal(await preview.locator('.solutions').count(), 1);
 });
 
 test('同网址两组：切换、版本复查、整组与选网址导出、移出后恢复', { timeout: 30000 }, async t => {
@@ -619,6 +733,11 @@ test('同网址两组：切换、版本复查、整组与选网址导出、移�
     assert.ok(html.includes(photo(b)) && !html.includes(photo(a)));
     await rm(join(downloads, path));
   }
+  await press('选择模板并预览', '.group-reports button');
+  await until(() => ui(function () {
+    return this.querySelector('.report-preview > div')?.shadowRoot.querySelectorAll('.record').length === 1;
+  }), '整组预览数量错误');
+  await page.keyboard.press('Escape');
   await press('导出本组评审单');
   await checkReport();
   await press('批注', '.tabs button');
@@ -831,6 +950,15 @@ test('加入只建关联，确认迁移才合并同页两组的批注、截图�
   assert.deepEqual(saved.visits[1].reviews[current.groupId].map(item => [item.id, Boolean(item.confirmed)]),
     [[current.id, true], [old.id, false]]);
   assert.deepEqual(saved.visits[2].reviews[current.groupId].map(item => item.id), [old.id, current.id]);
+  await ui(function () { this.querySelector('.thread-search input').focus(); });
+  await page.keyboard.insertText('本期退款规则');
+  await press('模板', '.report-actions button');
+  assert.deepEqual(await ui(function () {
+    const report = this.querySelector('.report-preview > div').shadowRoot;
+    return [...report.querySelectorAll('.record .note')].map(node => node.textContent);
+  }), ['本期退款规则']);
+  await page.keyboard.press('Escape');
+  await press('清除搜索');
   await press('导出评审单');
   const report = await until(async () => (await readdir(downloads)).find(file => file.endsWith('.html')), '没有导出评审单');
   const html = await readFile(join(downloads, report), 'utf8');

@@ -3,7 +3,7 @@ import { pageKey, pinColors } from './model.js';
 import { threadPages } from './linked-threads.js';
 import { attachmentKey } from './capture.js';
 
-const { shareThread } = globalThis.prototypeNotesSharing;
+const { shareContent } = globalThis.prototypeNotesSharing;
 const store = chrome.storage.local;
 const [current, groupId] = location.hash.slice(1).split(':');
 function reportRoutes(registry) {
@@ -17,6 +17,7 @@ const list = document.querySelector('#pages');
 const empty = document.querySelector('#empty');
 const output = document.querySelector('output');
 const download = document.querySelector('#download');
+const preview = document.querySelector('#preview');
 const entries = [];
 
 function update() {
@@ -45,7 +46,7 @@ function update() {
   output.className = '';
   const hidden = selected > checked ? `（含 ${selected - checked} 个未显示）` : '';
   output.textContent = `已选 ${selected} 个网址${hidden}，${total > ids.size ? '去重后 ' : ''}${ids.size} 条批注`;
-  download.disabled = !selected;
+  preview.disabled = download.disabled = !selected;
 }
 
 async function loadPages() {
@@ -83,16 +84,15 @@ async function readImage(id) {
   return image;
 }
 
-async function reportThread({ thread, section }) {
-  const entry = await shareThread(thread, section, 'thread', {
+function reportThread({ thread, section }) {
+  return shareContent(thread, section, 'thread', {
     color: (pinColors.find(color => color.id === thread.pinColor) ?? pinColors[0]).value,
     loadImage: readImage,
     loadPhoto: () => readImage(thread.attachmentId)
   });
-  return { ...entry, photos: entry.photo ? [entry.photo] : [] };
 }
 
-async function exportPages() {
+async function exportPages(previewing) {
   const selected = entries.filter(entry => entry.box.checked);
   const { registry } = await store.get('registry');
   const members = reportRoutes(registry);
@@ -111,7 +111,7 @@ async function exportPages() {
   }
   const group = registry.projects.find(item => item.id === groupId);
   const title = pages.length === 1 ? group.name + ' · ' + pages[0].title : group.name;
-  await globalThis.downloadNotesReport(title, rows, reportThread);
+  await globalThis.exportNotesReport({ title, rows, loadThread: reportThread }, previewing ? document.body : null);
 }
 
 search.addEventListener('input', update);
@@ -121,13 +121,16 @@ all.addEventListener('change', () => {
   update();
 });
 document.querySelector('#cancel').onclick = () => window.close();
-download.onclick = async () => {
+preview.onclick = () => start(true);
+download.onclick = () => start(false);
+async function start(previewing) {
   list.inert = true;
   all.disabled = search.disabled = true;
-  download.disabled = true;
-  download.textContent = '正在导出…';
+  preview.disabled = download.disabled = true;
+  if (!previewing) download.textContent = '正在导出…';
   try {
-    await exportPages();
+    await exportPages(previewing);
+    if (previewing) return;
     output.className = '';
     output.textContent = '已生成评审单，下载已开始。';
     document.querySelector('#cancel').textContent = '关闭';
@@ -138,8 +141,8 @@ download.onclick = async () => {
     list.inert = false;
     search.disabled = false;
     all.disabled = list.hidden;
-    download.disabled = false;
+    preview.disabled = download.disabled = false;
     download.textContent = '导出评审单';
   }
-};
+}
 loadPages().catch(error => { empty.textContent = error.message; });

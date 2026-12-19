@@ -27,5 +27,7 @@ button { cursor: pointer; background: transparent; border: 0; border-radius: 24p
 button:hover { background: #eae8e3; }
 #download { background: #201f1e; color: white; padding-inline: 22px; }
 #download:hover { background: #393633; }
+.report-preview::backdrop { background: #15151b75; }
 button:disabled { cursor: default; opacity: .48; }
 @media(max-width:540px) { main { padding: 16px; } output { width: 100%; } footer { justify-content: end; } }
+@media(max-width:400px) { footer button, #download { padding-inline: 8px; font-size: 13px; } }

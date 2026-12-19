@@ -52,7 +52,7 @@ globalThis.prototypeNotesSharing = (() => {
     return day + ' ' + shortTime.format(date);
   }
 
-  async function shareThread(thread, owner, mode, { color, loadImage, loadPhoto }) {
+  function shareContent(thread, owner, mode, { color, loadImage, loadPhoto }) {
     const first = firstMessage(thread);
     const entries = mode === 'thread' ? messagesOf(thread) : [first];
     const messages = entries.map(item => {
@@ -69,12 +69,18 @@ globalThis.prototypeNotesSharing = (() => {
       mode, title: resultPath(owner, thread), number: thread.number, color,
       location: listLocation(placement(thread).anchor), messages,
       photo: thread.attachmentId && {
-        data: await loadPhoto(),
+        load: loadPhoto,
         bounds: thread.attachmentBounds,
         caption: mode === 'thread' || latest(first).version !== origin(thread).version || placement(thread) !== origin(thread)
           ? '原位置截图  ·  ' + versionLabel(origin(thread).version) : ''
       }
     };
+  }
+
+  async function shareThread(...args) {
+    const entry = shareContent(...args);
+    if (entry.photo) entry.photo.data = await entry.photo.load();
+    return entry;
   }
 
   function downloadFile(blob, filename) {
@@ -86,7 +92,7 @@ globalThis.prototypeNotesSharing = (() => {
   }
 
   return { versionLabel, clock, shortTime, positions, origin, isMessage, excerpt, firstMessage, messagesOf, latest,
-    placement, listLocation, solutionStatus, resultPath, quotedMessage, recordVersion, shareThread, downloadFile };
+    placement, listLocation, solutionStatus, resultPath, quotedMessage, recordVersion, shareContent, shareThread, downloadFile };
 })();
 
 // Lay out the saved conversation, independent of panel size, scroll position and page styles.
