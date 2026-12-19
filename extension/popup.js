@@ -1,6 +1,7 @@
 import { pageUrl, personalProject } from './model.js';
 import { exportBackup } from './backup.js';
 import { orderedGroups, selectedGroup } from './groups.js';
+import './group-confirm.js';
 
 const $ = id => document.getElementById(id);
 const status = $('status');
@@ -15,7 +16,7 @@ const defaultTitle = (tab?.title?.trim() || address?.hostname || '').slice(0, 10
 let isTracked = false;
 let trackedPageId;
 let busy = false;
-let projects, joined = [], currentGroup;
+let projects, routes, joined = [], currentGroup;
 
 function showStatus(text = '', error = false) {
   status.textContent = text;
@@ -30,6 +31,7 @@ async function send(message) {
 
 function updatePageSettings() {
   const creatingProject = !project.value;
+  $('delete-group').hidden = creatingProject || project.value === personalProject.id;
   $('project-name-label').hidden = !creatingProject;
   let action = isTracked ? '保存' : '保存页面';
   if (creatingProject) action = '创建并加入';
@@ -101,6 +103,7 @@ async function saveSettings(settings) {
   try {
     const { route, title, groupId, projectName } = await send({ type: 'update-page', pageId: trackedPageId, ...settings });
     if (!projects.some(item => item.id === groupId)) projects.push({ id: groupId, name: projectName });
+    routes = routes.map(item => item.id === route.id ? route : item);
     joined = route.groupIds;
     currentGroup = groupId;
     $('group-name').textContent = projectName;
@@ -122,6 +125,41 @@ async function saveSettings(settings) {
     busy = false;
   }
 }
+
+const confirmation = $('group-confirm');
+function closeConfirmation() {
+  confirmation.hidden = true;
+  confirmation.replaceChildren();
+  form.hidden = false;
+  $('track').disabled = false;
+  $('open').disabled = false;
+}
+setting.addEventListener('toggle', () => {
+  if (!setting.open && !confirmation.hidden) closeConfirmation();
+});
+$('delete-group').addEventListener('click', () => {
+  if (busy) return;
+  const { id, name } = projects.find(group => group.id === project.value);
+  const pageIds = routes.filter(route => route.groupIds.includes(id)).map(route => route.id);
+  form.hidden = true;
+  $('track').disabled = true;
+  $('open').disabled = true;
+  confirmation.hidden = false;
+  showStatus();
+  globalThis.prototypeNotesConfirmGroupDeletion(confirmation, {
+    name, pageIds,
+    submit: data => send({ type: 'delete-group', groupId: id, ...data }),
+    cancel() {
+      closeConfirmation();
+      $('delete-group').focus();
+    },
+    async done() {
+      closeConfirmation();
+      await loadSettings();
+      showStatus('已删除分组「' + name + '」');
+    }
+  });
+});
 
 $('replace-form').addEventListener('submit', event => {
   event.preventDefault();
@@ -336,34 +374,40 @@ function renderGroups() {
   project.value = currentGroup;
 }
 
+async function loadSettings() {
+  const state = await send({ type: 'setup' });
+  projects = state.projects;
+  routes = state.routes;
+  isTracked = Boolean(state.route);
+  trackedPageId = state.route?.id;
+  $('page').hidden = false;
+  $('tracked').hidden = !isTracked;
+  $('open').hidden = !isTracked;
+  if (isTracked) $('track').type = 'button';
+  setting.hidden = false;
+  currentGroup = state.groupId ?? personalProject.id;
+  joined = state.route?.groupIds ?? [];
+  $('group-name').textContent = projects.find(item => item.id === currentGroup)?.name ?? personalProject.name;
+  $('title').value = state.route?.title ?? defaultTitle;
+  renderGroups();
+  if (state.route) {
+    showPage(state.route.title);
+  } else {
+    $('previous').length = 1;
+    for (const item of routes) {
+      const owner = projects.find(entry => entry.id === selectedGroup(item));
+      $('previous').add(new Option(`${owner.name} / ${item.title}`, item.id));
+    }
+    replacement.hidden = routes.length === 0;
+  }
+  updatePageSettings();
+}
+
 try {
   if (!url || tab.incognito) {
     showStatus('请在普通窗口中打开要批注的网页。');
   } else {
-    const state = await send({ type: 'setup' });
-    projects = state.projects;
-    isTracked = Boolean(state.route);
-    trackedPageId = state.route?.id;
-    $('page').hidden = false;
-    $('tracked').hidden = !isTracked;
-    $('open').hidden = !isTracked;
-    if (isTracked) $('track').type = 'button';
-    setting.hidden = false;
-    currentGroup = state.groupId ?? personalProject.id;
-    joined = state.route?.groupIds ?? [];
-    $('group-name').textContent = projects.find(item => item.id === currentGroup)?.name ?? personalProject.name;
-    $('title').value = state.route?.title ?? defaultTitle;
-    renderGroups();
-    if (state.route) {
-      showPage(state.route.title);
-    } else {
-      for (const item of state.routes) {
-        const owner = projects.find(entry => entry.id === selectedGroup(item));
-        $('previous').add(new Option(`${owner.name} / ${item.title}`, item.id));
-      }
-      replacement.hidden = state.routes.length === 0;
-    }
-    updatePageSettings();
+    await loadSettings();
     showStatus();
   }
   agentConnection(await send({ type: 'agent-status' }));

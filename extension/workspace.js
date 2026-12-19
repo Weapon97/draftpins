@@ -372,6 +372,8 @@
   });
 
   chrome.runtime.onMessage.addListener((message, _sender, respond) => {
+    // Switching groups preserves unsent replies. Deleting their group must clear them even in another view.
+    if (message.type === 'workspace:group-change') message.deletedThreadIds?.forEach(clearThreadDrafts);
     if (message.groupId && message.groupId !== page?.groupId) return;
     if (message.type === 'workspace:group-change') {
       if (!message.membersOnly || (panel && (view === 'group' || wideSearch))) void load();
@@ -3293,11 +3295,15 @@
     if (rect) positionFloating(card, rect, pinsById.get(thread.id));
   }
 
-  function forgetThread(id) {
-    page.threads = page.threads.filter(thread => thread.id !== id);
+  function clearThreadDrafts(id) {
     replyDrafts.delete(id);
     replyQuotes.delete(id);
     solutionDrafts.delete(id);
+  }
+
+  function forgetThread(id) {
+    page.threads = page.threads.filter(thread => thread.id !== id);
+    clearThreadDrafts(id);
     for (const review of reviews.values()) {
       if (review.items) review.items = review.items.filter(item => item.id !== id);
     }

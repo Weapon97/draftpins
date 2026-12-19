@@ -850,6 +850,145 @@ test('默认分组按页面记忆，切回未分组和打开同页副本互不�
   await press('从本组移出');
   await press('确认移出');
   await expectGroup('仪表二期');
+  await press('本组页面', '.launcher button');
+  await press('删除分组');
+  await press('确认删除');
+  await expectGroup('未分组');
+});
+
+test('删除分组：有记录需再次确认，空组也可从插件弹窗删除', async t => {
+  const { page, browser, base, popup, press, show, ui, until, readStorage } = await workspace(t);
+  await page.goto(base + '/orders');
+  await press('分组', '.quick-group');
+  await press('＋ 新建分组', '.group-menu button');
+  await page.keyboard.insertText('退款改版');
+  await press('创建', '.group-form button');
+  await press('写批注', '.launcher button');
+  await show('点一下要批注的位置');
+  await page.locator('#refund').click();
+  await show('新批注');
+  await page.keyboard.insertText('需要产品确认的规则');
+  await press('保存批注');
+  await show('需要产品确认的规则');
+  await press('关闭', '.drawer button');
+  const copy = await browser.newPage();
+  const other = await browser.newCDPSession(copy);
+  await copy.goto(page.url());
+  const groupName = function () { return this.querySelector('.group-trigger')?.textContent; };
+  await until(async () => await ui(groupName, null, other) === '退款改版', '另一个标签页未显示此分组');
+  await page.bringToFront();
+  const before = exportBackup(await readStorage());
+  const [saved] = before.pages;
+  assert.ok(saved.threads[0].attachmentId);
+  await press('本组页面', '.launcher button');
+  await press('删除分组');
+  await show('删除分组「退款改版」？');
+  await press('确认删除');
+  await show('1 条批注');
+  await show('删除分组及记录');
+  await page.screenshot({ path: 'test-results/group-deletion.png', clip: await ui(function () {
+    const rect = this.querySelector('.drawer').getBoundingClientRect();
+    return { x: rect.left, y: rect.top, width: rect.width, height: 330 };
+  }) });
+  await press('取消', '.group-confirm button');
+  await show('管理当前页');
+  assert.deepEqual(exportBackup(await readStorage()).pages, before.pages);
+  await press('删除分组');
+  await press('确认删除');
+  await press('删除分组及记录');
+  await until(async () => await ui(groupName) === '未分组' && await ui(groupName, null, other) === '未分组',
+    '删除后两个标签页应自动切回未分组');
+  const after = exportBackup(restoreBackup(exportBackup(await readStorage())));
+  assert.deepEqual(after.pages[0].groupIds, ['personal']);
+  assert.deepEqual(after.pages[0].versions, saved.versions);
+  assert.deepEqual(after.pages[0].threads, []);
+  assert.deepEqual(after.attachments, {});
+  await copy.close();
+
+  await press('未分组', '.group-trigger');
+  await press('＋ 新建分组', '.group-menu button');
+  await page.keyboard.insertText('临时组');
+  await press('创建', '.group-form button');
+  await press('本组页面', '.launcher button');
+  await press('管理当前页', 'summary');
+  await press('从本组移出');
+  await press('确认移出');
+  await until(async () => await ui(groupName) === '未分组', '移出后应回到未分组');
+  const tool = await popup();
+  await tool.evaluate(() => document.querySelector('#settings summary').click());
+  assert.ok(await tool.evaluate(() => document.querySelector('#delete-group').hidden));
+  const empty = (await readStorage()).registry.projects.find(item => item.name === '临时组');
+  await tool.select('project', empty.id);
+  await tool.screenshot(new URL('../test-results/group-delete-popup.png', import.meta.url));
+  await tool.click('delete-group');
+  assert.match(await tool.evaluate(() => document.querySelector('#group-confirm').innerText), /当前组内没有页面/);
+  await tool.evaluate(() => document.querySelector('#group-confirm .danger').click());
+  await until(() => tool.evaluate(() => document.querySelector('#status').textContent === '已删除分组「临时组」'), '未删除空分组');
+  assert.deepEqual((await readStorage()).registry.projects.map(item => item.id), ['personal']);
+  assert.deepEqual(await tool.evaluate(() => [...document.querySelector('#project').options].map(item => item.text)),
+    ['未分组', '新建分组…']);
+});
+
+test('弹窗删除指定组：核对最新记录，清理跨页讨论和移出页的草稿，保留同页其他组', async t => {
+  const { page, base, worker, popup, until, readStorage } = await workspace(t);
+  await page.goto(base + '/unrelated');
+  const at = '2026-12-14T08:00:00.000Z';
+  const anchor = { kind: 'element', description: '退款' };
+  const message = { at, kind: 'create', version: 1, body: '是否退款？' };
+  const locations = ['order', 'details'].map(pageId => ({ pageId, at, version: 1 }));
+  const linked = { groupId: 'old', id: 'linked', number: 1, locations, positions: [{ anchor, at, version: 1 }],
+    records: [message, { ...message, kind: 'add', imageIds: ['reply'], edits: [{ ...message, imageIds: ['edit'] }] }] };
+  const keep = { groupId: 'next', id: 'kept', number: 1, records: [{ ...message, anchor }], attachmentId: 'stay' };
+  const pages = ['order', 'details', 'removed'].map((id, i) => ({
+    id, url: base + '/' + id, title: id, groupIds: i === 2 ? ['next'] : ['old', 'next'],
+    detachedGroupIds: i === 2 ? ['old'] : [], documentGroupIds: ['old'],
+    versions: [{ number: 1, html: original, digest: 'original' }, { number: 2, html: changed, digest: 'changed' }],
+    visits: [{ at, to: 1 }],
+    threads: i === 2 ? [] : [{ ...linked, attachmentId: id }]
+  }));
+  pages[0].threads.push(keep);
+  pages[0].visits.push({ at, from: 1, to: 2, reviews: { old: [{ id: 'linked' }], next: [{ id: 'kept' }] } });
+  pages[1].visits.push({ at, from: 1, to: 2, reviews: { old: [] }, pendingReviewIds: ['linked'] });
+  const entries = [{ at, title: '说明', body: '', pinned: false, threadIds: [], imageIds: ['memo'], author: 'user' }];
+  const records = restoreBackup({ format: 'prototype-notes', schemaVersion: 2, pages,
+    projects: [{ id: 'old', name: '一期' }, { id: 'next', name: '二期' }],
+    memos: [{ scope: 'group', ownerId: 'old', groupId: 'old', id: 'group-note', entries },
+      { scope: 'page', ownerId: 'removed', groupId: 'old', id: 'note', entries: [{ ...entries[0], imageIds: [] }] }],
+    attachments: Object.fromEntries(['order', 'details', 'stay', 'reply', 'edit', 'memo']
+      .map(id => [id, 'data:image/webp;base64,AA=='])) });
+  const draft = 'draft:memos:page:removed:old:note';
+  records[draft] = { body: '尚未确认' };
+  records['images:' + draft] = ['附图'];
+  records['draft:memos:group:old:new'] = { body: '组草稿' };
+  records['draft:memos:page:order:next:new'] = { body: '保留草稿' };
+  await worker.evaluate(data => chrome.storage.local.set(data), records);
+  const tool = await popup();
+  await tool.evaluate(() => document.querySelector('#settings summary').click());
+  await tool.select('project', 'old');
+  await tool.click('delete-group');
+  const confirm = () => tool.evaluate(() => document.querySelector('#group-confirm .danger').click());
+  const notice = () => tool.evaluate(() => document.querySelector('#group-confirm').innerText);
+  await confirm();
+  await until(async () => (await notice()).includes('1 条批注、2 条备忘录、2 份草稿、1 条复查记录'), '未统计全部组内记录');
+  assert.match(await notice(), /已移出页面/);
+  await tool.screenshot(new URL('../test-results/group-delete-records.png', import.meta.url));
+  await worker.evaluate(key => chrome.storage.local.set({ [key]: { body: '刚改过的草稿' } }), draft);
+  await confirm();
+  await until(async () => (await notice()).includes('记录已变化'), '内容变化后未重新确认');
+  assert.equal((await readStorage())[draft].body, '刚改过的草稿');
+  await confirm();
+  await until(() => tool.evaluate(() => document.querySelector('#status').textContent === '已删除分组「一期」'), '删除未完成');
+  const saved = await readStorage();
+  for (const key of ['discussion:linked', draft, 'images:' + draft, 'draft:memos:group:old:new',
+    'memos:group:old', 'memos:page:removed:old']) assert.ok(!(key in saved), key);
+  assert.equal(saved['draft:memos:page:order:next:new'].body, '保留草稿');
+  const archive = exportBackup(restoreBackup(exportBackup(saved)));
+  assert.deepEqual(archive.projects.map(item => item.id), ['next']);
+  assert.deepEqual(archive.pages.map(item => item.groupIds), [['next'], ['next'], ['next']]);
+  assert.deepEqual(archive.pages[0].threads, [keep]);
+  assert.deepEqual(archive.pages[0].visits[1].reviews, { next: [{ id: 'kept' }] });
+  assert.equal(archive.pages[1].visits[1].pendingReviewIds, undefined);
+  assert.deepEqual(Object.keys(archive.attachments), ['stay']);
 });
 
 test('加入只建关联，确认迁移才合并同页两组的批注、截图和复查记录', async t => {

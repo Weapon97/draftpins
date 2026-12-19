@@ -82,3 +82,14 @@ footer button:hover { text-decoration: underline; }
 #settings > summary { font-weight: 600; }
 #group-name { margin-left: auto; max-width: 195px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; color: var(--muted); }
 #settings[open] > summary { background: var(--surface); }
+.project-label { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
+#delete-group { border: 0; background: none; padding: 0 3px; font-size: 13px; color: var(--muted); }
+#delete-group:hover { color: #a32927; text-decoration: underline; }
+#group-confirm { padding: 12px 4px 4px; overflow-wrap: anywhere; font-size: 14px; }
+#group-confirm p { font-size: 13px; line-height: 1.6; margin-top: 6px; color: var(--muted); }
+#group-confirm [role=alert] { color: #a32927; }
+#group-confirm [role=alert]:empty { display: none; }
+#group-confirm .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+#group-confirm button { border: 1px solid var(--stroke); border-radius: 999px; background: #fff; padding: 6px 12px; font-weight: 550; }
+#group-confirm .danger { border-color: #a32927; background: #a32927; color: #fff; }
+#group-confirm .danger:hover { background: #88201f; }

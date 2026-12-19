@@ -428,7 +428,13 @@ textarea{resize:vertical;min-height:72px;border-radius:14px}
 .group-panel .actions .link{font-size:13px}
 .group-panel:has(.group-choices){display:flex;flex-direction:column;height:100%}
 .group-panel:has(.group-choices) .actions{justify-content:flex-end;margin:12px 0 0}
-.group-panel details{border-top:1px solid var(--line);padding-top:12px;font-size:13px;color:var(--muted)}
+.group-footer{border-top:1px solid var(--line);padding-top:12px;display:flex;justify-content:space-between;align-items:baseline;font-size:13px;color:var(--muted)}
+.group-footer .delete-link{flex:none;font-size:13px}
+.group-footer:has(details[open]) .delete-link{display:none}
+.group-confirm{overflow-wrap:anywhere}
+.group-confirm .actions{justify-content:flex-end;margin:12px 0 0}
+.group-confirm [role=alert]{color:#a32927;font-size:13px}
+.group-confirm [role=alert]:empty{display:none}
 .group-panel summary{cursor:pointer}
 .group-panel details button{margin:10px 12px 0 0}
 .group-choices{margin-top:12px;overflow:auto;overscroll-behavior:contain}

@@ -51,7 +51,7 @@ export function sitePattern(url) {
 
 export const snapshotKey = (id, version) => `snapshot:${id}:${version}`;
 export const pageKey = id => `page:${id}`;
-export const workspaceFiles = ['semantics.js', 'anchors.js', 'document-text.js', 'interaction.js', 'inspection.js', 'review.js', 'diff.js', 'markdown.js', 'style.js', 'share.js', 'report-style.js', 'report.js', 'report-preview.js', 'sticky-notes.js', 'memo-panel.js', 'group-panel.js', 'workspace.js'];
+export const workspaceFiles = ['semantics.js', 'anchors.js', 'document-text.js', 'interaction.js', 'inspection.js', 'review.js', 'diff.js', 'markdown.js', 'style.js', 'share.js', 'report-style.js', 'report.js', 'report-preview.js', 'sticky-notes.js', 'memo-panel.js', 'group-confirm.js', 'group-panel.js', 'workspace.js'];
 export const personalProject = { id: 'personal', name: '未分组' };
 export const pinColors = [
   { id: 'blue', label: '蓝色', value: '#1456f0' },
@@ -75,6 +75,11 @@ export function setPinColor(thread, id, source) {
   if (color === pinColors[0]) delete thread.pinColor;
   else thread.pinColor = id;
   thread.pinColorSource = source;
+}
+
+export async function contentRevision(source) {
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(source));
+  return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
 export function observe(page, digest, at) {

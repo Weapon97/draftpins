@@ -1,8 +1,9 @@
 import { chooseProject, inGroup, joinGroup, leaveGroup, mergePage, migrateGroups, newRoute, pageView,
   orderedGroups, rememberGroup, renameGroup, requireGroup, selectedGroup, setDocumentRole, tabGroupKey } from './groups.js';
 import { addGroupPages } from './group-management.js';
+import { deleteGroup } from './group-deletion.js';
 import { migrateUngroupedPages, ungroupedCounts } from './group-migration.js';
-import { blankPage, blankRegistry, observe, pageKey, pageUrl, personalProject, pinColors,
+import { blankPage, blankRegistry, contentRevision, observe, pageKey, pageUrl, personalProject, pinColors,
   setPinColor, sitePattern, snapshotKey, workspaceFiles } from './model.js';
 import { exportBackup, restoreBackup } from './backup.js';
 import { agentLink } from './agent-link.js';
@@ -278,6 +279,7 @@ async function dispatch(message, sender) {
     return members.map(item => ({ id: item.id, title: item.title, url: item.url,
       document: item.documentGroupIds?.includes(groupId) }));
   }
+  if (message.type === 'delete-group') return confirmGroupDeletion(index, message);
   if (message.type === 'group-tabs' || message.type === 'add-group-tabs') {
     if (groupId === personalProject.id) throw new Error('请先加入分组。');
     const choices = await groupTabs(index, groupId, sender.tab.windowId);
@@ -482,9 +484,7 @@ async function dispatch(message, sender) {
 async function observeSource(page, { source, rendered }) {
   if (typeof source !== 'string' || !source.trim()) throw new Error('未取得当前网页内容，请重试。');
   if (rendered && !page.versions.length) page.renderedSource = true;
-  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(source));
-  const digest = Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
-  return observe(page, digest, new Date().toISOString());
+  return observe(page, await contentRevision(source), new Date().toISOString());
 }
 
 // Create the route, V1 snapshot and first comment in one storage write. A
@@ -638,7 +638,7 @@ async function selectGroup(tabId, route, groupId, documentId) {
   await chrome.storage.session.remove([jumpKey(tabId), linkKey(tabId)]);
 }
 
-async function notifyGroup(index, groupId, { pages, removed, migrated, except } = {}) {
+async function notifyGroup(index, groupId, { pages, removed, migrated, deletedThreads, except } = {}) {
   const added = new Set(pages?.filter(page => page.added).map(page => page.pageId));
   const targets = index.routes.filter(route => inGroup(route, groupId) || removed?.includes(route.id));
   if (!targets.length) return;
@@ -656,10 +656,19 @@ async function notifyGroup(index, groupId, { pages, removed, migrated, except } 
     }
     // Do not switch existing tabs to a different review when adding the URL.
     const message = added.has(route.id) ? { type: 'workspace:enrolled', url: route.url }
-      : { type: 'workspace:group-change', groupId,
+      : { type: 'workspace:group-change', groupId, deletedThreadIds: deletedThreads?.get(route.id),
         membersOnly: Boolean(pages || (removed && !removed.includes(route.id)) || (migrated && !moved)) };
     void chrome.tabs.sendMessage(tab.id, message).catch(() => {});
   }
+}
+
+async function confirmGroupDeletion(index, { groupId, name, pageIds, revision }) {
+  const group = index.projects.find(item => item.id === groupId);
+  if (!group || group.name !== name) throw new Error('分组已删除或改名，请重新选择。');
+  const result = await deleteGroup(index, group, store, { pageIds, revision });
+  if (!result.deleted) return result;
+  await notifyGroup(index, groupId, result);
+  return { deleted: true };
 }
 
 async function changeGroup(index, route, tabId, groupId, message) {
@@ -688,6 +697,7 @@ async function changeGroup(index, route, tabId, groupId, message) {
 }
 
 async function handlePopup(message, index) {
+  if (message.type === 'delete-group') return confirmGroupDeletion(index, message);
   if (message.type === 'export') return exportBackup(await store.get(null));
   if (message.type === 'import') {
     if (index.routes.length || index.projects.length) throw new Error('请在还没有保存页面或分组的浏览器配置中导入。');

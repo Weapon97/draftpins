@@ -1,5 +1,6 @@
 import { blankPage, pageKey, pageUrl, personalProject } from './model.js';
-import { chooseProject, inGroup, joinGroup, leaveGroup, memoKey, newRoute, renameGroup, setDocumentRole } from './groups.js';
+import { chooseProject, inGroup, joinGroup, leaveGroup, newRoute, renameGroup, setDocumentRole } from './groups.js';
+import { deleteGroup } from './group-deletion.js';
 import { migrateUngroupedPages } from './group-migration.js';
 
 export const groupTools = ['create_group', 'rename_group', 'add_group_pages', 'migrate_ungrouped_pages', 'remove_group_pages', 'delete_group'];
@@ -48,36 +49,6 @@ export function addGroupPages(index, groupId, pages, changes) {
   });
 }
 
-async function deleteEmptyGroup(index, group, name, store, changes) {
-  const id = group.id;
-  if (group.name !== name) throw new Error('分组名称不匹配，请用 list_projects 重新核对。');
-  if (index.routes.some(route => inGroup(route, id))) throw new Error('只能删除空分组，请先移出组内页面。');
-
-  // Leaving a group keeps restorable work. Never orphan it by removing its ID.
-  const detached = index.routes.filter(route => route.detachedGroupIds?.includes(id));
-  const memos = [memoKey('group', id, id), ...detached.map(route => memoKey('page', route.id, id))];
-  const keys = memos.flatMap(key => [key, 'draft:' + key + ':new', 'images:draft:' + key + ':new']);
-  const records = await store.get([...keys, ...detached.map(route => pageKey(route.id))]);
-  if (memos.some(key => records[key]?.length || records['draft:' + key + ':new'] || records['images:draft:' + key + ':new']) ||
-      detached.some(route => {
-        const page = records[pageKey(route.id)];
-        return page.threads.some(thread => thread.groupId === id) || page.visits.some(visit => visit.reviews?.[id]?.length);
-      })) throw new Error('该组仍保留批注、复查记录、备忘录或草稿，不能删除。重新加入原页面可恢复查看。');
-  for (const route of detached) {
-    route.detachedGroupIds = route.detachedGroupIds.filter(item => item !== id);
-    setDocumentRole(route, id, false);
-    const key = pageKey(route.id);
-    for (const visit of records[key].visits) {
-      if (visit.reviews && Object.hasOwn(visit.reviews, id)) {
-        delete visit.reviews[id];
-        changes[key] = records[key];
-      }
-    }
-  }
-  if (index.prototypes) index.prototypes = index.prototypes.filter(rule => rule.projectId !== id);
-  index.projects = index.projects.filter(item => item !== group);
-}
-
 // The worker supplies a freshly loaded registry per serialized request. Stage
 // every change in memory, then persist the entire batch in one storage write.
 export async function manageGroup(index, name, args, { store, getPage, notifyGroup }) {
@@ -106,10 +77,11 @@ export async function manageGroup(index, name, args, { store, getPage, notifyGro
       leaveGroup(index, route, await getPage(route, index, groupId));
     }
   } else if (name === 'delete_group') {
-    await deleteEmptyGroup(index, group, args.name, store, changes);
-    result.deleted = true;
+    if (group.name !== args.name) throw new Error('分组名称不匹配，请用 list_projects 重新核对。');
+    await deleteGroup(index, group, store);
+    return { groupId, name: group.name, deleted: true };
   }
   await store.set(changes);
-  if (!result.deleted) await notifyGroup(index, groupId, { pages: result.pages, removed: result.removed });
+  await notifyGroup(index, groupId, { pages: result.pages, removed: result.removed });
   return { ...result, name: group.name };
 }

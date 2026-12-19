@@ -20,11 +20,18 @@
   <details id="settings" hidden>
     <summary>分组<span id="group-name"></span></summary>
     <form id="setup" class="fields">
-      <label>当前分组<select id="project"></select></label>
+      <div>
+        <div class="project-label">
+          <label for="project">当前分组</label>
+          <button id="delete-group" type="button" hidden>删除分组</button>
+        </div>
+        <select id="project"></select>
+      </div>
       <label id="project-name-label" hidden>新分组名称<input id="project-name" maxlength="100" autocomplete="off" placeholder="例如：订单改版"></label>
       <label>页面名称<input id="title" maxlength="100" autocomplete="off"></label>
       <button id="save" class="secondary" type="submit">保存</button>
     </form>
+    <section id="group-confirm" hidden></section>
   </details>
   <details id="replacement" hidden>
     <summary>旧页面换了链接？</summary>

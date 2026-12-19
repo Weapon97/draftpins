@@ -203,7 +203,18 @@ globalThis.prototypeNotesGroups = function ({ el, button, iconFor, send, getPage
         more.replaceChildren(el('p', 'meta', '移出后保留记录，重新加入即可恢复。其他分组不受影响。'),
           button('确认移出', () => run(() => change('leave-group'))), button('取消', open, 'link'));
       }, 'link'));
-      host.append(more);
+      const footer = el('div', 'group-footer');
+      const remove = button('删除分组', () => {
+        const confirm = el('section', 'delete-confirm group-confirm');
+        host.replaceChildren(confirm);
+        globalThis.prototypeNotesConfirmGroupDeletion(confirm, {
+          name: page.projectName, pageIds: members.map(item => item.id), cancel: open,
+          done() { host.textContent = '已删除分组「' + page.projectName + '」'; },
+          submit: data => send('delete-group', { ...data, pageId: page.id, groupId: page.groupId })
+        });
+      }, 'delete-link');
+      footer.append(more, remove);
+      host.append(footer);
     });
   }
 

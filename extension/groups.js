@@ -71,13 +71,17 @@ export function joinGroup(route, id) {
 
 export function leaveGroup(index, route, page) {
   const { groupId } = page;
-  if (groupId === personalProject.id) throw new Error('未分组页面不能移除。');
   if (page.threads.some(t => t.locations?.length > 1)) {
     throw new Error('本页仍有跨页批注，请先取消关联，再移出分组。');
   }
+  removeMembership(index, route, groupId);
+  (route.detachedGroupIds ??= []).push(groupId);
+}
+
+export function removeMembership(index, route, groupId) {
+  if (groupId === personalProject.id) throw new Error('未分组页面不能移除。');
   route.groupIds = route.groupIds.filter(id => id !== groupId);
   if (route.preferredGroupId === groupId) delete route.preferredGroupId;
-  (route.detachedGroupIds ??= []).push(groupId);
   if (!route.groupIds.length) joinGroup(route, chooseProject(index, { projectId: personalProject.id }).id);
 }
 
