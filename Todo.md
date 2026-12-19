@@ -1,6 +1,12 @@
 # DraftPins 待办
 
-## 当前基线 · 长文档审阅与 Markdown 批注（[draftpins-mcp@0.8.8](https://www.npmjs.com/package/draftpins-mcp/v/0.8.8) 已发布）
+## 当前基线 · 后台审阅与标签页唤醒（[draftpins-mcp@0.8.9](https://www.npmjs.com/package/draftpins-mcp/v/0.8.9) 已发布）
+
+- [x] 后台打开弹窗和抽屉后可读取控件、正文和当前弹层标题；横向滚动分离式表格时同步表头。
+- [x] 经用户同意后可[唤醒已卸载的标签页](mcp/README.md#唤醒已卸载的标签页)，不新开副本，不接管原页。区分查询失败、被替换和已关闭，记录关闭耗时及是否随窗口关闭。
+- [x] 扩展和 MCP 均更新到 0.8.9 后，用 `list_projects` 核对 `extensionVersion`、`mcpVersion` 和 `resumeDiscarded`。
+
+## 已完成 · 长文档审阅与 Markdown 批注（[draftpins-mcp@0.8.8](https://www.npmjs.com/package/draftpins-mcp/v/0.8.8) 已发布）
 
 - [x] 按章节读取文档，跨视口查找并连续批注原文，不切换标签页或滚动页面。支持[标签页诊断](mcp/README.md#让-agent-审阅原型)和[Markdown 批注](mcp/README.md#用-markdown-写批注)。
 - [x] 使用新功能需将扩展与 MCP 同步更新到 0.8.8 或更高版本。
