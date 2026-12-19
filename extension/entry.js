@@ -138,6 +138,10 @@
   globalThis.prototypeNotesEntry = { address, show };
   chrome.runtime.onMessage.addListener((message, _sender, respond) => {
     if (message.url !== address()) return;
+    if (message.type === 'workspace:agent-status') {
+      respond(globalThis.prototypeNotesEntry.status?.() ?? { loading: true });
+      return;
+    }
     if (['workspace:thread-changed', 'workspace:enrolled'].includes(message.type) && host.isConnected) {
       // An explicit add or first comment in another tab enrolled this URL.
       void open().catch(failed);

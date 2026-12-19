@@ -235,7 +235,7 @@
       replyQuotes.clear();
       solutionDrafts.clear();
     }
-    inspection.reset();
+    inspection.resetPage();
     reviews.clear();
     reviewVisit = undefined;
     backToReview = false;
@@ -365,6 +365,10 @@
       next.scrollTop = top;
     } else if (view === 'threads' || view === 'version') render();
   }
+
+  globalThis.prototypeNotesEntry.status = () => ({
+    pageId: page?.id, groupId: page?.groupId, version, loading: Boolean(!page || refreshing), failed: Boolean(issue && !version)
+  });
 
   chrome.runtime.onMessage.addListener((message, _sender, respond) => {
     if (message.groupId && message.groupId !== page?.groupId) return;
@@ -737,10 +741,14 @@
   function resolveAll() {
     const duplicate = modal && [...document.querySelectorAll(anchors.modalBoundary)].some(node =>
       node !== modal && sameLayer(modalIdentity, anchors.layerIdentity(node)));
-    const indices = new Map();
+    const indices = new Map(), documents = new Map();
     function find(anchor, layer) {
       if (anchor.kind === 'area') return anchors.areaMatch(anchor, layer);
       if (anchor.kind !== 'quote') return anchors.elementMatch(anchor, layer);
+      if (anchor.documentContext) {
+        if (!documents.has(layer)) documents.set(layer, globalThis.prototypeNotesDocumentText.index(layer));
+        return anchors.quoteMatch(anchor, documents.get(layer));
+      }
       if (!indices.has(layer)) indices.set(layer, anchors.textIndex(layer));
       return anchors.quoteMatch(anchor, indices.get(layer));
     }
@@ -3388,7 +3396,31 @@
     locateButton.disabled = !matches.get(thread.id)?.node;
     actions.append(locateButton);
     appendPhoto(actions, thread);
-    target.append(identity, feedback, targetName, label, actions);
+    target.append(identity, feedback);
+    const { documentContext, prefix, suffix, exact } = current.anchor;
+    if (documentContext) {
+      const { section, row, column } = documentContext;
+      const path = [section?.split(' › ').slice(-2).join(' › '), row, column].filter(Boolean).join(' › ');
+      if (path) {
+        const location = el('div', 'meta document-path', path);
+        location.title = [section, row, column].filter(Boolean).join(' › ');
+        target.append(location);
+      }
+    }
+    target.append(targetName);
+    if (documentContext && (prefix || suffix || exact.length > 60)) {
+      const quote = targetName.textContent;
+      const toggle = button('查看上下文', () => {
+        const show = targetName.classList.toggle('document-excerpt');
+        toggle.setAttribute('aria-expanded', String(show));
+        toggle.textContent = show ? '收起上下文' : '查看上下文';
+        if (show) targetName.replaceChildren(prefix, el('strong', '', exact), suffix);
+        else targetName.textContent = quote;
+      }, 'link excerpt-toggle');
+      toggle.setAttribute('aria-expanded', 'false');
+      actions.append(toggle);
+    }
+    target.append(label, actions);
     content.append(target);
     appendLocations(content, thread);
     appendMemos(content, thread);

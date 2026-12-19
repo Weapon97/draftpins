@@ -551,6 +551,10 @@ ${globalThis.prototypeNotesMarkdown.style}
 .target-heading .finish{color:#13714e}
 .target-name{font-size:14px;line-height:1.6;font-weight:400;padding-left:11px;margin:9px 0 0;border-left:3px solid #e0e0e3;color:#48484c}
 .target-card>.uncertain{margin-top:6px}
+.document-path{margin-top:8px;line-height:1.6;overflow-wrap:anywhere}
+.target-name.document-excerpt{display:block;max-height:12em;overflow:auto;color:var(--muted)}
+.document-excerpt strong{color:var(--ink)}
+.target-actions .excerpt-toggle{font-size:12.5px;font-weight:500;color:var(--muted)}
 .target-actions{gap:4px 16px;margin-top:6px}
 .target-actions .location-photo{margin:0;padding:0;border:none;min-width:0}
 .target-actions .location-photo[open]{flex-basis:100%}

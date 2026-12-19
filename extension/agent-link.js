@@ -73,7 +73,13 @@ export function agentLink(enqueue, run) {
             return { id, result: await run(grant, tool, input) };
           } catch (error) { return { id, error: error.message }; }
         });
+        const until = Date.now() + Math.min(args?.waitMs ?? 0, 8000);
         let reply = await invoke(name, args);
+        // prepare/page/observe use the same queue. Let them run between probes.
+        while (name === 'list_pages' && reply?.result?.tabStatus?.retryable && Date.now() < until) {
+          await new Promise(resolve => setTimeout(resolve, Math.min(150, until - Date.now())));
+          reply = await invoke(name, args);
+        }
         if (name === 'wait_for_element' && reply?.result) {
           // Never hold the shared queue while the page is waiting for DOM
           // changes. Recheck membership and read in the exact same tab.

@@ -104,8 +104,19 @@
     return match;
   }
 
+  function readableText(parent) {
+    if (parent.closest('input,iframe,[contenteditable],[inert],[aria-hidden=true]')) return false;
+    const folded = parent.closest('details:not([open])');
+    if (folded && !folded.querySelector(':scope > summary')?.contains(parent)) return false;
+    // display:contents contributes text but has no box of its own.
+    let box = parent;
+    while (box && getComputedStyle(box).display === 'contents') box = box.parentElement;
+    return box?.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true, contentVisibilityAuto: true }) &&
+      getComputedStyle(parent).visibility === 'visible';
+  }
+
   // Build a normalized text stream and keep an offset map back to the live text nodes.
-  function textIndex(layer) {
+  function textIndex(layer, publicOnly = false) {
     const walker = document.createTreeWalker(layer ?? document.body ?? document.documentElement, NodeFilter.SHOW_TEXT);
     const nodes = [];
     const chunks = [];
@@ -114,10 +125,12 @@
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       const parent = node.parentElement;
       if (!belongsTo(parent, layer)) continue;
-      if (!eligibility.has(parent)) eligibility.set(parent, !parent.closest(skip) && visible(parent));
-      // display:contents has no box of its own but can still contribute text.
-      if (!eligibility.get(parent) && (parent.closest(skip) || getComputedStyle(parent).display !== 'contents')) continue;
-      const block = parent.closest(blocks);
+      if (!eligibility.has(parent)) {
+        eligibility.set(parent, !parent.closest(skip) && (publicOnly
+          ? readableText(parent) : visible(parent) || getComputedStyle(parent).display === 'contents'));
+      }
+      if (!eligibility.get(parent)) continue;
+      const block = parent.closest(publicOnly ? blocks + ',[role=heading]' : blocks);
       if (nodes.length && block !== priorBlock) {
         chunks.push('\n');
         offset++;
@@ -125,7 +138,7 @@
       const start = offset;
       offset += node.length;
       chunks.push(node.data);
-      nodes.push({ node, start, end: offset });
+      nodes.push({ node, start, end: offset, block });
       priorBlock = block;
     }
     const raw = chunks.join('');
@@ -165,27 +178,50 @@
     };
   }
 
-  function quoteMatch(anchor, index) {
-    const { text, map, nodes } = index;
+  function occurrences(text, exact) {
     const hits = [];
-    for (let start = text.indexOf(anchor.exact); start !== -1; start = text.indexOf(anchor.exact, start + 1)) hits.push(start);
+    for (let start = text.indexOf(exact); start !== -1; start = text.indexOf(exact, start + 1)) hits.push(start);
+    return hits;
+  }
+
+  function quoteMatch(anchor, index) {
+    const { text } = index;
+    const hits = index.hits?.(anchor) ?? occurrences(text, anchor.exact);
     if (!hits.length) return { reason: 'missing' };
     const length = anchor.exact.length;
-    const options = hits.length === 1 ? hits : hits.filter(i =>
-      text.slice(0, i).trimEnd().endsWith(anchor.prefix) &&
-      text.slice(i + length).trimStart().startsWith(anchor.suffix)
-    );
+    const options = hits.length === 1 ? hits : hits.filter(i => {
+      if (index.hits) return text.endsWith(anchor.prefix, i) && text.startsWith(anchor.suffix, i + length);
+      return text.slice(0, i).trimEnd().endsWith(anchor.prefix) &&
+        text.slice(i + length).trimStart().startsWith(anchor.suffix);
+    });
     if (options.length !== 1) return { reason: 'ambiguous' };
-    const start = map[options[0]];
-    const end = map[options[0] + length - 1];
+    return quoteAt(index, options[0], length);
+  }
+
+  function quoteAt({ map, nodes, layer, blocks }, offset, length) {
+    const start = map[offset];
+    const end = map[offset + length - 1];
     const from = nodes.find(item => item.start <= start && start < item.end);
     const to = nodes.find(item => item.start <= end && end < item.end);
     if (!(from && to)) return { reason: 'missing' };
     const range = document.createRange();
     range.setStart(from.node, start - from.start);
     range.setEnd(to.node, end - to.start + 1);
-    return clippedMatch(from.node.parentElement, index.layer,
-      () => range.getClientRects()[0] ?? range.getBoundingClientRect(), true);
+    // Include inline markup on the same line; a multiline quote still pins
+    // to its first line, rather than a rectangle spanning unrelated text.
+    function firstLine() {
+      const rects = range.getClientRects();
+      const first = rects[0];
+      if (!first) return range.getBoundingClientRect();
+      if (!blocks || rects.length === 1 || from.block !== to.block) return first;
+      const center = (first.top + first.bottom) / 2;
+      const line = [...rects].filter(box => box.top <= center && box.bottom >= center);
+      const left = Math.min(...line.map(box => box.left));
+      return new DOMRect(left, first.top, Math.max(...line.map(box => box.right)) - left, first.height);
+    }
+    const node = !blocks || from.node === to.node ? from.node.parentElement : range.commonAncestorContainer;
+    const match = clippedMatch(node, layer, firstLine, true);
+    return { ...match, offset };
   }
 
   // A marquee can span unrelated cells. Measure it against their smallest
@@ -320,6 +356,6 @@
     return { ...match, reveal };
   }
 
-  globalThis.prototypeNotesAnchors = { label, identify, textIndex, quoteFrom, quoteMatch, elementMatch, visibleAt,
+  globalThis.prototypeNotesAnchors = { label, identify, textIndex, quoteFrom, quoteMatch, quoteAt, elementMatch, visibleAt,
     areaFrom, areaMatch, stickyPoint, layerIdentity, modalBoundary };
 })();

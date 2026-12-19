@@ -4,7 +4,7 @@
 
 ## 连接客户端
 
-在同一台电脑上安装 [Node.js](https://nodejs.org/) 22 或更新版本和 [DraftPins 浏览器扩展](https://github.com/Weapon97/draftpins#安装)。自动连接需要扩展和 MCP 均为 0.8.1 或更新版本。
+在同一台电脑上安装 [Node.js](https://nodejs.org/) 22 或更新版本和 [DraftPins 浏览器扩展](https://github.com/Weapon97/draftpins#安装)。自动连接需要扩展和 MCP 均为 0.8.1 或更新版本。使用全文批注、按章阅读、标签页诊断和 Markdown 批注时，请将两者更新到 0.8.8 或更高版本。更新扩展后刷新目标页，重启客户端的 MCP 进程。
 
 打开 **DraftPins → Agent 协作**，选择客户端并复制配置。使用 [Magpie](#magpie) 时只需复制一次启动命令。也可以分别配置客户端：[Codex](#codex) · [Cursor](#cursor) · [Claude Code](#claude-code) · [VS Code](#vs-code)。客户端通过 stdio 启动 MCP，无需密钥。保存后[检查连接](#检查连接)。下方示例中，`~` 表示你的用户主目录。
 
@@ -104,8 +104,10 @@ args = ["-y", "--prefer-online", "draftpins-mcp@latest"]
 Agent 用已有的文档工具提取链接。只要连接了本机 MCP，就可以开关标签页，无需额外授权。
 
 - **打开**：对每个链接调用 `open_tab({url})`，使用完整的 HTTP(S) 地址，保留查询参数和路由片段。返回的 `tabId` 标识新开的后台页，不代表页面已经加载。
-- **核对**：加载后调用 `list_pages({tabId})`，用实际匹配的 `pageId` 和 `tabId` 查看并批注。打开新网页不会自动加入 DraftPins。若加载后仍未匹配，核对实际网址。只有用户明确要求加入目标组时才用 `add_group_pages`，也可以请用户在网页右下角点「分组」加入。然后重新核对，勿反复开页。
-- **关闭**：按用户要求调用 `close_tab({tabId})`。只传本任务用 `open_tab` 得到的编号。手动打开的页、用户切到过或固定过的页都不能关闭。
+- **核对**：当 `list_projects.tabDiagnostics` 为 `true` 时，用 `list_pages({groupId, tabId, waitMs: 3000})` 等待就绪（最多 8000 毫秒）。`open_tab` 和指定 `tabId` 的 `list_pages` 都返回 `tabStatus`。`state` 为 `ready` 后，用实际匹配的 `pageId` 和 `tabId` 查看并批注。打开新网页不会自动加入 DraftPins。若加载后仍未匹配，核对实际网址。只有用户明确要求加入目标组时才用 `add_group_pages`，也可以请用户在网页右下角点「分组」加入。然后重新核对，勿反复开页。
+- **关闭**：按用户要求调用 `close_tab({tabId})`。沿用打开时的分组，只关闭本任务新开且 `tabStatus.managed` 为 `true` 的页面。`active` 表示是否为窗口的活动标签页。用户切入或固定后，即使再次切回后台，管理权也不会恢复。
+
+`items` 为空时先看 `tabStatus.reason` 和 `retryable`。加载中（`loading`）、扩展初始化中（`initializing`）可继续等；扩展持续无响应（`unresponsive`）请用户刷新页面。网址或分组不符（`url_mismatch`、`group_mismatch`）先核对跳转及分组，暂停（`suspended`）需用户激活，已关闭（`closed`）则停止使用该编号。
 
 ### 用 Agent 管理分组
 
@@ -162,10 +164,37 @@ Agent 用文档工具从指定的 PRD 提取链接。调用 `create_group` 时�
 ### 查看和批注
 
 1. 先用 `list_projects` 查看分组和可用功能。`scope: "all"` 表示所有 DraftPins 页面，`background: true` 表示可以查看后台页。按 `list_pages` 的 `nextOffset` 翻页，根据标题和分组选取 `pageId`，无需限定 `current: true`。
-2. 对 `tabState` 为 `current` 或 `background` 的页面调用 `inspect_page`，读取当前视口的文字、控件状态和坐标。弹窗打开时只返回弹窗内容。后台不截屏，默认请求会在 `screenshotError` 中说明原因，仍可直接批注。传 `includeScreenshot: false` 可仅请求结构。需要截图时将页面切到前台，如缺少截图权限再点一次工具栏里的 DraftPins。
-3. 写批注时传入页面的 `pageId` 和最新 `version`。控件用 `create_comment` 和 `targetId`；原文用 `create_text_comment`、`viewId`、`textId` 和片段内唯一的 `exact`；框选用 `create_area_comment`、`viewId` 和 `x,y,width,height`。坐标以视口左上角为原点，单位为 CSS 像素，范围须在 `bounds` 内。若截图缩放过，按 `viewport` 与 `imageSize` 的宽高比换算。目标页滚动、切换前后台、打开弹窗或重新查询后，请使用最新视图。
+2. [批注原文](#跨章节批注原文)优先用 `find_text`，查控件用 `find_element`。需要核对布局或框选时，对 `tabState` 为 `current` 或 `background` 的页面调用 `inspect_page`，读取当前视口的文字、控件状态和坐标。弹窗打开时只返回弹窗内容。后台不截屏，默认请求会在 `screenshotError` 中说明原因，仍可直接批注。传 `includeScreenshot: false` 可仅请求结构。需要截图时将页面切到前台，如缺少截图权限再点一次工具栏里的 DraftPins。
+3. 写批注时传入页面的 `pageId` 和最新 `version`。控件用 `create_comment` 和 `targetId`；当前视口原文也可用 `create_text_comment`、`viewId`、`textId` 和片段内唯一的 `exact`；框选用 `create_area_comment`、`viewId` 和 `x,y,width,height`。坐标以视口左上角为原点，单位为 CSS 像素，范围须在 `bounds` 内。若截图缩放过，按 `viewport` 与 `imageSize` 的宽高比换算。目标页滚动、切换前后台、打开弹窗或重新查询后，请使用最新视图。
 
 同一页面可能开了多份，各自显示不同的表单或弹窗。`list_pages` 的 `tabIds` 列出可用实例；`inspect_page`、`list_targets` 和三种新建批注工具都可指定 `tabId`。指定后不会切换到同地址的其他页。未指定时优先前台，其次是唯一可用的后台页；`multiple` 时请明确指定。`closed` 表示页面未打开，`unavailable` 时先激活被浏览器暂停的标签页。查历史、回复和管理备忘录无需打开原型。
+
+### 跨章节批注原文
+
+当 `list_projects.fullText` 为 `true`，文档和普通原型都能在现有标签页跨视口检索，无需新开副本。先用 `list_sections` 看标题层级，再把选中的 `sectionId` 传给 `read_section`，读取该节的正文、子章节和表格。已知原文时直接用 `find_text`。三者都接受 `pageId`、`groupId`、`tabId`，把 `nextOffset` 作为下一次的 `offset`，直到返回 `null`。
+
+例如，两行推送设置的默认时段相同，可以按章节、行名和列名缩小范围。各条件按包含匹配，须同时满足：
+
+```js
+find_text({
+  groupId, pageId, tabId,
+  query: "默认开、08:00-20:00",
+  where: { section: "3.3", row: "推送余额预警", column: "关键说明" }
+})
+```
+
+核对结果的 `section`、`row`、`column`、`prefix` 和 `suffix`。确认目标后，沿用返回的 `tabId`、`version` 和该条的 `matchId`：
+
+```js
+create_text_comment({
+  groupId, pageId, tabId, version, matchId, color: "purple",
+  body: "22:00 预扣触发余额预警时，短信是跳过还是顺延到次日 08:00？"
+})
+```
+
+可以先查齐再连续或并发提交。滚动、切换标签页、重新查找或写入其他批注都不影响原匹配。刷新、版本变化、原文改变或位置不唯一时，请重新查找。不要把 `matchId` 和 `viewId + textId + exact` 混用。
+
+只查当前层已渲染的内容，不展开折叠区、不触发懒加载、不读取输入框。`inViewport` 表示原文是否在可见区域。按 `matchId` 批注不滚动、不切页，只有前台可见的位置才尝试截图。没有截图时返回 `hasScreenshot: false` 和 `screenshotError`，可在 `get_comment` 的 `documentContext` 或侧栏详情中核对原文。
 
 ### 用 Markdown 写批注
 

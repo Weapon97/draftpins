@@ -4,7 +4,7 @@ import { hasUserPinColor, pageUrl, pinColors, prototypeAt, sitePattern } from '.
 import { memoIndex, memoScopes, memoTools, runMemo } from './memos.js';
 import { commentFormats, isMessage, readable } from './message-images.js';
 import { captureInspection, captureRegion, waitForCaptureSlot } from './capture.js';
-import { openTab, closeTab, requireAgentTab, withVisibleTab } from './agent-tabs.js';
+import { openTab, closeTab, tabStatus, requireAgentTab, withVisibleTab } from './agent-tabs.js';
 
 const latest = item => item.edits?.at(-1) ?? item;
 const versionOf = page => page.visits.at(-1)?.to ?? null;
@@ -31,6 +31,8 @@ function summary(page, thread, full = false) {
     pageId: page.id, groupId: page.groupId, version: versionOf(page), number: thread.number, previousNumber: thread.previousNumber,
     color: thread.pinColor ?? pinColors[0].id,
     locations: thread.locations,
+    ...(anchor.documentContext && { documentContext: { ...anchor.documentContext,
+      exact: anchor.exact, prefix: anchor.prefix, suffix: anchor.suffix } }),
     location: (anchor.description || anchor.exact || '框选区域').slice(0, 180), dialog: anchor.layer?.title,
     body: readable(first).slice(0, 300), imageCount: first.imageIds?.length ?? 0, author: author(first), writtenIn: first.version,
     resolved: Boolean(thread.resolution),
@@ -116,14 +118,15 @@ async function liveTabs(routes, grant, tabId, groupId) {
   return new Map(routes.map(route => [route.id, select(route)]));
 }
 
-async function commentPhoto(tab, viewId, send) {
+async function commentPhoto(tab, viewId, send, foregroundOnly) {
+  async function capture() {
+    const { area, masks } = await send('prepare-photo', { viewId });
+    const photo = await captureRegion(tab, area, masks);
+    await send('check-photo', { viewId });
+    return photo;
+  }
   try {
-    return await withVisibleTab(tab, async () => {
-      const { area, masks } = await send('prepare-photo', { viewId });
-      const photo = await captureRegion(tab, area, masks);
-      await send('check-photo', { viewId });
-      return photo;
-    });
+    return await (foregroundOnly ? capture() : withVisibleTab(tab, capture));
   } catch {
     // The verified anchor remains usable without screenshot permission or a stable frame.
     return null;
@@ -160,6 +163,8 @@ async function liveTarget(route, name, args, grant) {
     return { ...result, tabId: tab.id };
   }
   const wantsImage = name === 'inspect_page' && args.includeScreenshot;
+  const documentWrite = name === 'create_text_comment' && Boolean(args.matchId);
+  if (documentWrite) args = { ...args, foreground: tabState === 'current' };
   const view = await send(name, wantsImage && tabState !== 'current' ? { ...args, includeScreenshot: false } : args);
   if (wantsImage && !view.masks) {
     view.screenshotError = '已读取后台页面结构，可直接批注。仅获取实时截图时需要切到前台。';
@@ -176,8 +181,13 @@ async function liveTarget(route, name, args, grant) {
     }
   }
   const after = (await liveTabs([route], grant, args.tabId, args.groupId)).get(route.id);
-  if (after.tab?.id !== tab.id || after.tabState !== tabState) throw new Error('标签页已切换，请重新查看。');
-  if (view.anchor) view.photo = await commentPhoto(tab, view.viewId, send);
+  if (after.tab?.id !== tab.id || (!documentWrite && after.tabState !== tabState)) throw new Error('标签页已切换，请重新查看。');
+  if (view.anchor && view.viewId) view.photo = await commentPhoto(tab, view.viewId, send, documentWrite);
+  if (documentWrite) {
+    if (!view.anchor?.documentContext) throw new Error('请刷新页面后重新调用 find_text。');
+    if (!view.photo) view.screenshotError ??= '未取得稳定的前台截图，请查看原文上下文。';
+    await send('check-text', { matchId: args.matchId, version: args.version });
+  }
   return { ...view, tabState, tabId: tab.id };
 }
 
@@ -203,7 +213,8 @@ export async function runTool(grant, name, args, index, services) {
         throw new Error('该网址不在指定分组，请先核对网址和分组。');
       }
     }
-    return openTab(grant, args.url, selected);
+    const { tabId } = await openTab(grant, args.url, selected);
+    return { tabId, tabStatus: await tabStatus(grant, tabId, selected, routes) };
   }
   if (name === 'list_projects') {
     const ids = new Set(routes.flatMap(route => route.groupIds));
@@ -213,6 +224,7 @@ export async function runTool(grant, name, args, index, services) {
       memos: grant.memos ?? 'off', deleteOwnMemos: grant.deleteOwnMemos === true,
       deleteOwnComments: Boolean(grant.write && grant.agentId), commentFormats, commentColors: pinColors.map(item => item.id),
       scope: grant.all ? 'all' : grant.pageId ? 'page' : 'project', write: grant.write,
+      fullText: grant.live === true, tabDiagnostics: true,
       background: grant.background === true, tabs: true, interactions: Boolean(grant.live && grant.background && grant.write),
       screenshots: grant.photos, messageImages: grant.images === true, live: grant.live === true };
   }
@@ -241,6 +253,15 @@ export async function runTool(grant, name, args, index, services) {
         memoScopes: memoScopes(groupId, grant), version: versionOf(page),
         comments: page.threads.length, current: tabState === 'current', tabState, tabIds };
     }));
+    if (specific) {
+      const status = await tabStatus(grant, args.tabId, selected, routes);
+      const page = result.items.find(item => item.pageId === status.pageId && item.groupId === status.groupId);
+      if (status.state === 'ready' && !page) {
+        result.tabStatus = { state: 'loading', retryable: true, managed: status.managed, active: status.active, reason: '页面正在跳转。' };
+      } else if (status.state === 'ready' && status.version !== page.version) {
+        result.tabStatus = { ...status, state: 'version_error', reason: '标签页版本已过期，请刷新页面。' };
+      } else result.tabStatus = status;
+    }
     return result;
   }
   const allowed = new Set(routes.map(route => route.id));
@@ -307,7 +328,7 @@ export async function runTool(grant, name, args, index, services) {
     if (!version || args.version !== version) throw new Error('页面版本已变化，请重新查看。');
     return liveTarget(route, name, args, grant);
   }
-  if (name === 'list_targets' || name === 'inspect_page' || name === 'find_element') {
+  if (['list_targets', 'inspect_page', 'find_element', 'find_text', 'list_sections', 'read_section'].includes(name)) {
     const view = await liveTarget(route, name, args, grant);
     if (view.version !== version) throw new Error('目标标签页版本已过期，请刷新原型页。');
     return view;
@@ -338,7 +359,9 @@ export async function runTool(grant, name, args, index, services) {
     return { data: data.split(',')[1], version: (thread.positions ?? thread.records)[0].version };
   }
   if (!grant.write) throw new Error('当前仅允许读取。');
-  if (!version || args.version !== version) throw new Error('页面版本已变化或尚未读取，请重新确认版本。');
+  if (!version || args.version !== version) {
+    throw new Error(args.matchId ? '页面版本已变化，请重新调用 find_text。' : '页面版本已变化或尚未读取，请重新确认版本。');
+  }
   if (name === 'delete_comment') {
     if (!canDeleteComment(grant, thread)) {
       throw new Error('只能删除由 Agent 创建、未经用户修改、无回复、无跨页关联和解决记录的批注。');
@@ -352,15 +375,17 @@ export async function runTool(grant, name, args, index, services) {
   }
   const { images, color, ...targetArgs } = args;
   const message = { version, body: args.body, format: args.format, images, threadId: thread?.id };
+  let screenshotError;
   if (creating) {
     // Wait before resolving the target so a quota delay cannot leave a stale
     // selection or keep a background tab in front of the user.
-    await waitForCaptureSlot();
+    if (!args.matchId) await waitForCaptureSlot();
     const target = await liveTarget(route, name, targetArgs, grant);
     if (target.version !== version) throw new Error('打开的标签页与最近访问版本不一致，请刷新原型页。');
     message.kind = 'create';
     message.pinColor = color;
     message.anchor = target.anchor;
+    screenshotError = target.screenshotError;
     message.image = target.photo?.data;
     message.attachmentBounds = target.photo?.bounds;
   } else if (name === 'reply_comment') {
@@ -379,5 +404,7 @@ export async function runTool(grant, name, args, index, services) {
       type: 'workspace:agent-change', groupId, pageId: page.id, thread: updated
     }, { frameId: 0 }).catch(() => {});
   }
-  return visible(summary(page, updated));
+  const result = visible(summary(page, updated));
+  if (screenshotError) result.screenshotError = screenshotError;
+  return result;
 }

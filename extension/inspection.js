@@ -10,6 +10,10 @@ globalThis.prototypeNotesInspection = ({ anchors, activeModal, captureArea, getH
     'textarea,[contenteditable]:not([contenteditable=false]),iframe';
   const stale = '界面或控件已变化，请重新调用 inspect_page。';
   let current, restoreTimer, photo;
+  // Document handles survive viewport invalidation, not a different review.
+  const newSession = () => globalThis.prototypeNotesDocumentText.session(match =>
+    Boolean(match.node && visibleBox(match.node, match.rect(), { x: 0, y: 0, width: innerWidth, height: innerHeight })));
+  let documents = newSession();
 
   function restore() {
     photo = null;
@@ -220,6 +224,20 @@ globalThis.prototypeNotesInspection = ({ anchors, activeModal, captureArea, getH
     }
     if (action === 'finish') restore();
     if (!version) throw new Error('请等页面版本读取完成。');
+    if (['find_text', 'list_sections', 'read_section'].includes(action)) {
+      return { version, ...documents.handle(message, activeModal(), version) };
+    }
+    if (action === 'check-text' || (action === 'create_text_comment' && message.matchId)) {
+      if (message.version !== version) throw new Error('版本已变化，请重新调用 find_text。');
+      const { anchor, match, inViewport } = documents.handle(message, activeModal(), version);
+      if (action === 'check-text') return { version };
+      if (document.hidden || !message.foreground) return { version, anchor, screenshotError: '后台标签页，未切换前台截图。' };
+      if (!inViewport) return { version, anchor, screenshotError: '原文不在当前可见区域，未滚动页面截图。' };
+      if (visualViewport?.scale !== 1) return { version, anchor, screenshotError: '缩放状态下无法准确截图。' };
+      reset();
+      current = { ...scan(), version, viewId: crypto.randomUUID(), handles: new Map() };
+      return commentTarget(current, anchor, match.rect);
+    }
     if (action === 'wait_for_element') {
       return interaction.waitFor(() => scan(message).data.controls.length > 0, message.timeoutMs);
     }
@@ -292,5 +310,5 @@ globalThis.prototypeNotesInspection = ({ anchors, activeModal, captureArea, getH
     }
     return result;
   }
-  return { reset, handle };
+  return { resetPage() { reset(); documents = newSession(); }, handle };
 };

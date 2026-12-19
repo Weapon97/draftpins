@@ -40,9 +40,33 @@ document.querySelector('.form-item button').onclick = () => document.querySelect
 document.querySelector('#choose button').onmouseenter = () => document.querySelector('#options').hidden = false;
 </script>`;
 
+const documentPath = '/docs/' + encodeURIComponent('智能仪表预付费PRD') + '.html';
+const longDocument = `<!doctype html><meta charset="utf-8"><title>长文档审阅</title>
+<style>body{margin:50px;font:16px/1.6 system-ui}td,th{padding:10px}table{width:100%}</style>
+<h1 id="version-history">智能仪表预付费</h1>
+<h3>3.3 预付费设置页签</h3><h4>新增 / 编辑预付费设置弹窗</h4>
+<table><tr><th>变更类型</th><th>字段</th><th>关键说明</th></tr>
+<tr><td>新增</td><td>推送余额预警（推送设置）</td><td>默认开、<b>08:00-20:00</b>；开关关闭时不显示时间段</td></tr>
+<tr><td>新增</td><td>推送余额为0通知（推送设置）</td><td>默认开、08:00-20:00；开关关闭时不显示时间段</td></tr></table>
+<h4>短信模版（只读）</h4>
+<p><b>计划停表模板变量：</b>{当前余额} 取仪表当前余额，透支时显示为负数（如 -25.00）；校验计划时间。</p>
+<h3 style="margin-top:2400px" id="change-rules">3.6 规则汇总</h3>
+<table><tr><th>规则</th><th>说明</th></tr>
+<tr><td>余额为0通知</td><td>仅「超支是否自动停表」开启且「允许透支金额」&gt; 0 时生效，否则余额为 0 直接停表并推送停表通知</td></tr>
+<tr><td>超支延迟停表 / 自动开表</td><td>达到停表标准日期起第 N 天后（N=0 为当天）的指定整点 0～23 点</td></tr></table>
+<h3 style="margin-bottom:900px">3.7 冲抵</h3>`;
+
 test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载恢复', { timeout: 50000 }, async t => {
   const server = createServer((req, res) => {
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    if (req.url === documentPath + '?raw') {
+      res.setHeader('Content-Type', 'text/plain');
+      return res.end('没有 HTML 工作区');
+    }
+    if (req.url === documentPath) {
+      res.setHeader('Content-Security-Policy', "default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'");
+      return res.end(longDocument);
+    }
     if (req.url === '/orders/billing') return res.end(billing);
     res.end('<!doctype html><title>订单详情</title><style>body{font:16px system-ui;margin:70px}button{padding:10px 24px}</style><h1>订单详情</h1><p>订单状态：已结算</p><button id="refund">退款</button><dialog aria-label="退款审核"><button>确认退款</button></dialog>');
   });
@@ -207,7 +231,7 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
 
   client = await start();
   const tools = (await client.listTools()).tools;
-  assert.equal(tools.length, 35);
+  assert.equal(tools.length, 38);
   for (const name of ['create_group', 'rename_group', 'add_group_pages', 'migrate_ungrouped_pages', 'remove_group_pages', 'delete_group']) {
     const { inputSchema, annotations } = tools.find(tool => tool.name === name);
     assert.equal(annotations.readOnlyHint, false);
@@ -268,7 +292,9 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
   await denied('inspect_page', { pageId, tabId: sibling.tabId }, /不匹配/);
   assert.ok((await read('close_tab', { tabId: sibling.tabId })).closed);
   const external = await openTab(link);
-  assert.deepEqual((await read('list_pages', { tabId: external.tabId })).items, []);
+  const untracked = await read('list_pages', { tabId: external.tabId, waitMs: 2000 });
+  assert.deepEqual(untracked.items, []);
+  assert.equal(untracked.tabStatus.state, 'url_mismatch');
   await denied('inspect_page', { pageId, tabId: external.tabId }, /不匹配/);
   assert.equal((await read('list_pages')).items.length, 2);
   assert.ok((await read('close_tab', { tabId: external.tabId })).closed);
@@ -459,6 +485,7 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
   assert.equal(exact.tabId, tabId);
   assert.equal(exact.tabState, 'background');
   const scoped = { pageId, version, tabId, viewId: exact.viewId, body: '指定后台副本' };
+  assert.equal((await read('find_text', { pageId, tabId, query: '已结算' })).items.length, 1);
   const textPart = exact.texts.find(item => item.text === '订单状态：已结算');
   await read('create_text_comment', { ...scoped, textId: textPart.textId, exact: '已结算' });
   await read('create_area_comment', { ...scoped, ...exact.controls.find(item => item.label === '退款').rect });
@@ -472,7 +499,10 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
   assert.deepEqual((await read('list_pages', { tabId: retained.tabId })).items, []);
   await retained.opened.bringToFront();
   await page.bringToFront();
-  await denied('close_tab', { tabId: retained.tabId }, /接手/);
+  const retainedStatus = (await read('list_pages', { tabId: retained.tabId })).tabStatus;
+  assert.equal(retainedStatus.managed, false);
+  assert.match(retainedStatus.managementReason, /切入/);
+  await denied('close_tab', { tabId: retained.tabId }, /切入.*接手/);
   await retained.opened.close();
   await page.keyboard.press('Escape');
   assert.equal((await read('list_pages')).items.find(p => p.current)?.pageId, pageId);
@@ -691,12 +721,14 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
     await chrome.tabs.update(id, { pinned: true });
     await chrome.tabs.update(id, { pinned: false });
   }, child.tabId);
-  await denied('close_tab', { tabId: child.tabId }, /接手/);
+  await denied('close_tab', { tabId: child.tabId }, /固定.*接手/);
   await child.opened.close();
   await read('add_group_pages', { groupId, pages: [{ url: url + '/billing', title: '计费规则' }] });
   await exerciseBilling({ browser, openTab, url, read, denied, activeTab, popup, third });
 
   await exerciseGroups({ browser, openTab, url, read, denied, groupId, sameNumber, third });
+
+  await exerciseLongDocument({ browser, url, read, denied, activeTab, groupId });
 
   // Reload with a legacy identity while both stdio processes stay alive.
   await worker.evaluate(async agentId => {
@@ -710,6 +742,8 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
     await chrome.developerPrivate.reload(id, { failQuietly: true });
   }, new URL(settings).host);
   const fresh = await reloaded;
+  await unrelated.goto(settings);
+  await unrelated.locator('#agent-state.online').waitFor();
   assert.equal((await read('get_comment', ref)).messages[0].author, 'agent');
   assert.equal((await read('get_comment', ref)).color, 'red');
   const original = await read('get_comment', ref);
@@ -737,8 +771,6 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
   assert.ok(!(await read('list_pages', { groupId: 'personal' })).items.some(item => move.pageIds.includes(item.pageId)));
   await denied('migrate_ungrouped_pages', move, /未分组/);
   assert.deepEqual(await fresh.evaluate(() => chrome.storage.local.get(['agentId', 'agentGrant'])), { agentId });
-  await unrelated.goto(settings);
-  await unrelated.locator('#agent-state.online').waitFor();
   await Promise.all([client.close(), third.close()]);
   await unrelated.getByText('等待客户端连接', { exact: true }).waitFor();
   await occupy(0);
@@ -904,4 +936,170 @@ async function exerciseBilling({ browser, openTab, url, read, denied, activeTab,
   assert.deepEqual(await read('get_comment', ref), manual);
   await denied('click_element', await find('编辑', edit), /接手/);
   await opened.close();
+}
+
+async function exerciseLongDocument({ browser, url, read, denied, activeTab, groupId: other }) {
+  const capabilities = await read('list_projects');
+  assert.ok(capabilities.fullText && capabilities.tabDiagnostics);
+  const address = new URL(documentPath + '#version-history', url).href;
+  const { groupId, pages } = await read('create_group', { name: '长文档审阅', pages: [{ url: address, title: '智能仪表预付费 PRD', role: 'document' }] });
+  const original = await browser.newPage();
+  await original.goto(address);
+  await original.bringToFront();
+  const tabId = await activeTab();
+  const page = { pageId: pages[0].pageId, groupId, tabId };
+  const ready = id => read('list_pages', { groupId, tabId: id, waitMs: 4000 });
+  const { tabStatus } = await ready(tabId);
+  assert.equal(tabStatus.state, 'ready', JSON.stringify(tabStatus));
+  assert.equal(tabStatus.managed, false);
+  const version = tabStatus.version;
+  const queries = [
+    '仅「超支是否自动停表」开启且「允许透支金额」> 0 时生效，否则余额为 0 直接停表并推送停表通知',
+    '达到停表标准日期起第 N 天后（N=0 为当天）的指定整点 0～23 点',
+    '默认开、08:00-20:00',
+    '{当前余额} 取仪表当前余额，透支时显示为负数（如 -25.00）'
+  ];
+  const search = (query, where) => read('find_text', { ...page, query, where });
+  const time = queries[2];
+  const { items } = await search(time);
+  assert.deepEqual(items.map(item => item.row), ['推送余额预警（推送设置）', '推送余额为0通知（推送设置）']);
+  const where = { section: '3.3', row: '推送余额预警', column: '关键说明' };
+  assert.deepEqual((await search(time, where)).items, [items[0]]);
+  const outline = await read('list_sections', page);
+  const section = outline.items.find(item => item.title.startsWith('3.3 '));
+  assert.equal(section.level, 3);
+  const cells = [];
+  let offset = 0;
+  do {
+    const part = await read('read_section', { ...page, sectionId: section.sectionId, offset });
+    cells.push(...part.items);
+    offset = part.nextOffset;
+  } while (offset !== null);
+  assert.equal(cells.filter(cell => cell.type === 'cell' && cell.text.includes(time)).length, 2);
+  assert.ok(!cells.some(cell => cell.text.startsWith('3.6 ')));
+
+  const otherPage = await browser.newPage();
+  await otherPage.bringToFront();
+  await original.bringToFront();
+  await otherPage.close();
+  const top = await original.evaluate(() => {
+    const target = [...document.querySelectorAll('td')].find(cell => cell.innerText.includes('达到停表标准日期起'));
+    target.scrollIntoView({ block: 'center' });
+    return scrollY;
+  });
+  assert.ok(top > 1000);
+  const matches = await Promise.all(queries.map(async (query, i) => {
+    const results = (await search(query, i === 2 ? where : { section: i < 2 ? '3.6' : '3.3' })).items;
+    assert.equal(results.length, 1, query);
+    return results[0];
+  }));
+  assert.equal(matches[2].matchId, items[0].matchId, '切换标签页、滚动和再次检索后仍可用同一匹配');
+  assert.deepEqual(matches.map(item => item.inViewport), [true, true, false, false]);
+  const drafts = matches.map(({ matchId }, i) => ({ ...page, matchId, version, body: '核对规则 #' + (128 + i), color: 'purple' }));
+  await denied('create_text_comment', { ...drafts[0], exact: queries[0] }, /不能混用/);
+  await denied('create_text_comment', { ...drafts[0], version: version + 1 }, /版本/);
+
+  await original.evaluate(() => {
+    window.viewChanges = [];
+    for (const name of ['visibilitychange', 'scroll']) document.addEventListener(name, () => window.viewChanges.push(name));
+  });
+  const copies = [];
+  for (let i = 0; i < 2; i++) {
+    const opened = await read('open_tab', { groupId, url: address });
+    assert.equal(opened.tabStatus.active, false);
+    assert.ok(opened.tabStatus.managed);
+    copies.push(opened.tabId);
+  }
+  for (const id of copies) {
+    const result = await ready(id);
+    assert.equal(result.tabStatus.state, 'ready', JSON.stringify(result.tabStatus));
+    assert.deepEqual(result.items[0].tabIds, [id]);
+    assert.equal(result.tabStatus.pageId, page.pageId);
+    assert.equal(result.tabStatus.groupId, groupId);
+    assert.equal((await read('inspect_page', { ...page, tabId: id, includeScreenshot: false })).tabState, 'background');
+    assert.equal((await read('list_pages', { groupId: other, tabId: id })).tabStatus.state, 'group_mismatch');
+    await denied('create_text_comment', { ...drafts[0], tabId: id }, /find_text/);
+    if (id === copies[0]) {
+      const bg = await read('find_text', { ...page, tabId: id, query: time, where });
+      const comment = await read('create_text_comment', { ...drafts[2], tabId: id, matchId: bg.items[0].matchId });
+      assert.equal(comment.hasScreenshot, false);
+      assert.match(comment.screenshotError, /后台/);
+    }
+    assert.ok((await read('close_tab', { groupId, tabId: id })).closed);
+    assert.equal((await ready(id)).tabStatus.state, 'closed');
+  }
+  assert.equal(await activeTab(), tabId);
+  await read('inspect_page', { ...page, includeScreenshot: false });
+  const comments = await Promise.all(drafts.map(draft => read('create_text_comment', draft)));
+  assert.deepEqual(comments.map(item => item.hasScreenshot), [true, true, false, false]);
+  for (const [i, item] of comments.entries()) {
+    assert.equal(item.color, 'purple');
+    assert.equal(item.documentContext.exact, queries[i]);
+    if (i >= 2) assert.match(item.screenshotError, /未滚动/);
+  }
+  assert.equal(comments[2].documentContext.row, items[0].row);
+  assert.equal(await activeTab(), tabId);
+  assert.equal(await original.evaluate(() => scrollY), top);
+  assert.deepEqual(await original.evaluate(() => window.viewChanges), []);
+  const ui = await getUI(browser, original);
+  const visiblePins = () => ui(async function () {
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    return [...this.querySelectorAll('.pin:not([hidden]) span')].map(node => Number(node.textContent));
+  });
+  for (const comment of comments.slice(0, 2)) assert.ok((await visiblePins()).includes(comment.number));
+  await original.evaluate(() => {
+    const cell = [...document.querySelectorAll('td')].find(item => item.innerText.includes('默认开、08:00-20:00'));
+    cell.scrollIntoView({ block: 'center' });
+  });
+  assert.ok((await visiblePins()).includes(comments[2].number));
+  const context = await ui(function (number) {
+    const pin = [...this.querySelectorAll('.pin')].find(item => Number(item.querySelector('span').textContent) === number);
+    pin.click();
+    this.querySelector('.thread-card [aria-label="在侧栏打开"]').click();
+    this.querySelector('.excerpt-toggle').click();
+    return this.querySelector('.target-card').innerText;
+  }, comments[2].number);
+  assert.match(context, /推送余额预警（推送设置）/);
+  assert.match(context, /开关关闭时不显示时间段/);
+  await original.screenshot({ path: fileURLToPath(new URL('../../test-results/agent-document.png', import.meta.url)) });
+  await original.keyboard.press('Escape');
+  await original.evaluate(() => {
+    const paragraph = [...document.querySelectorAll('p')].find(item => item.innerText.includes('计划停表模板变量'));
+    paragraph.scrollIntoView({ block: 'center' });
+  });
+  assert.ok((await visiblePins()).includes(comments[3].number));
+  await original.evaluate(() => {
+    const cell = [...document.querySelectorAll('td')].find(item => item.innerText.includes('默认开、08:00-20:00'));
+    cell.textContent = '已调整';
+    const demo = document.createElement('section');
+    demo.innerHTML = '<textarea>私有</textarea><span hidden>私有</span><div contenteditable>私有</div>' +
+      '<details><summary>折叠内容</summary>私有<p>私有</p></details><span style="opacity:0">私有</span>' +
+      '<div aria-hidden="true">私有</div><p>相同目标</p><p>相同目标</p>' + '<li>列表项</li>'.repeat(32);
+    document.body.append(demo);
+  });
+  assert.equal((await search('私有')).items.length, 0);
+  assert.equal((await search('核对规则 #130')).items.length, 0);
+  assert.equal((await search('列表项')).nextOffset, 30);
+  assert.equal((await read('find_text', { ...page, query: '列表项', offset: 30 })).items.length, 2);
+  await denied('create_text_comment', drafts[2], /find_text/);
+  const duplicate = (await search('相同目标')).items[0];
+  await denied('create_text_comment', { ...drafts[2], matchId: duplicate.matchId }, /位置不唯一/);
+  await original.reload();
+  assert.equal((await ready(tabId)).tabStatus.state, 'ready');
+  await denied('create_text_comment', drafts[0], /find_text/);
+  const raw = new URL(documentPath + '?raw', url).href;
+  await read('add_group_pages', { groupId, pages: [{ url: raw }] });
+  const [copy, opened] = await Promise.all([browser.waitForEvent('page'), read('open_tab', { url: raw, groupId })]);
+  await copy.waitForURL(raw);
+  const target = { tabId: opened.tabId, groupId };
+  const unavailable = (await read('list_pages', { ...target, waitMs: 200 })).tabStatus;
+  assert.equal(unavailable.state, 'unresponsive');
+  assert.equal(unavailable.retryable, true);
+  await copy.goto(url + '/untracked');
+  const redirected = (await ready(target.tabId)).tabStatus;
+  assert.equal(redirected.state, 'url_mismatch');
+  assert.equal(redirected.retryable, false);
+  assert.ok((await read('close_tab', target)).closed);
+  assert.equal(await activeTab(), tabId);
+  await original.close();
 }

@@ -1,15 +1,30 @@
-import { tabGroupKey } from './groups.js';
-import { webAddress } from './model.js';
+import { selectedGroup, tabGroupKey } from './groups.js';
+import { pageUrl, webAddress } from './model.js';
 
 // A tab ID is only unique for this browser session. Keep ownership across
 // worker restarts, but never across browser restarts or a new Agent identity.
 const tabKey = id => 'agent-tab:' + id;
 let photoTab;
+const released = new Map();
+
+function recent(id) {
+  const entry = released.get(id);
+  if (entry?.until > Date.now()) return entry;
+}
 
 export function watchAgentTabs(enqueue) {
-  const forget = id => enqueue(() => chrome.storage.session.remove(tabKey(id)));
-  chrome.tabs.onRemoved.addListener(forget);
-  chrome.tabs.onReplaced.addListener((_added, removed) => forget(removed));
+  function forget(id, reason) {
+    return enqueue(async () => {
+      const key = tabKey(id);
+      const owner = (await chrome.storage.session.get(key))[key];
+      if (!owner) return;
+      await chrome.storage.session.remove(key);
+      released.set(id, { ...owner, reason, until: Date.now() + 300000 });
+      for (const key of released.keys()) if (!recent(key)) released.delete(key);
+    });
+  }
+  chrome.tabs.onRemoved.addListener(id => forget(id, '标签页已关闭。'));
+  chrome.tabs.onReplaced.addListener((_added, removed) => forget(removed, '原标签页已被浏览器替换。'));
   // Once the user takes over, putting the tab back in the background does
   // not make it disposable again.
   chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
@@ -20,11 +35,11 @@ export function watchAgentTabs(enqueue) {
       }
       photoTab.interrupted = true;
     }
-    forget(tabId);
+    forget(tabId, '用户已切入并接手该标签页。');
   });
   chrome.tabs.onUpdated.addListener((id, changes) => {
     if (photoTab?.id === id && (changes.pinned || changes.url)) photoTab.interrupted = true;
-    if (changes.pinned) void forget(id);
+    if (changes.pinned) void forget(id, '用户已固定并接手该标签页。');
   });
 }
 
@@ -59,10 +74,15 @@ export async function openTab(grant, url, groupId) {
   const window = await chrome.windows.getLastFocused({ windowTypes: ['normal'] });
   if (window.incognito) throw new Error('请先打开普通浏览器窗口。');
   const tab = await chrome.tabs.create({ windowId: window.id, url: address.href, active: false });
-  if (!tab.active && !tab.pinned) await chrome.storage.session.set({
-    [tabKey(tab.id)]: { agentId: grant.agentId, groupId },
-    ...(groupId && { [tabGroupKey(tab.id)]: groupId })
-  });
+  const owner = { agentId: grant.agentId, groupId };
+  if (tab.active || tab.pinned) {
+    released.set(tab.id, { ...owner, reason: '新标签页已激活或固定，未取得管理权。', until: Date.now() + 300000 });
+  } else {
+    await chrome.storage.session.set({
+      [tabKey(tab.id)]: owner,
+      ...(groupId && { [tabGroupKey(tab.id)]: groupId })
+    });
+  }
   // Page registration and version detection run on the same queue as this
   // request. Resolve the actual destination with list_pages after navigation.
   return { tabId: tab.id };
@@ -73,7 +93,10 @@ export async function requireAgentTab(grant, tabId, verb = '操作', groupId) {
   const owner = (await chrome.storage.session.get(key))[key];
   if (!Number.isSafeInteger(tabId) || !grant.agentId || owner?.agentId !== grant.agentId ||
       (verb === '关闭' && owner.groupId !== groupId) || (owner.groupId && owner.groupId !== groupId)) {
-    throw new Error('只能' + verb + '本次协作用 open_tab 新开且用户未接手的后台标签页。');
+    const history = recent(tabId);
+    const reason = owner?.agentId === grant.agentId ? '分组与打开时不一致。'
+      : history?.agentId === grant.agentId && history.groupId === groupId ? history.reason : '';
+    throw new Error(reason + '只能' + verb + '本次协作用 open_tab 新开且用户未接手的后台标签页。');
   }
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   if (!tab || tab.active || tab.pinned || tab.incognito) throw new Error('标签页已关闭或已由用户接手。');
@@ -83,4 +106,50 @@ export async function closeTab(grant, tabId, groupId) {
   await requireAgentTab(grant, tabId, '关闭', groupId);
   await chrome.tabs.remove(tabId);
   return { tabId, closed: true };
+}
+
+// A matching URL is not proof that the content script has read this version.
+// Never return a destination URL or identifiers outside the authorized routes.
+export async function tabStatus(grant, tabId, groupId, routes) {
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  const keys = await chrome.storage.session.get([tabKey(tabId), tabGroupKey(tabId)]);
+  const owner = keys[tabKey(tabId)];
+  const history = recent(tabId);
+  const owned = Boolean(grant.agentId && owner?.agentId === grant.agentId);
+  const known = owned || Boolean(grant.agentId && history?.agentId === grant.agentId);
+  const url = pageUrl(tab?.url, true);
+  const route = routes.find(item => item.url === url);
+  if (tab?.incognito || (!known && (!route || (!grant.background && !tab?.active)))) {
+    return { state: 'out_of_scope', retryable: false, managed: false, reason: '标签页不在当前查看范围。' };
+  }
+  const managed = Boolean(owned && tab && !tab.active && !tab.pinned && owner.groupId === groupId);
+  const status = { managed, active: Boolean(tab?.active) };
+  if (!managed && known) status.managementReason = history?.reason ||
+    (owner?.groupId !== groupId ? '分组与打开时不一致。' : '标签页已激活或固定。');
+  function result(state, reason, retryable = false) {
+    return { ...status, state, reason, retryable };
+  }
+  if (!tab) return result('closed', history?.reason || '标签页已关闭。');
+  if (tab.discarded || tab.frozen) return result('suspended', '浏览器已暂停该标签页，请先激活。');
+  if (tab.pendingUrl || !tab.url || tab.status === 'loading') return result('loading', '正在加载页面。', true);
+  if (!route) return owned && owner.groupId !== groupId
+    ? result('group_mismatch', '分组与打开时不一致。')
+    : result('url_mismatch', '当前网址不在指定评审范围。');
+  const selected = selectedGroup(route, keys[tabGroupKey(tabId)]);
+  if (groupId && selected !== groupId) return result('group_mismatch', '标签页当前使用其他分组。');
+  status.pageId = route.id;
+  status.groupId = selected;
+  const request = chrome.tabs.sendMessage(tabId, {
+    type: 'workspace:agent-status', url: route.url
+  }, { frameId: 0 }).catch(() => null);
+  // A suspended renderer may never dispatch the synchronous probe.
+  let timer;
+  const timeout = new Promise(resolve => { timer = setTimeout(resolve, 300); });
+  const probe = await Promise.race([request, timeout]);
+  clearTimeout(timer);
+  if (!probe) return result('unresponsive', '扩展未注入或无响应，持续失败时请刷新页面。', true);
+  if (probe.failed) return result('version_error', '页面版本读取失败，请重试读取版本。');
+  if (probe.loading || !probe.version) return result('initializing', 'DraftPins 正在读取页面和版本。', true);
+  if (probe.groupId !== selected || probe.pageId !== route.id) return result('group_mismatch', '页面或分组已变化，请重新核对。');
+  return { ...status, state: 'ready', retryable: false, version: probe.version };
 }
