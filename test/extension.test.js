@@ -280,6 +280,97 @@ async function workspace(t) {
     showCard, copyPng, pinHasColor, chooseMarkers, hoverPin, expectAnnotatedPage, readStorage, quickEntry };
 }
 
+test('批注详情：已解决的跨版本对话、收起的操作菜单与窄屏回复', async t => {
+  const { page, base, site, worker, popup, press, show, ui, until } = await workspace(t);
+  site.source = fixture('仪表管理 PRD', '<button id="split">按分摊明细逐户生成应收</button>');
+  await page.goto(base + '/meter');
+  const tool = await popup();
+  await tool.evaluate(() => document.querySelector('#settings summary').click());
+  await tool.select('project', '');
+  await tool.type('project-name', '智能抄表及员工端小程序');
+  await tool.type('title', '仪表管理 PRD');
+  await tool.click('track');
+  await press('写批注', '.launcher button');
+  await show('点一下要批注的位置');
+  await page.locator('#split').click();
+  await press('Markdown 排版', '.composer button');
+  await page.keyboard.insertText([
+    '先充后用的公摊表，本期主费分摊后，两户应收和表上余额如下：', '',
+    '| 项目 | 金额 |', '| --- | ---: |', '| 甲户应收 | 60 元 |', '| 乙户应收 | 40 元 |',
+    '| **表上当前余额** | **50 元** |', '',
+    '**需要确认：**这 50 元按什么规则冲抵两户应收？冲抵后，甲、乙各欠多少？'
+  ].join('\n'));
+  await press('保存批注');
+  await show('表上当前余额');
+  await press('引用回复');
+  await page.keyboard.insertText('没有先充后用的公摊表，问题不成立');
+  await press('发送');
+  await show('问题不成立');
+  await press('标记全部已解决');
+  await show('重新打开');
+  // Recreate a prior Agent review in this test's disposable Chromium profile.
+  await worker.evaluate(async () => {
+    const { registry } = await chrome.storage.local.get('registry');
+    const key = 'page:' + registry.routes[0].id;
+    const saved = (await chrome.storage.local.get(key))[key];
+    const thread = saved.threads[0];
+    const [first, reply] = thread.records;
+    const time = minute => new Date(2026, 11, 15, 15, minute).toISOString();
+    thread.number = registry.projects.find(p => p.id === thread.groupId).lastThreadNumber = 126;
+    thread.pinColor = 'red';
+    first.agentId = 'reviewer';
+    first.at = reply.quote.at = time(30);
+    reply.at = time(37);
+    thread.resolution.at = time(39);
+    await chrome.storage.local.set({ [key]: saved, registry });
+  });
+  site.source += '<p>分摊说明</p>';
+  await page.reload();
+  await show('页面已更新');
+  await press('关闭版本提醒');
+  await press('本页批注 1', '.launcher button');
+  await press('126', '.thread .num');
+  await show('当前 V2');
+  await page.mouse.move(0, 0);
+  const shot = async name => page.screenshot({
+    path: 'test-results/' + name + '.png', scale: 'css',
+    clip: await ui(function () { return this.querySelector('.drawer').getBoundingClientRect().toJSON(); })
+  });
+  await shot('thread-detail');
+  assert.deepEqual(await ui(function () {
+    const rows = [...this.querySelectorAll('.conversation>li')];
+    return rows.map(row => [row.firstElementChild.querySelector('strong').textContent,
+      row.firstElementChild.querySelector('button.link').textContent]);
+  }), [['Agent', 'V1'], ['我', 'V1']]);
+  assert.ok(await ui(function () {
+    return !this.querySelector('.detail-menu:popover-open') && !!this.querySelector('.target-heading .reopen') &&
+      this.querySelector('.conversation').nextElementSibling.querySelector('.resolved-log').innerText.includes('V1');
+  }));
+  await press('更多操作');
+  await show('关联其他页面');
+  await shot('thread-options');
+  await page.keyboard.press('Escape');
+  await press('重新打开');
+  await show('标记全部已解决');
+  await page.setViewportSize({ width: 360, height: 720 });
+  await press('回复操作');
+  await press('设为解决方案');
+  await show('部分解决 · 1 条方案');
+  await press('引用回复');
+  await page.keyboard.insertText('复查草稿');
+  await press('修改标注颜色');
+  await press('紫色', '.pin-swatch');
+  await until(() => ui(function () {
+    return !!this.querySelector('.pin-swatch[data-color=purple][aria-pressed=true]');
+  }), '未保存紫色');
+  await shot('thread-narrow');
+  assert.ok(await ui(function () {
+    const content = this.querySelector('.thread-detail .content');
+    return content.scrollWidth === content.clientWidth && !!this.querySelector('.quote-draft') &&
+      this.querySelector('.reply-form textarea').value === '复查草稿';
+  }));
+});
+
 test('Markdown 批注：预览、浮卡、方案、备份和离线评审单共用原文', async t => {
   const { page, browser, site, base, ui, press, until, show, showCard, quickEntry, readStorage, copyPng, downloads } = await workspace(t);
   site.source = fixture('预付费设置', '<button id="balance">短信模版（只读）</button>');
@@ -315,6 +406,10 @@ test('Markdown 批注：预览、浮卡、方案、备份和离线评审单共�
   assert.equal(await ui(function () { return this.querySelector('.format-preview td.right').textContent; }), '10.00 元');
   await press('保存批注');
   await until(() => ui(function () { return !!this.querySelector('.drawer .prose code'); }), '未显示格式化正文');
+  assert.ok(await ui(function () {
+    const variable = this.querySelector('.drawer .prose code');
+    return variable.getClientRects().length === 1 && variable.getBoundingClientRect().height < 30;
+  }), '余额变量不应拆成两行');
   await shot('.drawer', 'drawer');
   await press('关闭', '.drawer button');
   await press('批注 1', '.pin');
@@ -815,7 +910,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   assert.equal(await page.locator('#result').isVisible(), false, '批注模式不触发原型点击');
   assert.ok(await ui(function () { return Boolean(this.querySelector('.location-photo')); }),
     await ui(function () { return this.querySelector('.status').textContent; }));
-  await press('看当时的位置 · V1', 'summary');
+  await press('查看原图 · V1', 'summary');
   await until(() => ui(function () {
     const img = this.querySelector('.location-photo img');
     return img?.naturalWidth === 480 && img.naturalHeight === 240;
@@ -826,13 +921,14 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   assert.equal(pixels.toString('ascii', 8, 12), 'WEBP');
   assert.ok(pixels.length <= 50000);
   await writeFile(fileURLToPath(new URL('../test-results/location-preview.webp', import.meta.url)), pixels);
-  await press('看当时的位置 · V1', 'summary');
+  await press('查看原图 · V1', 'summary');
   assert.equal(await ui(function () {
     const form = this.querySelector('.drawer .reply-form');
     return !form.querySelector('select') && form.querySelector('button[type=submit]').disabled;
   }), true, '回复不需要选择类型，空回复不能发送');
   await press('回复内容', 'textarea');
   await page.keyboard.insertText('以财务入账时间为准。');
+  await press('修改标注颜色', '.target-heading button');
   await press('绿色', '.pin-swatch');
   await pinHasColor(1, '#16734c');
   assert.equal(await ui(function () {
@@ -1125,7 +1221,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await page.keyboard.insertText('退款审核由管理员处理。');
   await press('保存批注');
   await show('退款审核由管理员处理。');
-  await press('看当时的位置 · V1', 'summary');
+  await press('查看原图 · V1', 'summary');
   await press('查看大图');
   await until(() => ui(function () {
     const img = this.querySelector('.photo-viewer:modal img');
@@ -1358,6 +1454,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await show('当前 V2');
   await show('以财务入账时间为准。');
   await pinHasColor(1, '#16734c');
+  await press('修改标注颜色', '.target-heading button');
   await press('紫色', '.pin-swatch');
   await pinHasColor(1, '#7547bd');
   await press('回复内容', 'textarea');
@@ -1371,7 +1468,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   }), [['V1', '已结算订单不能退款。', true, true], ['V1', '以财务入账时间为准。', true, true],
     ['V2', 'V2 中继续适用。', true, true]]);
   await page.screenshot({ path: preview });
-  const orderHeight = await copyPng('share-order');
+  const orderHeight = await copyPng('share-order', '复制当前批注');
   assert.ok(await copyPng('share-order-full', '复制整段对话') > orderHeight);
   await copyPng('share-photo', '仅复制截图');
 
@@ -1572,7 +1669,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await show('未找到原位置');
   await press('1', '.thread .num');
   await until(() => ui(function () {
-    return this.querySelector('.target-card button.primary').disabled &&
+    return this.querySelector('.target-card .locate').disabled &&
       this.querySelector('.target-card .uncertain').textContent === '当前页面没找到原位置';
   }), '找不到的位置仍显示为可定位');
   await press('‹ 本页批注');
@@ -1913,6 +2010,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   const updatedWorker = await restarted;
   assert.deepEqual(await updatedWorker.evaluate(() => chrome.scripting.getRegisteredContentScripts()), []);
   await manager.close();
+  await press('修改标注颜色', '.target-heading button');
   await press('橙色', '.pin-swatch');
   await show('当前页面已和 DraftPins 断开');
   await show('刷新前请先复制未发送的回复');
@@ -1925,6 +2023,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await pinHasColor(1, '#1456f0');
   await press('批注 1', '.pin');
   await press('在侧栏打开');
+  await press('修改标注颜色', '.target-heading button');
   await press('橙色', '.pin-swatch');
   await pinHasColor(1, '#aa4a12');
   await page.reload();
@@ -1945,23 +2044,26 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await press('选择复制方式');
   assert.ok(await ui(function () { return this.querySelector('.copy-options:popover-open button:disabled')?.textContent.includes('无截图'); }));
   await page.keyboard.press('Escape');
-  const textHeight = await copyPng('share-text');
+  const textHeight = await copyPng('share-text', '复制当前批注');
   await browser.grantPermissions([], { origin: base });
-  await press('复制批注为图片');
+  await press('选择复制方式');
+  await press('复制当前批注');
   await press('下载 PNG');
   await until(async () => (await readdir(downloads)).includes('DraftPins-3.png'), '未能下载批注图片');
   await browser.clearPermissions();
+  await press('更多操作', '.thread-nav button');
   await press('删除整段对话');
   await show('删除批注 #3？');
   await press('取消', '.delete-confirm button');
   assert.ok(await ui(function () { return this.querySelector('.delete-confirm').hidden; }));
+  await press('更多操作', '.thread-nav button');
   await press('删除整段对话');
   await press('确认删除');
   await show('仅订单路由的规则。');
   await press('＋ 写批注', '.pick-entry');
   await saveActionComment('删除后继续批注。');
   await show('删除后继续批注。');
-  assert.equal(await ui(function () { return this.querySelector('.target-card .num').textContent; }), '4');
+  assert.equal(await ui(function () { return this.querySelector('.target-card .num').textContent; }), '#4');
 
   // Existing attachments predate stored outline coordinates.
   await updatedWorker.evaluate(async key => {
@@ -1976,7 +2078,8 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await press('本页批注 5', '.launcher button');
   await press('1', '.thread .num');
   await show('以财务入账时间为准。');
-  assert.ok(await copyPng('share-legacy') > 480);
+  assert.ok(await copyPng('share-legacy', '复制当前批注') > 480);
+  await press('更多操作', '.thread-nav button');
   await press('删除整段对话');
   await page.screenshot({ path: fileURLToPath(new URL('../test-results/delete-preview.png', import.meta.url)),
     clip: await ui(function () { return this.querySelector('.drawer').getBoundingClientRect().toJSON(); }) });
@@ -2072,7 +2175,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await press(originalBody, '.conversation button.quote-text');
   assert.ok(await ui(function () { return this.querySelector('.edit-history').open; }));
   await press('在侧栏打开');
-  await press('看当时的位置 · V1', 'summary');
+  await press('查看原图 · V1', 'summary');
   await until(() => ui(function () { return this.querySelector('.location-photo img')?.naturalWidth; }), '框选截图未保存');
   // The blue outline encloses the three body rows, not the header and two rows.
   assert.deepEqual(await ui(function () {
@@ -2153,6 +2256,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await press('取消', '.reply-confirm button');
   await show('空置房也计入。');
   await press('在侧栏打开');
+  await press('回复操作');
   await press('删除回复', '.conversation button');
   await press('确认删除', '.reply-confirm button');
   await until(() => ui(function () { return this.querySelectorAll('.conversation > li').length === 2; }), '没有只删除目标回复');
@@ -2168,7 +2272,8 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await show('以最新面积为准。');
   await press('在侧栏打开');
   await show('位置变更记录');
-  await press('调整范围', '.target-card button');
+  await press('更多操作', '.thread-nav button');
+  await press('调整范围', '.thread-nav button');
   await resize('sw', fees.x + 45, fees.y + 96);
   await press('取消', '.composer button');
   await press('关闭', '.drawer button');
@@ -2183,7 +2288,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
     assert.equal(Math.round(restored[edge]), Math.round(adjusted[edge]), '保存后取消调整不应改变 ' + edge);
   }
   await press('在侧栏打开');
-  await press('看当时的位置 · V1', 'summary');
+  await press('查看原图 · V1', 'summary');
   await until(() => ui(function () { return this.querySelector('.location-photo img')?.naturalWidth; }), '调整范围或删除回复丢失了原图');
   await press('关闭', '.drawer button');
 
@@ -2232,6 +2337,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await press('取消', '.reply-confirm button');
   await show(editedBody);
   await press('在侧栏打开');
+  await press('首条批注操作');
   await press('删除首条', '.conversation button');
   await show('回复、标记和附图会保留。');
   await page.screenshot({ path: fileURLToPath(new URL('../test-results/delete-first.png', import.meta.url)),
@@ -2249,7 +2355,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   assert.equal(kept.number, area.number);
   assert.deepEqual(kept.records[0].anchor, area.records[0].anchor);
   assert.deepEqual(kept.attachmentBounds, area.attachmentBounds);
-  await copyPng('share-moved');
+  await copyPng('share-moved', '复制当前批注');
   assert.equal(kept.records[0].body, undefined);
   assert.equal(kept.records[0].edits, undefined);
   assert.deepEqual(kept.records.slice(1), area.records.slice(1));
@@ -2308,12 +2414,13 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await press('发送');
   await show('订单页面也要校验。');
   await press('在侧栏打开');
-  // The reply image above the palette can shift the swatches after scrolling.
   await until(() => ui(function () {
     return this.querySelector('.drawer .conversation li:last-child img')?.naturalWidth;
   }), '侧栏未显示关联回复的图片');
+  await press('修改标注颜色', '.target-heading button');
   await press('绿色', '.pin-swatch');
   await pinHasColor(1, '#16734c');
+  await press('更多操作', '.thread-nav button');
   await press('关联其他页面');
   await show('请在此标签页切换到其他页面');
   await page.goto(base + '/expenses/guide.html');
@@ -2375,6 +2482,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await press('批注 1', '.pin');
   await show('部分解决 · 1 条方案');
   await press('在侧栏打开');
+  await press('更多操作', '.thread-nav button');
   await press('删除整段对话');
   await show('从 2 个页面删除');
   await press('确认删除');
@@ -2384,7 +2492,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await press('＋ 写批注', '.pick-entry');
   await saveActionComment('编号不复用。');
   await show('编号不复用。');
-  assert.equal(await ui(function () { return this.querySelector('.target-card .num').textContent; }), '6');
+  assert.equal(await ui(function () { return this.querySelector('.target-card .num').textContent; }), '#6');
   await press('关闭', '.drawer button');
   await hoverPin(6);
   await show('编号不复用。');

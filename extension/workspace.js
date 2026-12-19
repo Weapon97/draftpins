@@ -627,7 +627,10 @@
     const observer = new MutationObserver(() => schedule(true));
     observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true });
     window.addEventListener('scroll', () => schedule(), { passive: true, capture: true });
-    window.addEventListener('resize', () => schedule(true));
+    window.addEventListener('resize', () => {
+      drawer.querySelector('.detail-menu:popover-open')?.hidePopover();
+      schedule(true);
+    });
     window.addEventListener('pointermove', onHover, true);
     window.addEventListener('pointerdown', onPickDown, true);
     window.addEventListener('pointerup', onPickUp, true);
@@ -1331,7 +1334,7 @@
       event.stopImmediatePropagation();
       return cancelLink();
     }
-    if (event.key === 'Escape' && shadow.querySelector('.copy-options:popover-open,.marker-options:popover-open,.photo-viewer:modal')) return;
+    if (event.key === 'Escape' && shadow.querySelector(':popover-open,.photo-viewer:modal')) return;
     if (event.key === 'Escape' && previewPin) {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -1724,6 +1727,7 @@
     }
     if (!drawer.hidden) {
       const heading = el('div', 'heading');
+      drawer.classList.toggle('thread-detail', view === 'thread');
       const identity = el('div', 'identity');
       identity.append(el('h1', '', page.title));
       heading.append(identity, closeButton(() => {
@@ -1732,8 +1736,10 @@
       }));
       const header = el('header', 'header');
       const meta = el('div', 'header-meta actions');
-      meta.append(el('span', 'chip', version ? `当前 ${versionLabel(version)}` : '尚未读取版本'),
-        el('span', 'project', page.projectName));
+      const chip = el('span', 'chip', version ? `当前 ${versionLabel(version)}` : '尚未读取版本');
+      if (view === 'thread') identity.append(chip);
+      else meta.append(chip);
+      meta.append(el('span', 'project', page.projectName));
       if (!version) {
         if (refreshing) meta.append(el('span', '', '正在读取页面…'));
         else meta.append(button('重试', refresh, 'link'));
@@ -2174,7 +2180,7 @@
     } else if (!needsLayer) target.append(el('p', 'meta', modal && !anchor.layer ? '关闭当前弹窗后可回到页面查找。' : '当前位置不可见。'));
     appendPhoto(target, thread, owner.id);
     if (linked(thread)) appendLocations(target, thread, true);
-    appendResolution(content, thread, true);
+    appendResolution(content, thread, { readOnly: true });
     content.append(target, conversation(thread, record => {
       const meta = el('div', 'meta');
       const when = el('time', '', clock(record.at));
@@ -2639,23 +2645,64 @@
     }
   }
 
-  function renderPinPalette(thread) {
+  function bindDetailMenu(trigger, menu) {
+    menu.classList.add('detail-menu');
+    menu.popover = 'auto';
+    trigger.popoverTargetElement = menu;
+    menu.addEventListener('beforetoggle', event => {
+      if (event.newState === 'open') requestAnimationFrame(position);
+    });
+
+    function position() {
+      if (!menu.matches(':popover-open')) return;
+      const rect = trigger.getBoundingClientRect();
+      const left = menu.classList.contains('pin-settings') ? rect.left : rect.right - menu.offsetWidth;
+      menu.style.left = Math.max(8, Math.min(left, innerWidth - menu.offsetWidth - 8)) + 'px';
+      const above = rect.bottom + menu.offsetHeight + 14 > innerHeight && rect.top > innerHeight - rect.bottom;
+      menu.style.top = Math.max(8, Math.min(innerHeight - menu.offsetHeight - 8,
+        above ? rect.top - menu.offsetHeight - 6 : rect.bottom + 6)) + 'px';
+    }
+  }
+
+  const morePath = 'M4 12h.01M12 12h.01M20 12h.01';
+  const trashPath = 'M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7';
+
+  function detailActions(label, items) {
+    const trigger = iconButton(label, morePath, () => {});
+    trigger.classList.add('detail-more');
+    const menu = el('div', 'detail-options');
+    menu.setAttribute('aria-label', label);
+    bindDetailMenu(trigger, menu);
+    for (const [control, path] of items) {
+      control.classList.add('menu-option');
+      control.prepend(iconFor(path));
+      menu.append(control);
+    }
+    menu.addEventListener('click', event => {
+      if (event.target.closest('button:enabled')) menu.hidePopover();
+    }, true);
+    return { trigger, menu };
+  }
+
+  function renderPinPalette(thread, badge) {
     const settings = el('div', 'pin-settings');
+    bindDetailMenu(badge, settings);
     const palette = el('div', 'pin-palette');
     palette.dataset.threadId = thread.id;
     palette.setAttribute('role', 'group');
     palette.setAttribute('aria-label', '标注颜色');
-    const feedback = el('p', 'meta uncertain pin-feedback');
+    const feedback = el('p', 'meta pin-feedback');
     feedback.setAttribute('role', 'status');
     for (const color of pinColors) {
       const swatch = colorButton(color.id, color.label, () => {
+        if (settings.matches(':popover-open')) settings.hidePopover();
         if (swatch.getAttribute('aria-pressed') !== 'true') updatePinColor(thread.id, color.id, palette, feedback);
       });
       palette.append(swatch);
     }
     selectSwatch(palette, markColor(thread.pinColor).id);
-    settings.append(el('span', 'meta', '标注颜色'), palette, feedback);
-    return settings;
+    settings.append(palette);
+    return { settings, feedback };
   }
 
   function showPhoto(img, title, parent) {
@@ -2708,12 +2755,7 @@
 
   function copyImageButton(thread, owner) {
     const group = el('div', 'copy-group');
-    const copy = iconButton('复制批注为图片', picture, () => exportImage('current'));
-    copy.title = '复制当前批注为图片';
-    const more = iconButton('选择复制方式', 'M6 9l6 6 6-6', positionMenu);
     const menu = el('div', 'copy-options');
-    menu.popover = 'auto';
-    more.popoverTargetElement = menu;
     for (const [mode, label, icon] of [
       ['current', '复制当前批注', 'M8 18H6a4 4 0 0 1-4-4V8a4 4 0 0 1 4-4h12a4 4 0 0 1 4 4v6a4 4 0 0 1-4 4h-6l-5 4z'],
       ['thread', '复制整段对话', 'M6 15 3 18v-4a3 3 0 0 1-2-3V6a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v1M11 9h9a3 3 0 0 1 3 3v4a3 3 0 0 1-3 3v3l-4-3h-5a3 3 0 0 1-3-3v-4a3 3 0 0 1 3-3Z'],
@@ -2728,11 +2770,22 @@
       }
       menu.append(item);
     }
-    group.append(copy, more, menu);
+    if (view === 'thread') {
+      const choose = iconButton('选择复制方式', picture, () => {});
+      bindDetailMenu(choose, menu);
+      group.append(choose, menu);
+    } else {
+      const copy = iconButton('复制批注为图片', picture, () => exportImage('current'));
+      copy.title = '复制当前批注为图片';
+      const more = iconButton('选择复制方式', 'M6 9l6 6 6-6', positionMenu);
+      menu.popover = 'auto';
+      more.popoverTargetElement = menu;
+      group.append(copy, more, menu);
+    }
     return group;
 
-    function positionMenu() {
-      const rect = more.getBoundingClientRect();
+    function positionMenu(event) {
+      const rect = event.currentTarget.getBoundingClientRect();
       menu.style.left = Math.max(8, Math.min(innerWidth - 210, rect.right - 180)) + 'px';
       const above = innerHeight - rect.bottom < 148 && rect.top > innerHeight - rect.bottom;
       menu.style.top = above ? 'auto' : rect.bottom + 6 + 'px';
@@ -2741,12 +2794,13 @@
 
     async function exportImage(mode) {
       if (menu.matches(':popover-open')) menu.hidePopover();
-      const header = copy.closest('.line');
+      const header = group.closest('.line');
       header.parentElement.querySelector('.copy-result')?.remove();
       const feedback = el('div', 'copy-result', '正在生成图片…');
       feedback.setAttribute('role', 'status');
       header.after(feedback);
-      more.disabled = copy.disabled = true;
+      const controls = group.querySelectorAll('.icon-button');
+      for (const control of controls) control.disabled = true;
       const png = threadImage(thread, owner, mode);
       try {
         // Start the write within the click, before waiting for the saved attachment.
@@ -2762,7 +2816,7 @@
           feedback.textContent = '图片生成失败：' + error.message;
         }
       } finally {
-        more.disabled = copy.disabled = false;
+        for (const control of controls) control.disabled = false;
       }
     }
   }
@@ -2770,7 +2824,9 @@
   function appendPhoto(target, thread, targetId) {
     if (!thread.attachmentId) return;
     const details = el('details', 'location-photo');
-    details.append(el('summary', '', '看当时的位置 · ' + versionLabel(origin(thread).version)));
+    const summary = el('summary', '', (view === 'thread' ? '查看原图 · ' : '看当时的位置 · ') + versionLabel(origin(thread).version));
+    if (view === 'thread') summary.prepend(iconFor(picture));
+    details.append(summary);
     details.addEventListener('toggle', async () => {
       if (!details.open || details.childElementCount > 1) return;
       const caption = el('p', 'meta', '正在读取本机截图…');
@@ -2872,7 +2928,7 @@
     return start;
   }
 
-  function appendResolution(parent, thread, readOnly = false) {
+  function appendResolution(parent, thread, { readOnly = false, statusRow } = {}) {
     const { resolution, solutions = [], resolutionHistory = [] } = thread;
     if (readOnly && !resolution && !solutions.length && !resolutionHistory.length) return;
     const block = el('section', 'resolution');
@@ -2886,7 +2942,7 @@
       return meta;
     }
     if (resolution || solutions.length) {
-      const line = el('div', 'line');
+      const line = statusRow ?? el('div', 'line');
       const label = resolution ? '✓ 已解决' : '部分解决';
       line.append(el('strong', resolution ? 'solved-label' : 'partial-label',
         label + (solutions.length ? ' · ' + solutions.length + ' 条方案' : '')));
@@ -2895,10 +2951,13 @@
         reopen.disabled = !version;
         line.append(reopen);
       }
-      block.append(line);
-      if (resolution) block.append(stamp(resolution, '全部解决 · '));
+      if (!statusRow) {
+        block.append(line);
+        if (resolution) block.append(stamp(resolution, '全部解决 · '));
+      }
     }
     if (solutions.length) {
+      if (statusRow) block.append(el('strong', 'solutions-title', '解决方案'));
       const list = el('ol', 'solutions');
       for (const solution of [...solutions].reverse()) {
         const entry = el('li');
@@ -2923,7 +2982,14 @@
       finish.prepend(iconFor('M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM8 12l3 3 5-6'));
       finish.disabled = !version;
       actions.append(addSolutionButton(thread), finish);
-      block.append(actions);
+      (statusRow ?? block).append(actions);
+    }
+    if (statusRow && resolution) {
+      const log = stamp(resolution, '');
+      log.classList.add('resolved-log');
+      log.prepend(iconFor('M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM8 12l3 3 5-6'));
+      log.append('标记为已解决');
+      block.append(log);
     }
     if (resolutionHistory.length) {
       const history = el('details', 'resolution-history');
@@ -2936,21 +3002,21 @@
       history.addEventListener('toggle', () => schedule());
       block.append(history);
     }
-    parent.append(block);
+    if (block.childElementCount) parent.append(block);
   }
 
-  function messageDeletion(thread, item, row, meta, first, last) {
+  function messageDeletion(thread, item, row, first, last) {
     const confirm = el('div', 'reply-confirm actions');
     confirm.hidden = true;
     const remove = button(last ? '删除批注' : first ? '删除首条' : '删除回复', () => {
       confirm.hidden = false;
-      remove.hidden = true;
+      if (!row.querySelector('.detail-more')) remove.hidden = true;
       cancel.focus();
     }, 'delete-link');
     const cancel = button('取消', () => {
       confirm.hidden = true;
       remove.hidden = false;
-      remove.focus();
+      (row.querySelector('.detail-more') ?? remove).focus();
     });
     const erase = button('确认删除', async () => {
       const active = generation;
@@ -2978,8 +3044,8 @@
     if (last && linked(thread)) question = '删除最后一条消息将同时删除 ' + thread.locations.length + ' 个页面的标记、附图和解决记录。';
     if (!last && solutionsOf(thread).some(entry => entry.reply?.at === item.at)) question += '已采纳的解决方案会保留。';
     confirm.append(el('span', '', question), cancel, erase);
-    meta.append(remove);
     row.append(confirm);
+    return remove;
   }
 
   function conversation(thread, metadata = recordMeta) {
@@ -2987,10 +3053,19 @@
     messages.setAttribute('aria-label', '批注对话');
     const entries = messagesOf(thread);
     const messageNodes = new Map();
+    const detail = view === 'thread';
     for (const item of entries) {
       const row = el('li');
       const meta = metadata(latest(item), thread);
-      if (latest(item).agentId) meta.prepend(el('span', 'agent-label', 'Agent'));
+      if (detail) {
+        const agent = latest(item).agentId;
+        const author = el('strong', agent ? 'agent-label' : 'self-label', agent ? 'Agent' : '我');
+        author.prepend(iconFor(agent
+          ? 'M10 4c1 7 2 8 9 9-7 1-8 2-9 9-1-7-2-8-9-9 7-1 8-2 9-9ZM19 1v6m-3-3h6'
+          : 'M15.5 8a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0M5 20a7 6 0 0 1 14 0'));
+        meta.prepend(author);
+        row.append(meta);
+      } else if (latest(item).agentId) meta.prepend(el('span', 'agent-label', 'Agent'));
       if (item.kind === 'correct' || item.kind === 'verify') meta.prepend(item.kind === 'correct' ? '更正' : '核对');
       if (item.quote) {
         const source = quotedMessage(thread, item.quote);
@@ -3016,7 +3091,7 @@
       messageNodes.set(latest(item), body);
       row.append(body);
       appendImages(row, thread, latest(item));
-      row.append(meta);
+      if (!detail) row.append(meta);
       if (view !== 'search-preview') {
         const reply = button('引用回复', () => {
           const form = row.closest('.thread-card, .drawer').querySelector('.reply-form');
@@ -3028,6 +3103,7 @@
         }, 'quote-action');
         reply.disabled = !version;
         const actions = el('span', 'message-actions');
+        const options = [];
         if (!thread.resolution && item.kind !== 'create' && latest(item).body) {
           const reply = { at: item.at, revision: item.edits?.length ?? 0 };
           if (thread.solutions?.some(entry => entry.reply?.at === reply.at && entry.reply.revision === reply.revision)) {
@@ -3035,11 +3111,18 @@
           } else {
             const adopt = button('设为解决方案', () => changeResolution(thread, adopt, 'add', { reply }), 'adopt');
             adopt.disabled = !version;
-            actions.append(adopt);
+            if (detail) options.push([adopt, 'M4 12l5 5L20 6']);
+            else actions.append(adopt);
           }
         }
-        actions.append(reply);
-        messageDeletion(thread, item, row, actions, item === entries[0], entries.length === 1);
+        const first = item === entries[0];
+        const remove = messageDeletion(thread, item, row, first, entries.length === 1);
+        if (detail) {
+          reply.prepend(iconFor('M10 5l-7 6 7 6v-4c6 0 9 2 11 6 0-8-4-10-11-10Z'));
+          options.push([remove, trashPath]);
+          const { trigger, menu } = detailActions(first ? '首条批注操作' : '回复操作', options);
+          actions.append(reply, trigger, menu);
+        } else actions.append(reply, remove);
         meta.append(actions);
       }
       if (item.edits?.length) {
@@ -3113,7 +3196,7 @@
       label.prepend(chainIcon());
       header.append(label);
     }
-    if (!readOnly) {
+    if (!readOnly && view !== 'thread') {
       const link = button('关联其他页面', () => beginLink(thread), 'link add-location');
       if (!linked(thread)) link.prepend(chainIcon());
       else link.prepend('＋ ');
@@ -3162,7 +3245,7 @@
       }
       section.append(list);
     }
-    parent.append(section);
+    if (header.childElementCount) parent.append(section);
   }
 
   function renderCard() {
@@ -3230,7 +3313,7 @@
   function renderThread() {
     const thread = page.threads.find(item => item.id === threadId);
     if (!thread) return;
-    const nav = el('div', 'line');
+    const nav = el('div', 'line thread-nav');
     const confirm = el('div', 'delete-confirm');
     confirm.hidden = true;
     const remove = button('删除整段对话', () => {
@@ -3239,7 +3322,7 @@
     }, 'delete-link');
     const cancel = button('取消', () => {
       confirm.hidden = true;
-      remove.focus();
+      trigger.focus();
     });
     const erase = button('确认删除', async () => {
       const active = generation;
@@ -3261,8 +3344,21 @@
     confirm.append(el('strong', '', '删除批注 #' + thread.number + '？'),
       el('p', 'meta', linked(thread) ? '将从 ' + thread.locations.length + ' 个页面删除这条批注、回复、解决记录和附图，无法撤销。'
         : '这条批注、回复、解决记录和附图都会删除，无法撤销。'), actionsRow);
+    const current = placement(thread);
+    const options = [];
+    if (page.groupId !== 'personal') {
+      options.push([button('关联其他页面', () => beginLink(thread), 'add-location'), chainPath]);
+    }
+    const move = button('重新选位置', () => startPick(true), 'pick-entry');
+    move.disabled = !version;
+    options.push([move, 'M3 10V3h7m4 0h7v7m0 4v7h-7m-4 0H3v-7M12 8v8m-4-4h8']);
+    if (version && current.anchor.kind !== 'quote' && matches.get(thread.id)?.node) {
+      options.push([button('调整范围', () => adjustArea(thread), ''), areaPath]);
+    }
+    options.push([remove, trashPath]);
+    const { trigger, menu } = detailActions('更多操作', options);
     const tools = el('div', 'actions');
-    tools.append(copyImageButton(thread), editButton(thread), remove);
+    tools.append(copyImageButton(thread), editButton(thread), trigger, menu);
     nav.append(button(backToReview ? '‹ 返回复查' : `‹ ${layerListLabel()}`, () => {
       view = backToReview ? 'review' : 'threads';
       backToReview = false;
@@ -3271,41 +3367,36 @@
       render();
     }, 'link'), tools);
     content.append(nav, confirm);
-    appendLocations(content, thread);
-    appendMemos(content, thread);
-    appendResolution(content, thread);
-
-    const current = placement(thread);
     const target = el('section', 'target-card');
     const identity = el('div', 'target-heading');
-    const badge = el('span', 'num', thread.number);
+    const badge = el('button', 'num', '#' + thread.number);
+    badge.type = 'button';
     badge.dataset.threadId = thread.id;
-    badge.setAttribute('aria-label', `批注 ${thread.number}`);
+    badge.title = '修改标注颜色';
+    badge.setAttribute('aria-label', '修改标注颜色');
+    badge.setAttribute('aria-description', '批注 #' + thread.number);
     tint(badge, thread.pinColor);
-    const name = el('div', 'target-name');
-    const targetName = el('h2', '', listLocation(current.anchor, matches.get(thread.id)?.node));
+    const { settings, feedback } = renderPinPalette(thread, badge);
+    identity.append(badge, settings);
+    const targetName = el('h2', 'target-name', listLocation(current.anchor, matches.get(thread.id)?.node));
     targetName.title = current.anchor.description;
-    name.append(el('div', 'meta', '批注位置'), targetName);
-    if (latest(firstMessage(thread)).format === 'markdown') {
-      target.classList.add('formatted-target');
-      targetName.classList.add('pin-quote');
-    }
-    identity.append(badge, name);
     const label = el('div', 'meta uncertain');
     rowStatus.set(thread.id, { label, group: label });
-    const actions = el('div', 'actions');
-    locateButton = button('在页面上定位', () => locate(thread.id), 'action primary');
+    const actions = el('div', 'actions target-actions');
+    locateButton = button('在页面上定位', () => locate(thread.id), 'locate');
+    locateButton.prepend(iconFor('M20 12a8 8 0 1 1-16 0 8 8 0 1 1 16 0M12 1v5m0 12v5M1 12h5m12 0h5M13.5 12a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0'));
     locateButton.disabled = !matches.get(thread.id)?.node;
-    const move = button('重新选位置', () => startPick(true), 'link pick-entry');
-    move.disabled = !version;
     actions.append(locateButton);
-    if (version && current.anchor.kind !== 'quote' && matches.get(thread.id)?.node) {
-      actions.append(button('调整范围', () => adjustArea(thread), 'link'));
-    }
-    actions.append(move);
-    target.append(identity, label, actions);
-    appendPhoto(target, thread);
-    content.append(target, conversation(thread), renderPinPalette(thread));
+    appendPhoto(actions, thread);
+    target.append(identity, feedback, targetName, label, actions);
+    content.append(target);
+    appendLocations(content, thread);
+    appendMemos(content, thread);
+    content.append(conversation(thread));
+    appendResolution(content, thread, { statusRow: identity });
+    content.addEventListener('scroll', event => {
+      event.currentTarget.querySelector('.detail-menu:popover-open')?.hidePopover();
+    });
 
     if (current !== origin(thread)) {
       const history = el('details', 'location-history');
