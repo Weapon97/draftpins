@@ -1,6 +1,11 @@
 # DraftPins 待办
 
-## 当前基线 · 整理未分组记录（[draftpins-mcp@0.8.7](https://www.npmjs.com/package/draftpins-mcp/v/0.8.7) 已发布）
+## 当前基线 · 长文档审阅与 Markdown 批注（[draftpins-mcp@0.8.8](https://www.npmjs.com/package/draftpins-mcp/v/0.8.8) 已发布）
+
+- [x] 按章节读取文档，跨视口查找并连续批注原文，不切换标签页或滚动页面。支持[标签页诊断](mcp/README.md#让-agent-审阅原型)和[Markdown 批注](mcp/README.md#用-markdown-写批注)。
+- [x] 使用新功能需将扩展与 MCP 同步更新到 0.8.8 或更高版本。
+
+## 已完成 · 整理未分组记录（[draftpins-mcp@0.8.7](https://www.npmjs.com/package/draftpins-mcp/v/0.8.7) 已发布）
 
 - [x] 已分组页面优先展示上次选择的正式组，保留各标签页的选择。
 - [x] [加入分组和迁移历史](README.md#按需求分组)分开操作。插件支持迁移本页，MCP 支持[批量迁移](mcp/README.md#迁移未分组记录)。合并时保留原记录、复查状态、截图、备忘录及便签，批注重号时返回新旧编号。
@@ -64,7 +69,7 @@ v0.8.0 将标签页激活视为用户接管，并拒绝操作活动页。需要�
 - [ ] 覆盖同地址多标签页、用户中途切页、固定标签页、截图权限不足及多客户端并发场景。
 - [ ] 更新 [项目说明](README.md) 和 [MCP 使用指南](mcp/README.md)，运行 `npm test` 与 `npm --prefix mcp test`。
 
-## 已实现 · MCP 长文档审阅与标签页诊断（0.8.8 待发布）
+## 已完成 · MCP 长文档审阅与标签页诊断（0.8.8）
 
 用户停在 PRD 的 3.6 节时，Agent 能在同一标签页[连续批注 3.3 和 3.6 的原文](mcp/README.md#跨章节批注原文)，不新开副本、不切换焦点、不改变阅读位置。
 
