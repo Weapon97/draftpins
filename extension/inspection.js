@@ -9,7 +9,7 @@ globalThis.prototypeNotesInspection = ({ anchors, activeModal, captureArea, getH
   const privateFields = 'input:not([type=button],[type=submit],[type=reset],[type=checkbox],[type=radio],[type=hidden]),' +
     'textarea,[contenteditable]:not([contenteditable=false]),iframe';
   const stale = '界面或控件已变化，请重新调用 inspect_page。';
-  let current, restoreTimer, photo;
+  let current, restoreTimer, photo, pendingEntrance;
   // Document handles survive viewport invalidation, not a different review.
   const newSession = () => globalThis.prototypeNotesDocumentText.session(match =>
     Boolean(match.node && visibleBox(match.node, match.rect(), { x: 0, y: 0, width: innerWidth, height: innerHeight })));
@@ -27,6 +27,7 @@ globalThis.prototypeNotesInspection = ({ anchors, activeModal, captureArea, getH
   }
 
   document.addEventListener('visibilitychange', () => {
+    pendingEntrance = null;
     // A temporary activation for a background comment must not consume the
     // other targets in the same inspection. Still recheck layout at both ends.
     if (!photo?.background) reset();
@@ -67,6 +68,20 @@ globalThis.prototypeNotesInspection = ({ anchors, activeModal, captureArea, getH
       else if (key !== 'checked' && typeof node[key] === 'boolean') info[key] = node[key];
     }
     return info;
+  }
+
+  // Run on DOM changes, not on a read. A slow MCP client may inspect the
+  // result long after the click, and a dialog may appear asynchronously.
+  function afterMutation() {
+    if (!pendingEntrance) return;
+    if (!document.hidden || performance.now() >= pendingEntrance.until) {
+      pendingEntrance = null;
+      return;
+    }
+    const layer = activeModal();
+    if (!layer || layer === pendingEntrance.previous) return;
+    pendingEntrance = null;
+    interaction.finishEntrance(layer);
   }
 
   function scan(filter) {
@@ -275,9 +290,10 @@ globalThis.prototypeNotesInspection = ({ anchors, activeModal, captureArea, getH
           anchors.elementMatch(target.anchor, current.layer).node !== target.node) throw new Error(stale);
       verify(current.viewId, version);
       if (action !== 'create_comment') {
-        const item = current.data.controls[target.index];
+        const { layer, data } = current;
         reset();
-        interaction.activate(action, target.node, item);
+        interaction.activate(action, target.node, data.controls[target.index]);
+        pendingEntrance = document.hidden && { previous: layer, until: performance.now() + 8000 };
         return { version, dispatched: true };
       }
       current.handles.delete(targetId);
@@ -310,5 +326,5 @@ globalThis.prototypeNotesInspection = ({ anchors, activeModal, captureArea, getH
     }
     return result;
   }
-  return { resetPage() { reset(); documents = newSession(); }, handle };
+  return { resetPage() { reset(); pendingEntrance = null; documents = newSession(); }, handle, afterMutation };
 };

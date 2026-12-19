@@ -18,11 +18,18 @@
 
   function layerIdentity(layer) {
     if (!layer) return null;
-    const labelledBy = (layer.getAttribute('aria-labelledby') || '').split(/\s+/)
-      .map(id => document.getElementById(id)?.textContent || '').join(' ').trim();
-    const heading = [...layer.querySelectorAll('h1,h2,h3,h4,h5,h6,[role="heading"]')]
-      .find(node => node.closest(modalBoundary) === layer);
-    const title = normalize(labelledBy || layer.getAttribute('aria-label') || heading?.textContent || layer.title || '');
+    const local = selector => [...layer.querySelectorAll(selector)].find(node => belongsTo(node, layer));
+    // Component libraries can reuse a title ID across several mounted drawers.
+    const labelledBy = (layer.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean).map(id => {
+      const label = local('#' + CSS.escape(id)) ?? document.getElementById(id);
+      const owner = label?.closest(modalBoundary);
+      return !owner || owner === layer ? label?.textContent : '';
+    }).join(' ').trim();
+    const name = layer.getAttribute('aria-label')?.trim();
+    const heading = local('h1,h2,h3,h4,h5,h6,[role="heading"]');
+    const fallback = name === 'dialog' ? local('header,[class$="-title"],[class$="__title"]') : null;
+    const title = normalize(labelledBy || (name === 'dialog' ? '' : name) ||
+      heading?.textContent || fallback?.textContent || layer.title || name || '');
     const key = ['data-testid', 'data-test', 'data-qa', ...(!title ? ['id'] : [])].find(name => layer.getAttribute(name));
     if (key || title) return { title, key: key ?? '', value: key ? layer.getAttribute(key) : '' };
     // Without an identifying label or key, never substitute another anonymous dialog.

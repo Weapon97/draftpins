@@ -13,18 +13,25 @@ function recent(id) {
 }
 
 export function watchAgentTabs(enqueue) {
-  function forget(id, reason) {
+  function forget(id, reason, state) {
     return enqueue(async () => {
       const key = tabKey(id);
       const owner = (await chrome.storage.session.get(key))[key];
-      if (!owner) return;
+      if (!owner) {
+        // A tab can be removed after the user took over. Keep the last
+        // confirmed lifecycle event without restoring management rights.
+        const prior = recent(id);
+        if (prior && state) Object.assign(prior, { reason, state });
+        return;
+      }
       await chrome.storage.session.remove(key);
-      released.set(id, { ...owner, reason, until: Date.now() + 300000 });
+      released.set(id, { ...owner, reason, state, until: Date.now() + 300000 });
       for (const key of released.keys()) if (!recent(key)) released.delete(key);
     });
   }
-  chrome.tabs.onRemoved.addListener(id => forget(id, '标签页已关闭。'));
-  chrome.tabs.onReplaced.addListener((_added, removed) => forget(removed, '原标签页已被浏览器替换。'));
+  chrome.tabs.onRemoved.addListener(id => forget(id, '标签页已关闭。', 'closed'));
+  chrome.tabs.onReplaced.addListener((_added, removed) =>
+    forget(removed, '原标签页已被浏览器替换，请用 list_pages 重新核对。', 'replaced'));
   // Once the user takes over, putting the tab back in the background does
   // not make it disposable again.
   chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
@@ -124,12 +131,16 @@ export async function tabStatus(grant, tabId, groupId, routes) {
   }
   const managed = Boolean(owned && tab && !tab.active && !tab.pinned && owner.groupId === groupId);
   const status = { managed, active: Boolean(tab?.active) };
+  if (!tab) {
+    if (history?.state) return { ...status, state: history.state, reason: history.reason, retryable: false };
+    return { ...status, state: 'lookup_failed', retryable: true,
+      reason: '暂时无法查询标签页，请用同一 tabId 重试 list_pages，勿重复打开。' };
+  }
   if (!managed && known) status.managementReason = history?.reason ||
     (owner?.groupId !== groupId ? '分组与打开时不一致。' : '标签页已激活或固定。');
   function result(state, reason, retryable = false) {
     return { ...status, state, reason, retryable };
   }
-  if (!tab) return result('closed', history?.reason || '标签页已关闭。');
   if (tab.discarded || tab.frozen) return result('suspended', '浏览器已暂停该标签页，请先激活。');
   if (tab.pendingUrl || !tab.url || tab.status === 'loading') return result('loading', '正在加载页面。', true);
   if (!route) return owned && owner.groupId !== groupId

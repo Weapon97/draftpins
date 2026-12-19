@@ -631,7 +631,10 @@
     modal = activeModal();
     modalIdentity = anchors.layerIdentity(modal);
     placeHost();
-    const observer = new MutationObserver(() => schedule(true));
+    const observer = new MutationObserver(() => {
+      inspection.afterMutation();
+      schedule(true);
+    });
     observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true });
     window.addEventListener('scroll', () => schedule(), { passive: true, capture: true });
     window.addEventListener('resize', () => {

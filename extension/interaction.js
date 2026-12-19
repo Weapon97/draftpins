@@ -40,6 +40,43 @@ globalThis.prototypeNotesInteraction = (() => {
     node.click();
   }
 
+  // Hidden documents can stay on the first frame of an entrance indefinitely.
+  // Finish only the opening layer's own CSS effects, never its fields or the page.
+  function finishEntrance(layer) {
+    for (let node = layer; node && node !== document.body; node = node.parentElement) {
+      for (const animation of node.getAnimations()) {
+        if (!(animation instanceof CSSAnimation || animation instanceof CSSTransition) ||
+            animation.playState !== 'running' || animation.playbackRate <= 0) continue;
+        const effect = animation.effect;
+        if (effect.pseudoElement || effect.getComputedTiming().endTime > 1000) continue;
+        const frames = effect.getKeyframes();
+        const fadeIn = frames[0]?.opacity === '0' && Number(frames.at(-1)?.opacity) > 0;
+        const slideIn = node === layer && frames.some(frame => frame.transform || frame.translate);
+        if (fadeIn || slideIn) animation.finish();
+      }
+      if (layer.checkVisibility({ checkOpacity: true })) break;
+    }
+  }
+
+  // Split tables often sync their clipped heading in requestAnimationFrame.
+  // A synthetic scroll event cannot run that frame while the tab is hidden.
+  function syncTableHeader(node, layer) {
+    const table = node.querySelector('table');
+    if (!table?.tBodies.length || table.tHead) return;
+    for (let part = node; part && part !== document.body && part !== layer; part = part.parentElement) {
+      const header = part.previousElementSibling;
+      const head = header?.querySelector('table');
+      if (!head?.tHead || head.rows.length !== head.tHead.rows.length) continue;
+      if (getComputedStyle(header).overflowX !== 'hidden' || header.scrollWidth !== node.scrollWidth ||
+          head.offsetWidth !== table.offsetWidth) return;
+      const top = header.getBoundingClientRect(), body = node.getBoundingClientRect();
+      if (Math.abs(top.left - body.left) <= 1 && Math.abs(top.bottom - body.top) <= 1) {
+        header.scrollLeft = node.scrollLeft;
+      }
+      return;
+    }
+  }
+
   function scroll(view, { scrollId, deltaX = 0, deltaY = 0 }) {
     if (![deltaX, deltaY].every(value => Number.isFinite(value) && Math.abs(value) <= 10000) || (!deltaX && !deltaY)) {
       throw new Error('请提供非零滚动距离，每个方向最多 10000 个 CSS 像素。');
@@ -54,6 +91,7 @@ globalThis.prototypeNotesInteraction = (() => {
     }
     const x = node.scrollLeft, y = node.scrollTop;
     node.scrollBy({ left: deltaX, top: deltaY, behavior: 'instant' });
+    if (document.hidden && node.scrollLeft !== x && node !== document.scrollingElement) syncTableHeader(node, view.layer);
     return { deltaX: node.scrollLeft - x, deltaY: node.scrollTop - y, scrollX: node.scrollLeft, scrollY: node.scrollTop };
   }
 
@@ -81,5 +119,5 @@ globalThis.prototypeNotesInteraction = (() => {
       update();
     });
   }
-  return { activate, scroll, waitFor };
+  return { activate, finishEntrance, scroll, waitFor };
 })();

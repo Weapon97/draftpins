@@ -127,7 +127,7 @@ Agent 用已有的文档工具提取链接。只要连接了本机 MCP，就可�
 - **核对**：当 `list_projects.tabDiagnostics` 为 `true` 时，用 `list_pages({groupId, tabId, waitMs: 3000})` 等待就绪（最多 8000 毫秒）。`open_tab` 和指定 `tabId` 的 `list_pages` 都返回 `tabStatus`。`state` 为 `ready` 后，用实际匹配的 `pageId` 和 `tabId` 查看并批注。打开新网页不会自动加入 DraftPins。若加载后仍未匹配，核对实际网址。只有用户明确要求加入目标组时才用 `add_group_pages`，也可以请用户在网页右下角点「分组」加入。然后重新核对，勿反复开页。
 - **关闭**：按用户要求调用 `close_tab({tabId})`。沿用打开时的分组，只关闭本任务新开且 `tabStatus.managed` 为 `true` 的页面。`active` 表示是否为窗口的活动标签页。用户切入或固定后，即使再次切回后台，管理权也不会恢复。
 
-`items` 为空时先看 `tabStatus.reason` 和 `retryable`。加载中（`loading`）、扩展初始化中（`initializing`）可继续等；扩展持续无响应（`unresponsive`）请用户刷新页面。网址或分组不符（`url_mismatch`、`group_mismatch`）先核对跳转及分组，暂停（`suspended`）需用户激活，已关闭（`closed`）则停止使用该编号。
+`items` 为空时先看 `tabStatus.reason` 和 `retryable`。加载中（`loading`）、扩展初始化中（`initializing`）或暂时查不到标签页（`lookup_failed`），用同一个 `tabId` 等待重试，不要重复开页。扩展持续无响应（`unresponsive`）请用户刷新页面。网址或分组不符（`url_mismatch`、`group_mismatch`）先核对跳转及分组，暂停（`suspended`）需用户激活。浏览器已关闭（`closed`）或替换（`replaced`）标签页时，停止使用旧编号，用 `list_pages({groupId})` 重新核对。替换后的标签页不会自动继承原来的管理权限。
 
 ### 用 Agent 管理分组
 
