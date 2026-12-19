@@ -36,7 +36,9 @@ DraftPins 是一个本地优先的 Chrome 扩展，用来批注在线 HTML 原�
 
 已加入 DraftPins 的页面可以从[底部工具栏](docs/launcher-preview.png)继续写批注。按[提示](docs/picker-preview.png)选择位置，点「取消」或按 `Esc` 即可退出。
 
-个人批注直接加载即可使用，无需安装 npm 依赖或启动服务。[查看工具栏入口](docs/popup-preview.png)。
+在已加入的页面，点浏览器工具栏里的 DraftPins 图标，选择[「查看本页批注」](docs/popup-preview.png)打开侧栏，或选「显示工具栏」只打开底部工具栏。标题旁的版本号对应当前标签页。
+
+个人批注直接加载即可使用，无需安装 npm 依赖或启动服务。
 
 ## 按需求分组
 

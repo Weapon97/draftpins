@@ -58,8 +58,9 @@ async function launch(button, route = {}) {
   if (busy) return;
   busy = true;
   button.disabled = true;
-  const label = button.textContent;
-  button.textContent = '正在打开…';
+  const caption = button.querySelector('span') ?? button;
+  const label = caption.textContent;
+  caption.textContent = '正在打开…';
   showStatus();
   try {
     if (!isTracked) await send({ type: 'track', ...route });
@@ -67,7 +68,7 @@ async function launch(button, route = {}) {
     await openWorkspace(button.id === 'track' ? 'toolbar' : 'view');
   } catch (error) {
     showStatus(error.message, true);
-    button.textContent = label;
+    caption.textContent = label;
     button.disabled = false;
     busy = false;
   }
@@ -198,7 +199,7 @@ const destinations = {
 function showAgentClient() {
   feedback.textContent = '';
   $('agent-destination').textContent = destinations[agentClient.value];
-  $('agent-config').textContent = agentClient.value === 'magpie' ? '复制命令' :
+  $('agent-config').querySelector('span').textContent = agentClient.value === 'magpie' ? '复制命令' :
     agentClient.value === 'codex' ? '复制配置' : '复制新配置';
   $('agent-merge').hidden = ['codex', 'magpie'].includes(agentClient.value);
   $('agent-merge').open = false;
@@ -383,7 +384,8 @@ async function loadSettings() {
   $('page').hidden = false;
   $('tracked').hidden = !isTracked;
   $('open').hidden = !isTracked;
-  if (isTracked) $('track').type = 'button';
+  $('track').type = isTracked ? 'button' : 'submit';
+  $('track').className = isTracked ? 'secondary' : 'primary';
   setting.hidden = false;
   currentGroup = state.groupId ?? personalProject.id;
   joined = state.route?.groupIds ?? [];
@@ -392,7 +394,14 @@ async function loadSettings() {
   renderGroups();
   if (state.route) {
     showPage(state.route.title);
+    // Another tab may have observed a newer version of this same URL.
+    const live = await chrome.tabs.sendMessage(tab.id, { type: 'workspace:agent-status', url }, { frameId: 0 })
+      .catch(() => null);
+    const version = live?.pageId === trackedPageId && !live.loading && !live.failed && live.version;
+    $('page-version').hidden = !version;
+    $('page-version').textContent = version ? '当前 V' + version : '';
   } else {
+    $('page-version').hidden = true;
     $('previous').length = 1;
     for (const item of routes) {
       const owner = projects.find(entry => entry.id === selectedGroup(item));

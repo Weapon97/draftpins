@@ -114,8 +114,14 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
   await request({ type: 'track', url: url + '/other', projectId: 'personal', title: '其他页面' });
   await page.bringToFront();
   await page.goto(url);
+  await popup.waitForFunction(async url => {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    const live = await chrome.tabs.sendMessage(tab.id, { type: 'workspace:agent-status', url }, { frameId: 0 })
+      .catch(() => null);
+    return live?.version === 1 && !live.loading;
+  }, url);
   await popup.reload();
-  await popup.locator('#tracked').waitFor();
+  await popup.locator('#page-version').waitFor();
   await popup.bringToFront();
   popup.setDefaultTimeout(4000);
   const shot = async (name, target = popup) => {

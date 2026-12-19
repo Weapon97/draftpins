@@ -1837,6 +1837,8 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await quickEntry();
   let tool = await popup();
   assert.equal(await tool.evaluate(() => document.querySelector('#track').innerText), '显示工具栏');
+  assert.ok(await tool.evaluate(() => document.querySelector('#page-version').hidden &&
+    document.querySelector('#open').hidden && document.querySelector('.page-actions .primary:not([hidden])').id === 'track'));
   await tool.click('track');
   await expectToolbar('未分组');
   tool = await popup();
@@ -2046,6 +2048,8 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   const originalRoute = beforeEdit.routes.find(item => item.url === url);
   const destination = beforeEdit.projects.find(item => item.name === '订单迭代');
   tool = await popup();
+  assert.equal(await tool.evaluate(() => document.querySelector('.page-actions .primary').id), 'open');
+  assert.equal(await tool.evaluate(() => document.querySelector('#page-version').innerText), '当前 V1');
   await tool.screenshot();
   await tool.click('track');
   await expectToolbar('订单迭代');
@@ -2056,6 +2060,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await press('本页批注 5', '.launcher button');
   await show('当前 V1');
   tool = await popup();
+  assert.equal(await tool.evaluate(() => document.querySelector('#page-version').innerText), '当前 V1', '回退后显示当前版本而非最大版本号');
   await tool.evaluate(() => document.querySelector('#settings summary').click());
   assert.equal(await tool.evaluate(() => document.getElementById('title').value), '订单原型');
   await tool.screenshot(settingsPreview);
