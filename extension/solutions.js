@@ -1,3 +1,5 @@
+import { messageText } from './message-images.js';
+
 // Older backups used the same object for the adopted wording and the closing event.
 export function readThreads(page) {
   for (const thread of page.threads) {
@@ -18,11 +20,11 @@ function snapshotReply(thread, { at, revision }) {
     throw new Error('这条回复已经采纳。');
   }
   const source = matches[0].edits?.at(-1) ?? matches[0];
-  return { body: source.body, reply: { at, revision, version: source.version } };
+  return { ...messageText(source.body, source.format), reply: { at, revision, version: source.version } };
 }
 
 // Called by the workspace, never by the Agent's message tools.
-export function updateSolutions(thread, { action, version, pageId, revision, body, reply, solutionId }) {
+export function updateSolutions(thread, { action, version, pageId, revision, body, format, reply, solutionId }) {
   if (revision !== (thread.solutionRevision ?? 0)) {
     throw new Error('其他标签页已更新解决方案，请重新查看这条批注。');
   }
@@ -47,7 +49,7 @@ export function updateSolutions(thread, { action, version, pageId, revision, bod
     if (!reply && (typeof body !== 'string' || !body.trim() || body.length > 10000)) {
       throw new Error('请输入 1–10000 字的解决方案。');
     }
-    const content = reply ? snapshotReply(thread, reply) : { body: body.trim() };
+    const content = reply ? snapshotReply(thread, reply) : messageText(body, format);
     solutions.push({ id: crypto.randomUUID(), ...stamp, ...content });
   } else throw new Error('未知的解决方案操作。');
   thread.solutionRevision = revision + 1;

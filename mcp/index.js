@@ -22,6 +22,7 @@ const server = new McpServer({ name: 'draftpins', version: '0.8.7' }, {
     '从用户指定的文档中提取原型链接，去重后用 open_tab 后台打开。加载后用 list_pages({tabId}) 核对页面；inspect_page 和新建批注沿用同一 pageId 和 tabId。只用 close_tab 关闭本任务新开的页。',
     '后台审阅无需切页。如需交互或截图且有 ego-browser，按该 Skill 在独立任务 Space 中打开，不重复开页。对比打开前后的 list_pages，仅使用目标页面唯一新增的 tabId，不混用 Ego 的 ID。',
     '无 Ego 时可在 open_tab 新开的原型页内轻量交互。用 find_element 的 where 按行、卡片、表单或弹窗定位，不猜测同名目标。操作后用 wait_for_element 或 inspect_page 核对状态，页面跳转后重新查 list_pages。只按用户要求演示流程，不提交业务数据，不重放结果未知的点击。',
+    '支持 Markdown 批注时可用 format: "markdown"。按语义分段，保留条件、例外和数值，独立问题分点，关键差异加粗，数据对比可用表格。',
     '优先使用控件或原文，跨控件才框选。', priorityColors, '写入失败先检查最新对话。'
   ].join('')
 });
@@ -41,7 +42,7 @@ function tool(name, description, inputSchema, write = false) {
       // Older extensions silently ignore tabId and could target a foreground copy.
       const needsTabs = name === 'open_tab' || args.tabId !== undefined;
       const needsContext = actions.includes(name) || name === 'find_element' || name === 'wait_for_element';
-      if (managesGroups || args.groupId || needsTabs || needsContext || args.images?.length || args.color || name === 'delete_comment') {
+      if (managesGroups || args.groupId || needsTabs || needsContext || args.format || args.images?.length || args.color || name === 'delete_comment') {
         const capabilities = await bridge.call('list_projects', {});
         if (managesGroups && !capabilities.groupManagement) {
           throw new Error('当前连接不支持管理分组。请更新并重新加载 DraftPins 扩展，核对 list_projects 的 groupManagement。');
@@ -50,6 +51,9 @@ function tool(name, description, inputSchema, write = false) {
           throw new Error('当前连接不支持迁移历史记录。请将 DraftPins 扩展更新至 0.8.7 或更高版本并重新加载，核对 list_projects 的 groupMigration。');
         }
         if (args.groupId && !capabilities.groups) throw new Error('请先更新 DraftPins 扩展并刷新页面，再按分组操作。');
+        if (args.format && !capabilities.commentFormats?.includes(args.format)) {
+          throw new Error('当前扩展不支持指定批注格式。请更新扩展并刷新页面，或省略 format 使用纯文本。');
+        }
         if (args.color && !capabilities.commentColors?.includes(args.color)) {
           const minimum = args.color === 'yellow' ? '0.8.4' : '0.8.3';
           throw new Error(`请更新并重新加载 DraftPins 扩展至 ${minimum} 或更高版本，再设置标注颜色。`);
@@ -91,6 +95,7 @@ const comment = { ...page, number: z.number().int().positive().describe('页面�
 const offset = z.number().int().nonnegative().optional().describe('从上一次返回的 nextOffset 继续');
 const write = {
   version: z.number().int().positive().describe('读取到的页面版本号，版本变化时需重新确认'),
+  format: z.enum(['plain', 'markdown']).optional().describe('新消息默认纯文本，编辑时省略则沿用原格式。Markdown 支持标题、加粗、删除线、列表、引用、表格和行内代码。'),
   body: z.string().trim().max(10000).optional().describe('可只发图片。编辑时省略正文则保留原文'),
   images: z.array(z.string().max(4 * Math.ceil(5 * 1024 * 1024 / 3) + 23)).min(1).max(9).optional()
     .describe('追加图片，格式为 data:image/png;base64,…（也支持 jpeg、webp）。每张原图最多 5 MB，每条消息共 9 张')
@@ -99,7 +104,7 @@ const message = { ...comment, revision: z.number().int().nonnegative(),
   at: z.string().describe('get_comment 返回的消息原始时间 at') };
 const color = z.enum(['blue', 'green', 'yellow', 'orange', 'red', 'purple']).optional()
   .describe(`标注颜色。${priorityColors}省略时新建为蓝色，编辑保留原色。`);
-tool('list_projects', '列出分组和可用功能。groupManagement 表示可管理分组，groupMigration 表示可迁移未分组记录。scope 为 all 表示所有 DraftPins 页面，background 表示允许后台查看，tabs 表示支持开关标签页，interactions 表示可在 open_tab 新开的后台页交互。', {});
+tool('list_projects', '列出分组和可用功能。commentFormats 为可用批注正文格式。groupManagement 表示可管理分组，groupMigration 表示可迁移未分组记录。scope 为 all 表示所有 DraftPins 页面，background 表示允许后台查看，tabs 表示支持开关标签页，interactions 表示可在 open_tab 新开的后台页交互。', {});
 const groupName = z.string().trim().min(1).max(100);
 const role = z.enum(['document', 'page']).optional().describe('需求文档或原型页面。省略时保留本组现有角色，新加入默认 page。');
 const pages = z.array(z.union([

@@ -1,5 +1,8 @@
+import './markdown.js';
 import { attachmentKey } from './capture.js';
 
+export const { readable } = globalThis.prototypeNotesMarkdown;
+export const commentFormats = ['plain', 'markdown'];
 export const isMessage = item => typeof item.body === 'string';
 
 export function imageIds(records) {
@@ -64,12 +67,17 @@ export async function prepareImages({ images = [], keepImageIds }, current, extr
   return ids;
 }
 
+export function messageText(body, format = 'plain') {
+  if (!commentFormats.includes(format)) throw new Error('不支持该正文格式。');
+  return { body: body.trim(), ...(format === 'markdown' && { format }) };
+}
+
 export async function messageContent(message, current, extra) {
   const ids = await prepareImages(message, current, extra);
   let { body } = message;
-  if (body === undefined && message.images?.length) body = current?.body ?? '';
+  if (body === undefined && (message.images?.length || (current && message.format))) body = current?.body ?? '';
   if (typeof body !== 'string' || body.length > 10000 || !(body.trim() || ids.length)) {
     throw new Error('请输入批注或添加图片，文字最多 10000 字。');
   }
-  return { body: body.trim(), ...(ids.length && { imageIds: ids }) };
+  return { ...messageText(body, message.format ?? current?.format), ...(ids.length && { imageIds: ids }) };
 }

@@ -3,7 +3,7 @@ import { discussion, discussionKey, expandPage, storedPage } from './linked-thre
 import { attachmentKey } from './capture.js';
 import { allGroups, memoKey, migrateGroups } from './groups.js';
 import { stickyPlacement, validMemoEntry } from './memos.js';
-import { imageIds, isMessage } from './message-images.js';
+import { commentFormats, imageIds, isMessage } from './message-images.js';
 
 export function exportBackup({ registry: index = { projects: [], routes: [] }, ...records }) {
   const scopes = [
@@ -107,8 +107,14 @@ export function restoreBackup(backup) {
         for (const revision of [item, ...item.edits ?? []]) {
           check(Number.isFinite(Date.parse(revision.at)));
           if (revision.imageIds) check(Array.isArray(revision.imageIds) && revision.imageIds.length <= 9);
-          if (isMessage(revision)) check(revision.body.trim() || revision.imageIds?.length);
+          if (isMessage(revision)) {
+            check(revision.body.trim() || revision.imageIds?.length);
+            check(revision.format === undefined || commentFormats.includes(revision.format));
+          }
         }
+      }
+      for (const entry of [...thread.solutions ?? [], ...thread.resolutionHistory ?? []]) {
+        check(entry.format === undefined || commentFormats.includes(entry.format));
       }
       for (const image of imageIds(thread.records)) attachment(image, thread.id);
       if (!thread.positions) {

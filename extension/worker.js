@@ -11,7 +11,7 @@ import { memoIndex, runMemo } from './memos.js';
 import { runTool } from './agent-tools.js';
 import { describePosition, discussion, discussionKey, expandPage, linkThread,
   removePosition, storedPage, threadPages } from './linked-threads.js';
-import { imageIds, isMessage, messageContent } from './message-images.js';
+import { imageIds, isMessage, messageContent, readable } from './message-images.js';
 import { updateSolutions } from './solutions.js';
 import { attachmentKey, captureRegion, maxImageBytes } from './capture.js';
 
@@ -150,7 +150,7 @@ async function pendingLink(tabId, groupId, index) {
 
 function linkLabel(thread) {
   const first = thread.records.find(isMessage);
-  return { threadId: thread.id, number: thread.number, body: (first.edits?.at(-1) ?? first).body.slice(0, 120) || '［图片］' };
+  return { threadId: thread.id, number: thread.number, body: readable(first.edits?.at(-1) ?? first).slice(0, 120) || '［图片］' };
 }
 
 async function trackPage(index, url, title, groupId, tabId) {
@@ -433,6 +433,7 @@ async function dispatch(message, sender) {
     if (item === thread.records[0]) {
       // The initial anchor, version and timestamp also describe the original attachment.
       delete item.body;
+      delete item.format;
       delete item.imageIds;
       delete item.edits;
     } else {
@@ -575,7 +576,7 @@ async function recordMessage(page, message, index, tabId, agentId, extra = {}) {
       if (agentId && (first.edits?.at(-1) ?? first).agentId !== agentId) {
         throw new Error('只能修改自己写下、未经他人改写的首条批注。');
       }
-      const colorOnly = agentId && message.pinColor !== undefined && message.body === undefined && !message.images?.length;
+      const colorOnly = agentId && message.pinColor !== undefined && message.body === undefined && !message.format && !message.images?.length;
       if (!colorOnly) {
         const content = await messageContent(message, first.edits?.at(-1) ?? first, extra);
         (first.edits ??= []).push({ at, pageId: page.id, version: message.version, ...content, ...(agentId && { agentId }) });

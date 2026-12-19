@@ -167,6 +167,28 @@ Agent 用文档工具从指定的 PRD 提取链接。调用 `create_group` 时�
 
 同一页面可能开了多份，各自显示不同的表单或弹窗。`list_pages` 的 `tabIds` 列出可用实例；`inspect_page`、`list_targets` 和三种新建批注工具都可指定 `tabId`。指定后不会切换到同地址的其他页。未指定时优先前台，其次是唯一可用的后台页；`multiple` 时请明确指定。`closed` 表示页面未打开，`unavailable` 时先激活被浏览器暂停的标签页。查历史、回复和管理备忘录无需打开原型。
 
+### 用 Markdown 写批注
+
+当 `list_projects.commentFormats` 包含 `markdown`，且客户端的工具参数里有 `format` 时，三种新建批注工具、`reply_comment` 和 `update_comment` 都能指定排版。以下示例在已确认的分组和批注下回复：
+
+```js
+await client.callTool({
+  name: 'reply_comment',
+  arguments: {
+    groupId, pageId, number, version, format: 'markdown',
+    body: [
+      '每晚 **22:00** 预扣时，已超出默认推送时段 **08:00–20:00**。', '',
+      '- 若余额达到预警值或降至 0 元，不发送还是顺延至次日 **08:00**？',
+      '- 若顺延，期间业主已充值且不再满足通知条件，是否取消发送？'
+    ].join('\n')
+  }
+});
+```
+
+新消息省略 `format` 时按纯文本显示；编辑时省略则沿用原格式。可只改 `format`（`plain` 或 `markdown`），仍需传入原消息的 `at` 和最新 `revision`。列表和搜索返回可读摘要；编辑前从 `get_comment` 返回的 `messages` 取正文原文和格式。
+
+支持标题（1–3 级）、段落、加粗、删除线、列表、引用、表格及行内代码。[查看表格示例](../README.md#给长批注排版)。HTML 和外链图片语法按文字展示，附图仍使用 `images`。
+
 ### 按优先级标色
 
 例如：「审阅退款流程，按优先级标色。」未另行指定配色时，高用红色 `red`、中用黄色 `yellow`、低用绿色 `green`。也可指定蓝色 `blue`、橙色 `orange` 或紫色 `purple`。黄色需要扩展和 MCP 均为 0.8.4 或更新版本，已有橙色批注保留原色。

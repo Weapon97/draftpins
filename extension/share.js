@@ -9,7 +9,7 @@ globalThis.prototypeNotesSharing = (() => {
   const positions = thread => thread.positions ?? thread.records.filter(record => record.anchor);
   const origin = thread => positions(thread)[0];
   const isMessage = item => typeof item.body === 'string';
-  const excerpt = item => item.body || (item.imageIds?.length ? '［图片］' : '首条批注已删除');
+  const excerpt = item => globalThis.prototypeNotesMarkdown.readable(item) || (item.imageIds?.length ? '［图片］' : '首条批注已删除');
   const firstMessage = thread => thread.records.find(isMessage);
   const messagesOf = thread => thread.records.filter(isMessage);
   const latest = item => item.edits?.at(-1) ?? item;
@@ -58,7 +58,7 @@ globalThis.prototypeNotesSharing = (() => {
     const messages = entries.map(item => {
       const current = latest(item);
       return {
-        body: current.body,
+        body: current.body, format: current.format,
         imageIds: current.imageIds ?? [],
         meta: (current.agentId ? 'Agent · ' : '') + recordVersion(current, thread, owner.id) + '  ·  ' + (mode === 'current' ? imageTime(current.at) : clock(current.at)),
         quote: mode === 'thread' && item.quote && excerpt(quotedMessage(thread, item.quote) ?? { body: '引用的消息已删除' })
@@ -136,6 +136,112 @@ globalThis.prototypeNotesImage = async function ({ mode, title, number, color, l
     for (const line of wrap(value, font, inner - inset, limit)) {
       text(line, pad + inset, y + size, font, fill, inner - inset);
       y += lineHeight;
+    }
+  }
+
+  // Use the same parsed blocks in shared images, not the width or scroll
+  // position of the open editor. Wrap styled runs before painting each row.
+  function markdown(body) {
+    const { blocks, inline } = globalThis.prototypeNotesMarkdown;
+    function* words(text, width) {
+      // Do not start a line with punctuation or split a short signed amount.
+      const units = text.split(/([+−-]?[¥￥]?\d[\d,.]*(?:[ \t]*元)?)/);
+      let pending = '';
+      for (const [index, unit] of units.entries()) {
+        if (!unit) continue;
+        const chunks = index % 2 && measure.measureText(unit).width <= width
+          ? [{ segment: unit }] : segmenter.segment(unit);
+        for (const { segment } of chunks) {
+          if (pending && pending !== '\n' && /^[，。；：！？、）”」]/.test(segment)) {
+            pending += segment;
+          } else {
+            if (pending) yield pending;
+            pending = segment;
+          }
+        }
+      }
+      if (pending) yield pending;
+    }
+
+    function layout(value, width, size, bold = false, color = ink) {
+      const lines = [{ runs: [], width: 0 }];
+      let line = lines[0];
+      for (const { tag, text } of inline(value)) {
+        const font = (bold || tag === 'strong' ? '650 ' : '400 ') + size + 'px ' +
+          (tag === 'code' ? 'monospace' : family);
+        const fill = tag === 'strong' ? '#dc0032' : tag === 'code' ? '#137327' : color;
+        measure.font = font;
+        const units = tag === 'code' && measure.measureText(text).width <= width ? [text] : words(text, width);
+        for (const segment of units) {
+          const w = measure.measureText(segment).width;
+          if (segment === '\n' || line.width + w > width) {
+            line = { runs: [], width: 0 };
+            lines.push(line);
+            if (segment === '\n') continue;
+          }
+          const run = line.runs.at(-1);
+          if (run && run.tag === tag) {
+            run.value += segment;
+            run.width += w;
+          } else line.runs.push({ tag, value: segment, font, fill, width: w });
+          line.width += w;
+        }
+      }
+      const step = Math.round(size * 1.6);
+      return {
+        height: lines.length * step,
+        paint(left, top, align) {
+          for (const line of lines) {
+            const extra = width - line.width;
+            let x = left + (align === 'right' ? extra : align === 'center' ? extra / 2 : 0);
+            for (const run of line.runs) {
+              if (run.tag === 'code') box(x, top, run.width, size + 4, 3, '#f4f5f4');
+              text(run.value, x, top + size, run.font, run.fill, run.width);
+              if (run.tag === 'del') box(x, top + size * .65, run.width, 1, 0, run.fill);
+              x += run.width;
+            }
+            top += step;
+          }
+        }
+      };
+    }
+    for (const block of blocks(body)) {
+      if (block.rows) {
+        // Split wide tables into column groups rather than squeezing the text.
+        for (let start = 0; start < block.align.length; start += 3) {
+          const cellWidth = inner / Math.min(3, block.align.length - start);
+          block.rows.forEach((row, index) => {
+            const cells = row.slice(start, start + 3).map(v => layout(v, cellWidth - 18, 15, index === 0));
+            const height = Math.max(...cells.map(cell => cell.height)) + 14;
+            box(pad, y, inner, height + 1, 0, rule);
+            cells.forEach((cell, i) => {
+              const x = pad + cellWidth * i;
+              box(x + 1, y + 1, cellWidth - 2, height - 1, 0, index ? '#fff' : '#f7f7f8');
+              cell.paint(x + 9, y + 7, block.align[start + i]);
+            });
+            y += height;
+          });
+          y += 8;
+        }
+      } else if (block.items) {
+        block.items.forEach((item, i) => {
+          const marker = block.tag === 'ol' ? (block.start + i) + '.' : '•';
+          const inset = Math.max(18, marker.length * 10 + 5);
+          text(marker, pad, y + 16, '500 16px ' + family, ink, inset - 4);
+          const row = layout(item, inner - inset, 16);
+          row.paint(pad + inset, y);
+          y += row.height + 4;
+        });
+      } else {
+        const heading = block.tag.startsWith('h');
+        const quote = block.tag === 'blockquote';
+        const inset = quote ? 14 : 0;
+        const row = layout(block.text, inner - inset, heading ? 19 : 16, heading, quote ? muted : ink);
+        if (quote) box(pad, y, 3, row.height, 1, rule);
+        row.paint(pad + inset, y);
+        y += row.height;
+      }
+      y += 9;
     }
   }
 
@@ -290,7 +396,7 @@ globalThis.prototypeNotesImage = async function ({ mode, title, number, color, l
       draw.push(ctx => ctx.drawImage(image, 0, 0));
       return png(image.width, image.height, 1);
     }
-    if (mode === 'current' && !messages[0].imageIds.length) return annotatedImage(image, photo.bounds, messages[0]);
+    if (mode === 'current' && messages[0].format !== 'markdown' && !messages[0].imageIds.length) return annotatedImage(image, photo.bounds, messages[0]);
   }
 
   let y = 24;
@@ -329,7 +435,8 @@ globalThis.prototypeNotesImage = async function ({ mode, title, number, color, l
       box(pad, top, 3, y - top, 1, color);
       y += 6;
     }
-    if (message.body) paragraph(message.body, index ? 16 : 18, index ? 25 : 28, index ? 400 : 600, ink);
+    if (message.format === 'markdown') markdown(message.body);
+    else if (message.body) paragraph(message.body, index ? 16 : 18, index ? 25 : 28, index ? 400 : 600, ink);
     for (const id of message.imageIds) {
       if (y > 30000) throw new Error('对话太长，无法放进一张图片。');
       const reference = new Image();

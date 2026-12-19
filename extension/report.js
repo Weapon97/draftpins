@@ -7,6 +7,7 @@ globalThis.downloadNotesReport = async function (title, rows, loadThread) {
 
 // A self-contained document: only saved attachments and the current wording of each message.
 globalThis.prototypeNotesReport = async function (title, date, rows, loadThread) {
+  const { readable, render, style } = globalThis.prototypeNotesMarkdown;
   const states = { open: '未解决', partial: '部分解决', resolved: '已解决' };
   const escape = text => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
   const index = [], articles = [];
@@ -43,14 +44,14 @@ globalThis.prototypeNotesReport = async function (title, date, rows, loadThread)
       continue;
     }
     conversations.set(row.thread.id, id);
-    const preview = messages[0].body || '［图片］';
+    const preview = readable(messages[0]) || '［图片］';
     index.push(`<a href="#${id}">${badge}<span>${escape(preview.slice(0, 80))}</span></a>`);
-    articles.push(`<article id="${id}"><header>${badge}<span>${escape(place)}</span>
+    articles.push(`<article id="${id}"><header>${badge}<span class="pin-context"><strong>批注位置：</strong> ${escape(place)}</span>
       <strong class="${state}">${states[state]}</strong></header>`);
     for (const [i, message] of messages.entries()) {
       if (i) articles.push('<section>');
       if (message.quote) articles.push(`<blockquote>${escape(message.quote)}</blockquote>`);
-      if (message.body) articles.push(`<p>${escape(message.body)}</p>`);
+      if (message.body) articles.push(render(message).outerHTML);
       for (const imageId of message.imageIds) {
         articles.push(`<img alt="消息图片" src="${escape(await loadImage(imageId))}">`);
       }
@@ -60,7 +61,7 @@ globalThis.prototypeNotesReport = async function (title, date, rows, loadThread)
     }
     if (solutions.length) {
       articles.push('<section class="solutions"><strong>解决方案</strong>');
-      for (const solution of solutions) articles.push(`<p>${escape(solution.body)}</p>`);
+      for (const solution of solutions) articles.push(render(solution).outerHTML);
       articles.push('</section>');
     }
     articles.push('</article>');
@@ -94,18 +95,35 @@ article{background:white;padding:24px 28px;border:1px solid #e4e1db;border-radiu
 article:target{border-color:#99958f}
 header{margin-bottom:12px;color:#625f5b}
 header b{font-size:17px}
-header strong{margin-left:auto;flex:none;font-size:13px}
+header>strong{margin-left:auto;flex:none;font-size:13px}
 .open{color:#9b4a16}.partial{color:#7350a0}.resolved,.solutions strong{color:#176445}
 p,blockquote{margin:0;white-space:pre-wrap}
-article>p{font-size:18px;font-weight:600}
+article>.note{font-size:16px}
+article>.note,article>section{max-width:46em}
+article>blockquote{margin-bottom:12px}
+article .pin-context{white-space:pre-wrap}
+article .pin-context strong{font-size:inherit}
+article .note+small{margin-top:12px}
 img{display:block;max-width:100%;height:auto;margin-top:12px;border-radius:7px;border:1px solid #e7e4e0}
 figure{margin:16px 0 0}
 section{margin-top:18px;padding-top:16px;border-top:1px solid #ebe9e5}
 blockquote{padding-left:12px;margin-bottom:8px;border-left:3px solid #d6d2ce;color:#625f5b;font-size:14px}
 .solutions{border:0;border-radius:8px;padding:14px 18px;background:#edf6f0}
-.solutions p{margin-top:6px}
+.solutions>.note{margin-top:6px}
+${style}
 @media(max-width:760px),print{body{padding:18px}main{display:block;margin-top:20px}nav{display:none}article{padding:18px}}
-@media print{body{background:white}h2:not(:first-child){break-before:page}article,figure,section{break-inside:avoid}img{max-height:65vh;object-fit:contain}}
+@media print{
+  body{background:white}
+  main>div>h2:not(:first-child){break-before:page}
+  article,figure,section{break-inside:avoid}
+  .prose .table-wrap{overflow:visible}
+  .prose table{overflow:visible;table-layout:fixed}
+  .prose :is(th,td){min-width:0}
+  .prose table .right{white-space:normal}
+  thead{display:table-header-group}
+  header{break-after:avoid}
+  img{max-height:65vh;object-fit:contain}
+}
 </style></head><body>
 <h1>${escape(title)} · 评审单</h1>
 <small>共 ${pageCount ? pageCount + ' 个网址，' : ''}${conversations.size} 条批注　·　${escape(date)}　·　DraftPins</small>

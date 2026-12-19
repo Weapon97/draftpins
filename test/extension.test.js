@@ -216,9 +216,10 @@ async function workspace(t) {
     if (option) await press('选择复制方式');
     await press(option ?? '复制批注为图片');
     await show('图片已复制').catch(async error => {
-      const state = await ui(function () {
+      const state = await ui(async function () {
+        const permission = await navigator.permissions.query({ name: 'clipboard-write' });
         return [this.querySelector('.copy-result')?.textContent, this.querySelector('.ui').innerText,
-          document.hasFocus(), document.visibilityState];
+          document.hasFocus(), document.visibilityState, permission.state, navigator.userActivation.isActive];
       });
       assert.fail(error.message + ' ' + JSON.stringify(state));
     });
@@ -278,6 +279,116 @@ async function workspace(t) {
   return { page, browser, worker, base, popup, popupUrl, cdp, downloads, site, ui, until, press, show,
     showCard, copyPng, pinHasColor, chooseMarkers, hoverPin, expectAnnotatedPage, readStorage, quickEntry };
 }
+
+test('Markdown 批注：预览、浮卡、方案、备份和离线评审单共用原文', async t => {
+  const { page, browser, site, base, ui, press, until, show, showCard, quickEntry, readStorage, copyPng, downloads } = await workspace(t);
+  site.source = fixture('预付费设置', '<button id="balance">短信模版（只读）</button>');
+  await page.goto(base + '/settings');
+  await quickEntry();
+  await press('写批注');
+  await show('点一下要批注的位置');
+  await page.locator('#balance').click();
+  const shot = async (selector, name) => page.screenshot({
+    path: fileURLToPath(new URL('../test-results/markdown-' + name + '.png', import.meta.url)), scale: 'css',
+    clip: await ui(async function (s) {
+      // The ResizeObserver schedules positioning on the following frame.
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      return this.querySelector(s).getBoundingClientRect().toJSON();
+    }, selector)
+  });
+  await press('Markdown 排版', '.composer button');
+  await press('插入表格', '.composer button');
+  assert.match(await ui(function () { return this.querySelector('.composer textarea').value; }), /---:/);
+  const body = [
+    '### 短信里的「当前余额」取哪个值？', '',
+    '> {当前余额} 取仪表当前余额，透支时显示为负数（如 -25.00）。', '',
+    '假设某仪表当前存在以下账户数据：', '',
+    '| 余额类型 | 金额 |', '| --- | ---: |', '| 账面当前余额 | 10.00 元 |',
+    '| 待收款预扣金额 | 35.00 元 |', '| **可用余额** | **−25.00 元** |', '',
+    '预扣款只扣减可用余额，因此在正式冲抵前，可能出现**账面当前余额仍为正数，但可用余额已为负数**的情况。', '',
+    '**需要确认：** 余额预警及计划停表通知中的 `{当前余额}`，应统一采用哪种取值方式？', '',
+    '- **可用余额：** 显示 −25.00 元。', '- **账面当前余额：** 显示 10.00 元。'
+  ].join('\n');
+  await page.keyboard.insertText(body);
+  await shot('.composer', 'editor');
+  await press('预览', '.composer button');
+  assert.equal(await ui(function () { return this.querySelector('.format-preview td.right').textContent; }), '10.00 元');
+  await press('保存批注');
+  await until(() => ui(function () { return !!this.querySelector('.drawer .prose code'); }), '未显示格式化正文');
+  await shot('.drawer', 'drawer');
+  await press('关闭', '.drawer button');
+  await press('批注 1', '.pin');
+  await showCard(1);
+  await shot('.thread-card', 'card');
+  await press('展开全文');
+  await until(() => ui(function () {
+    return this.querySelector('.thread-card').offsetWidth === 760;
+  }), '未展开宽版正文');
+  await shot('.thread-card', 'expanded');
+  await press('收起全文');
+  await copyPng('markdown-share');
+  await page.setViewportSize({ width: 360, height: 720 });
+  await page.mouse.move(0, 0);
+  await until(() => ui(function () {
+    const card = this.querySelector('.thread-card');
+    const amount = card.querySelector('td .amount');
+    return card.clientWidth <= 336 && card.scrollWidth === card.clientWidth &&
+      card.getBoundingClientRect().bottom < this.querySelector('.launcher').getBoundingClientRect().top &&
+      amount.getClientRects().length === 1 && getComputedStyle(amount.parentElement).textAlign === 'right';
+  }), '窄屏批注溢出或金额未对齐');
+  await shot('.thread-card', 'narrow');
+  await page.setViewportSize({ width: 1120, height: 840 });
+  await until(() => ui(function () {
+    return this.querySelector('.thread-card').getBoundingClientRect().left > this.querySelector('.pin').getBoundingClientRect().right;
+  }), '浮卡未恢复到标记旁');
+  await press('编辑批注', '.thread-card button');
+  await page.keyboard.insertText('\n\n两者相差 **35.00 元**。');
+  await shot('.thread-card', 'edit');
+  await press('保存修改');
+  await until(() => ui(function () { return this.querySelector('.thread-card .prose p:last-child strong')?.textContent === '35.00 元'; }), '未沿用 Markdown 格式');
+  await press('Markdown 排版', '.thread-card .reply-form button');
+  await page.keyboard.insertText('**口径**尚未确定，保留 <img src=x> 字样。');
+  await press('发送', '.thread-card .reply-form button');
+  await press('设为解决方案', '.thread-card button');
+  await show('已采纳');
+  assert.equal(await ui(function () { return this.querySelector('.solutions .prose strong').textContent; }), '口径');
+  await press('＋ 添加解决方案', '.thread-card button');
+  await press('Markdown 排版', '.resolution-form button');
+  await page.keyboard.insertText('1. 保留 `{当前余额}` 变量。\n2. ~~删除变量~~');
+  await press('保存方案', '.resolution-form button');
+  await until(() => ui(function () { return !!this.querySelector('.solutions ol li del'); }), '未保存方案的排版');
+  const plain = '# 旧格式 **原样** | 单位';
+  await ui(function () { this.querySelector('.thread-card .reply-form textarea').focus(); });
+  await page.keyboard.insertText(plain);
+  await press('发送', '.thread-card .reply-form button');
+  await show(plain);
+  await press('关闭', '.thread-card button');
+  const backup = exportBackup(restoreBackup(exportBackup(await readStorage())));
+  const thread = backup.pages[0].threads[0];
+  assert.equal(thread.records[0].body, body);
+  assert.equal(thread.records[0].format, 'markdown');
+  assert.equal(thread.records[0].edits[0].format, 'markdown');
+  assert.equal(thread.solutions[0].format, 'markdown');
+  assert.equal(thread.solutions[1].format, 'markdown');
+  assert.equal(thread.records.at(-1).format, undefined);
+  await press('本页批注 1');
+  await press('导出评审单');
+  const file = await until(async () => (await readdir(downloads)).find(name => name.endsWith('.html')), '未导出评审单');
+  const report = await browser.newPage();
+  await report.setContent(await readFile(join(downloads, file), 'utf8'));
+  assert.equal(await report.locator('td.right strong').innerText(), '−25.00 元');
+  assert.equal(await report.locator('article .prose img').count(), 0);
+  assert.equal(await report.locator('article section > p.note').innerText(), plain);
+  assert.equal(await report.locator('.solutions .prose ol li del').innerText(), '删除变量');
+  assert.match(await report.locator('.solutions').innerText(), /<img src=x>/);
+  assert.doesNotMatch(await report.locator('nav').innerText(), /###|\*\*|---:/);
+  await report.locator('article > .prose').screenshot({ path: fileURLToPath(new URL('../test-results/markdown-report.png', import.meta.url)), scale: 'css' });
+  await report.emulateMedia({ media: 'print' });
+  await report.setViewportSize({ width: 780, height: 1100 });
+  await report.screenshot({ path: fileURLToPath(new URL('../test-results/markdown-print.png', import.meta.url)), scale: 'css' });
+  assert.equal(await report.locator('thead').evaluate(node => getComputedStyle(node).display), 'table-header-group');
+  assert.equal(await report.locator('.prose .table-wrap').evaluate(node => node.scrollWidth > node.clientWidth), false);
+});
 
 test('同网址两组：切换、版本复查、整组与选网址导出、移出后恢复', { timeout: 30000 }, async t => {
   const { page, browser, worker, base, popup, ui, show, press, until, downloads, readStorage, site } = await workspace(t);

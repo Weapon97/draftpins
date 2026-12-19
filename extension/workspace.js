@@ -4,6 +4,7 @@
 
   const { versionLabel, clock, shortTime, positions, origin, isMessage, excerpt, firstMessage, messagesOf, latest,
     placement, listLocation, solutionStatus, resultPath, quotedMessage, recordVersion, shareThread, downloadFile } = globalThis.prototypeNotesSharing;
+  const { render: renderMessage, readable } = globalThis.prototypeNotesMarkdown;
   const anchors = globalThis.prototypeNotesAnchors;
   const diff = globalThis.prototypeNotesDiff;
   const { address: pageAddress, show: showEntry } = globalThis.prototypeNotesEntry;
@@ -1032,6 +1033,7 @@
     if (version && (!panel || id !== threadId)) setIssue('');
     revealing = false;
     backToReview = panel && view === 'review';
+    card.classList.remove('expanded');
     view = floating ? 'card' : 'thread';
     threadId = id;
     timelineOpen = false;
@@ -1435,6 +1437,7 @@
     const savedIn = modalIdentity;
     const destination = kind === 'link' ? compose.link.threadId : threadId;
     const quote = kind === 'add' ? replyQuotes.get(destination) : undefined;
+    const format = form?.dataset.format;
     const controls = form ? [...form.querySelectorAll('button,textarea,input')] : [];
     for (const control of controls) control.disabled = true;
     try {
@@ -1455,7 +1458,7 @@
       const first = !page.id;
       const snapshot = first ? await getSource() : undefined;
       if (active !== generation) return;
-      const result = await send('record', { kind, body, anchor, threadId: destination, version, quote, ...snapshot,
+      const result = await send('record', { kind, body, format, anchor, threadId: destination, version, quote, ...snapshot,
         images, keepImageIds, image: image?.data, attachmentBounds: image?.bounds,
         ...(editing && { at: editing.at, revision: editing.edits?.length ?? 0 }) });
       if (active !== generation) return;
@@ -1476,6 +1479,7 @@
       }
       clearCompose();
       const floating = kind === 'link' || (kind === 'create' ? anchor.kind === 'area' : view === 'card');
+      if (threadId !== result.threadId) card.classList.remove('expanded');
       view = floating ? 'card' : 'thread';
       threadId = result.threadId;
       if (kind !== 'add') timelineOpen = false;
@@ -1486,7 +1490,7 @@
       render();
       if (kind === 'add') {
         const surface = floating ? card : drawer;
-        surface.querySelector('.conversation li:last-child').scrollIntoView({ block: 'nearest' });
+        surface.querySelector('.conversation > li:last-child').scrollIntoView({ block: 'nearest' });
         surface.querySelector('.reply-form textarea').focus({ preventScroll: true });
       }
     } catch (error) {
@@ -1805,7 +1809,7 @@
     if (pick || compose || (panel && ['card', 'thread'].includes(view) && threadId === thread.id)) return;
     hidePreview();
     previewPin = pin;
-    const text = thread.resolution && thread.solutions?.[0]?.body || excerpt(latest(firstMessage(thread)));
+    const text = excerpt(thread.resolution && thread.solutions?.[0] || latest(firstMessage(thread)));
     const body = el('div');
     body.append(el('span', 'pin-summary', text.replace(/\s+/g, ' ').trim()));
     if (linked(thread)) body.append(el('div', 'meta', '关联 ' + thread.locations.length + ' 个页面'));
@@ -1860,7 +1864,7 @@
     const item = button('', () => openThread(thread.id), 'thread');
     const text = el('span', 'thread-copy');
     const meta = el('span', 'meta thread-meta');
-    const displayed = historical ? { ...created, body: thread.records[0].body, imageIds: thread.records[0].imageIds, agentId: thread.records[0].agentId }
+    const displayed = historical ? { ...created, format: thread.records[0].format, body: thread.records[0].body, imageIds: thread.records[0].imageIds, agentId: thread.records[0].agentId }
       : latest(firstMessage(thread));
     const when = el('time', '', listTime(displayed.at, today));
     when.dateTime = displayed.at;
@@ -2054,13 +2058,13 @@
       for (const { row, terms, replies, snippet, copy, thread } of entries) {
         const direct = byNumber ? [thread.number, thread.previousNumber].includes(Number(byNumber[1])) : terms.some(value => value.includes(term));
         const reply = !direct && !byNumber && replies.find(record => excerpt(record).toLowerCase().includes(term));
-        const solution = term && !byNumber && solutionsOf(thread).find(item => item.body.toLowerCase().includes(term));
+        const solution = term && !byNumber && solutionsOf(thread).find(item => readable(item).toLowerCase().includes(term));
         row.hidden = (!direct && !reply && !solution) || !matchesFilters(thread);
         if (solution || (thread.solutions?.length && !reply)) {
           const entry = solution || thread.solutions.at(-1);
           const label = thread.solutions?.includes(entry)
             ? (thread.solutions.length > 1 ? thread.solutions.length + ' 条方案' : '解决方案') : '历史方案';
-          snippet.textContent = label + '：' + entry.body;
+          snippet.textContent = label + '：' + readable(entry);
           copy.append(snippet);
         } else if (reply) {
           snippet.textContent = '回复：' + excerpt(reply);
@@ -2100,7 +2104,7 @@
         const [first, ...replies] = messagesOf(thread).map(latest);
         const placed = placement(thread);
         const candidates = [[first, '批注', excerpt(first)],
-          ...solutionsOf(thread).map(item => [item, thread.solutions?.includes(item) ? '解决方案' : '历史方案', item.body]),
+          ...solutionsOf(thread).map(item => [item, thread.solutions?.includes(item) ? '解决方案' : '历史方案', readable(item)]),
           ...replies.reverse().map(record => [record, '回复', excerpt(record)]),
           [placed, '位置', placed.anchor.description], [placed, '位置', placed.anchor.layer?.title]];
         const match = byNumber ? [thread.number, thread.previousNumber].includes(Number(byNumber[1])) && candidates[0]
@@ -2243,6 +2247,67 @@
     else load();
   }
 
+  function formatEditor(form, body, actions, format = 'plain') {
+    const bar = el('div', 'format-tools');
+    const preview = el('div', 'format-preview');
+    const toggle = button('Aa', () => {
+      form.dataset.format = form.dataset.format === 'markdown' ? 'plain' : 'markdown';
+      refresh(false);
+      body.dispatchEvent(new Event('input'));
+      body.focus({ preventScroll: true });
+    }, 'icon-button format-button');
+    toggle.title = 'Markdown 排版';
+    toggle.setAttribute('aria-label', toggle.title);
+    actions.prepend(toggle);
+
+    function insert(before, after, sample) {
+      const { selectionEnd: end, value } = body;
+      const start = before ? body.selectionStart : end;
+      const selected = value.slice(start, end) || sample;
+      const prefix = !after && start && value[start - 1] !== '\n' ? '\n' : '';
+      const suffix = !after && end < value.length && value[end] !== '\n' ? '\n' : '';
+      const text = prefix + before + selected + after + suffix;
+      if (value.length - (end - start) + text.length > body.maxLength) return setIssue('文字最多 10000 字。');
+      body.setRangeText(text, start, end, 'end');
+      const from = start + prefix.length + before.length;
+      body.focus({ preventScroll: true });
+      body.setSelectionRange(from, from + selected.length);
+      body.dispatchEvent(new Event('input'));
+    }
+    for (const [label, title, before, after, sample] of [
+      ['H', '标题', '### ', '', '标题'], ['B', '加粗', '**', '**', '重点'],
+      ['「」', '引用', '> ', '', '原文'], ['•', '列表', '- ', '', '事项'],
+      ['1.', '有序列表', '1. ', '', '事项'], ['<>', '行内代码', '`', '`', '变量'],
+      ['S', '删除线', '~~', '~~', '原文'], ['表格', '插入表格', '', '', '| 项目 | 数值 |\n| --- | ---: |\n| 内容 | 0 |']
+    ]) {
+      const tool = button(label, () => insert(before, after, sample), 'format-tool');
+      tool.title = title;
+      tool.setAttribute('aria-label', title);
+      bar.append(tool);
+    }
+    const switchView = button('预览', () => {
+      refresh(preview.hidden);
+      if (preview.hidden) body.focus({ preventScroll: true });
+    }, 'format-tool format-switch');
+    bar.append(switchView);
+    body.before(bar, preview);
+    form.dataset.format = format;
+
+    function refresh(show) {
+      const enabled = form.dataset.format === 'markdown';
+      toggle.setAttribute('aria-pressed', String(enabled));
+      bar.hidden = !enabled;
+      body.hidden = show;
+      preview.hidden = !show;
+      for (const tool of bar.children) tool.hidden = show && tool !== switchView;
+      switchView.textContent = show ? '编辑' : '预览';
+      preview.replaceChildren();
+      if (show) preview.append(renderMessage({ body: body.value.trim() || '暂无正文', format: 'markdown' }));
+      schedule();
+    }
+    refresh(false);
+  }
+
   function imageEditor(form, body, submit, actions, { replyTo, current, memo } = {}) {
     const showIssue = memo?.showIssue ?? setIssue;
     const picker = el('input');
@@ -2261,6 +2326,7 @@
     const draft = memo?.draft ?? replyDrafts.get(replyTo) ?? { body: body.value, images: (current?.imageIds ?? []).map(id => ({ id })) };
     body.value = draft.body;
     const images = draft.images;
+    if (!memo) formatEditor(form, body, actions, draft.format ?? current?.format);
     function update() {
       draft.body = body.value;
       if (memo) {
@@ -2268,12 +2334,13 @@
         memo.change();
         return;
       }
+      draft.format = form.dataset.format;
       if (replyTo) {
         if (draft.body || images.length) replyDrafts.set(replyTo, draft);
         else replyDrafts.delete(replyTo);
       }
       const original = current?.imageIds ?? [];
-      const unchanged = current && body.value.trim() === current.body &&
+      const unchanged = current && (current.format ?? 'plain') === draft.format && body.value.trim() === current.body &&
         images.length === original.length && images.every((item, i) => item.id === original[i]);
       submit.disabled = !version || (!images.length && !body.value.trim()) || unchanged;
       add.disabled = !version || images.length >= 9;
@@ -2432,6 +2499,13 @@
 
   function positionFloating(surface, rect, pin) {
     const gap = 12;
+    if (surface === card) {
+      // Leave room for the default bottom toolbar when the card can't sit beside it.
+      const bar = launcher.getBoundingClientRect();
+      const stacked = !launcher.hidden && !launcher.classList.contains('moved') &&
+        Math.max(bar.left, innerWidth - bar.right) < surface.offsetWidth + 2 * gap;
+      surface.style.setProperty('--available-height', stacked ? Math.max(180, bar.top - 2 * gap) + 'px' : '100dvh');
+    }
     const w = surface.offsetWidth, h = surface.offsetHeight;
     const bounds = [rect];
     let badge;
@@ -2767,12 +2841,13 @@
       body.setAttribute('aria-label', '解决方案');
       body.required = true;
       body.maxLength = 10000;
-      body.value = solutionDrafts.get(thread.id) ?? '';
+      const draft = solutionDrafts.get(thread.id);
+      body.value = draft?.body ?? '';
       const save = el('button', 'action primary', '保存方案');
       save.type = 'submit';
       save.disabled = !body.value.trim();
       body.addEventListener('input', () => {
-        solutionDrafts.set(thread.id, body.value);
+        solutionDrafts.set(thread.id, { body: body.value, format: form.dataset.format });
         save.disabled = !body.value.trim();
       });
       const cancel = button('取消', () => {
@@ -2784,9 +2859,10 @@
       const actions = el('div', 'actions');
       actions.append(cancel, save);
       form.append(el('strong', '', '添加解决方案'), body, actions);
+      formatEditor(form, body, actions, draft?.format);
       form.addEventListener('submit', event => {
         event.preventDefault();
-        if (!save.disabled) changeResolution(thread, save, 'add', { body: body.value });
+        if (!save.disabled) changeResolution(thread, save, 'add', { body: body.value, format: form.dataset.format });
       });
       surface.querySelector('.reply-form').replaceWith(form);
       body.focus({ preventScroll: true });
@@ -2836,7 +2912,7 @@
           withdraw.disabled = !version;
           line.append(withdraw);
         }
-        entry.append(el('p', 'note', solution.body), line);
+        entry.append(renderMessage(solution), line);
         list.append(entry);
       }
       block.append(list);
@@ -2854,7 +2930,7 @@
       history.append(el('summary', '', '解决记录 · ' + resolutionHistory.length));
       for (const entry of [...resolutionHistory].reverse()) {
         history.append(stamp(entry, entry.withdrawn ? '已添加 · ' : '全部解决 · '));
-        if (entry.body) history.append(el('p', 'note', entry.body));
+        if (entry.body) history.append(renderMessage(entry));
         history.append(entry.withdrawn ? stamp(entry.withdrawn, '撤销方案 · ') : stamp(entry.reopened, '重新打开 · '));
       }
       history.addEventListener('toggle', () => schedule());
@@ -2930,7 +3006,13 @@
           row.append(jump);
         } else row.append(el('span', 'quote-text', '引用的消息已删除'));
       }
-      const body = el('p', 'note', latest(item).body);
+      if (item === entries[0] && latest(item).format === 'markdown' && view === 'card') {
+        const anchor = placement(thread).anchor;
+        const context = el('div', 'pin-context');
+        context.append(el('strong', '', '批注位置：'), listLocation(anchor));
+        row.append(context);
+      }
+      const body = renderMessage(latest(item));
       messageNodes.set(latest(item), body);
       row.append(body);
       appendImages(row, thread, latest(item));
@@ -2964,7 +3046,7 @@
         const history = el('details', 'edit-history');
         history.append(el('summary', '', '已编辑 · 查看修改记录'));
         for (const revision of [item, ...item.edits]) {
-          const previous = el('p', 'note', revision.body);
+          const previous = renderMessage(revision);
           if (revision !== latest(item)) messageNodes.set(revision, previous);
           const revisionMeta = metadata(revision, thread);
           if (revision.agentId) revisionMeta.prepend(el('span', 'agent-label', 'Agent'));
@@ -3090,7 +3172,20 @@
     if (version && placement(thread).anchor.kind === 'area') {
       tools.append(iconButton('调整范围', areaPath, () => adjustArea(thread)));
     }
-    tools.append(copyImageButton(thread), editButton(thread),
+    const expand = iconButton('展开全文', 'M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5', () => {
+      card.classList.toggle('expanded');
+      updateExpand();
+      schedule();
+    });
+    expand.classList.add('expand-card');
+    function updateExpand() {
+      const expanded = card.classList.contains('expanded');
+      expand.title = expanded ? '收起全文' : '展开全文';
+      expand.setAttribute('aria-label', expand.title);
+      expand.setAttribute('aria-expanded', String(expanded));
+    }
+    updateExpand();
+    tools.append(copyImageButton(thread), editButton(thread), expand,
       iconButton('在侧栏打开', 'M3 5h18v14H3zM15 5v14', () => openThread(thread.id)),
       closeButton(closeDrawer));
     const title = el('strong', '', '批注');
@@ -3191,6 +3286,10 @@
     const targetName = el('h2', '', listLocation(current.anchor, matches.get(thread.id)?.node));
     targetName.title = current.anchor.description;
     name.append(el('div', 'meta', '批注位置'), targetName);
+    if (latest(firstMessage(thread)).format === 'markdown') {
+      target.classList.add('formatted-target');
+      targetName.classList.add('pin-quote');
+    }
     identity.append(badge, name);
     const label = el('div', 'meta uncertain');
     rowStatus.set(thread.id, { label, group: label });

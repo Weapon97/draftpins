@@ -2,7 +2,7 @@ import { canManageGroups, groupTools, manageGroup } from './group-management.js'
 import { inGroup, selectedGroup, tabGroupKey } from './groups.js';
 import { hasUserPinColor, pageUrl, pinColors, prototypeAt, sitePattern } from './model.js';
 import { memoIndex, memoScopes, memoTools, runMemo } from './memos.js';
-import { isMessage } from './message-images.js';
+import { commentFormats, isMessage, readable } from './message-images.js';
 import { captureInspection, captureRegion, waitForCaptureSlot } from './capture.js';
 import { openTab, closeTab, requireAgentTab, withVisibleTab } from './agent-tabs.js';
 
@@ -21,10 +21,10 @@ function summary(page, thread, full = false) {
   const messages = thread.records.filter(isMessage);
   const first = latest(messages[0]);
   const solutions = thread.solutions ?? [];
-  const text = value => full ? value : value.slice(0, 300);
+  const solutionText = item => full ? item.body : readable(item);
   // Keep the original closed-thread field for clients that read a single conclusion.
   const resolution = thread.resolution && {
-    ...thread.resolution, body: text(solutions.map(item => item.body).join('\n')),
+    ...thread.resolution, body: solutions.map(solutionText).join('\n').slice(0, full ? undefined : 300),
     ...(solutions.length === 1 && { reply: solutions[0].reply })
   };
   return {
@@ -32,10 +32,14 @@ function summary(page, thread, full = false) {
     color: thread.pinColor ?? pinColors[0].id,
     locations: thread.locations,
     location: (anchor.description || anchor.exact || '框选区域').slice(0, 180), dialog: anchor.layer?.title,
-    body: first.body.slice(0, 300), imageCount: first.imageIds?.length ?? 0, author: author(first), writtenIn: first.version,
+    body: readable(first).slice(0, 300), imageCount: first.imageIds?.length ?? 0, author: author(first), writtenIn: first.version,
     resolved: Boolean(thread.resolution),
     status: thread.resolution ? 'resolved' : solutions.length ? 'partial' : 'open',
-    resolution, solutions: solutions.map(item => ({ ...item, body: text(item.body) })),
+    resolution, solutions: solutions.map(item => {
+      if (full) return item;
+      const { format, ...rest } = item;
+      return { ...rest, body: readable(item).slice(0, 300) };
+    }),
     replies: messages.length - 1, hasScreenshot: Boolean(thread.attachmentId)
   };
 }
@@ -61,7 +65,7 @@ function conversation(page, thread, offset) {
     reviews, nextOffset: result.nextOffset, messages: result.items.map(item => {
     const current = latest(item);
     return { at: item.at, pageId: current.pageId, revision: item.edits?.length ?? 0, updatedAt: current.at, version: current.version,
-      author: author(current), body: current.body, imageCount: current.imageIds?.length ?? 0, quote: item.quote };
+      author: author(current), body: current.body, format: current.format ?? 'plain', imageCount: current.imageIds?.length ?? 0, quote: item.quote };
   }) };
 }
 
@@ -207,7 +211,7 @@ export async function runTool(grant, name, args, index, services) {
     return { projects: projects.map(({ id, name }) => ({ id, name })), groups: true,
       groupManagement: canManageGroups(grant), groupMigration: canManageGroups(grant),
       memos: grant.memos ?? 'off', deleteOwnMemos: grant.deleteOwnMemos === true,
-      deleteOwnComments: Boolean(grant.write && grant.agentId), commentColors: pinColors.map(item => item.id),
+      deleteOwnComments: Boolean(grant.write && grant.agentId), commentFormats, commentColors: pinColors.map(item => item.id),
       scope: grant.all ? 'all' : grant.pageId ? 'page' : 'project', write: grant.write,
       background: grant.background === true, tabs: true, interactions: Boolean(grant.live && grant.background && grant.write),
       screenshots: grant.photos, messageImages: grant.images === true, live: grant.live === true };
@@ -280,9 +284,9 @@ export async function runTool(grant, name, args, index, services) {
         const row = visible(summary(page, thread));
         if (query) {
           const hit = [...(thread.solutions ?? []), ...thread.records.map(latest), ...(thread.resolutionHistory ?? [])]
-            .find(item => item?.body?.toLowerCase().includes(query));
+            .find(item => item?.body && readable(item).toLowerCase().includes(query));
           if (!hit && !row.location.toLowerCase().includes(query) && query !== '#' + thread.number && !(thread.previousNumber && query === '#' + thread.previousNumber)) continue;
-          if (hit) row.match = hit.body.slice(0, 300);
+          if (hit) row.match = readable(hit).slice(0, 300);
         }
         seen.add(thread.id);
         rows.push(row);
@@ -347,7 +351,7 @@ export async function runTool(grant, name, args, index, services) {
     return { pageId: page.id, number: thread.number, deleted: true };
   }
   const { images, color, ...targetArgs } = args;
-  const message = { version, body: args.body, images, threadId: thread?.id };
+  const message = { version, body: args.body, format: args.format, images, threadId: thread?.id };
   if (creating) {
     // Wait before resolving the target so a quota delay cannot leave a stale
     // selection or keep a background tab in front of the user.

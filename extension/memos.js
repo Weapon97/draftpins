@@ -2,7 +2,7 @@ import { personalProject, sitePattern } from './model.js';
 import { inGroup, memoKey } from './groups.js';
 import { threadPages } from './linked-threads.js';
 import { attachmentKey } from './capture.js';
-import { imageIds, isMessage, prepareImages } from './message-images.js';
+import { imageIds, isMessage, prepareImages, readable } from './message-images.js';
 
 export const memoTools = ['list_memos', 'get_memo', 'get_memo_image', 'create_memo', 'update_memo', 'delete_memo'];
 
@@ -109,7 +109,7 @@ export async function runMemo(index, route, name, args, { readImage, grant, tabI
       for (const thread of page.threads) {
         if (options.has(thread.id)) continue;
         const first = thread.records.find(isMessage);
-        const text = (first.edits?.at(-1) ?? first).body.slice(0, 80) || '图片';
+        const text = readable(first.edits?.at(-1) ?? first).slice(0, 80) || '图片';
         options.set(thread.id, { threadId: thread.id, number: thread.number, pageId: page.id, title: page.title, text });
       }
     }

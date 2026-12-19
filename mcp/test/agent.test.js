@@ -358,12 +358,21 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
   }), [2, 2, '还没发的回复']);
   await shot('agent-thread', page);
   assert.equal((await read('get_comment', ref)).resolved, false);
-  await ui(function () { this.querySelector('.thread-card li:last-child .adopt').click(); });
+  // A DOM click starts a worker write. Read through MCP only after the card
+  // reflects the saved state; the two requests use different transports.
+  const changeSolution = selector => ui(async function (selector) {
+    const control = this.querySelector('.thread-card ' + selector);
+    control.click();
+    const until = performance.now() + 3000;
+    while (control.isConnected && performance.now() < until) await new Promise(requestAnimationFrame);
+    if (control.isConnected) throw new Error(this.querySelector('.thread-card').innerText);
+  }, selector);
+  await changeSolution('.conversation > li:last-child .adopt');
   const partial = await read('get_comment', ref);
   assert.equal(partial.status, 'partial');
   assert.equal(partial.resolved, false);
   assert.equal(partial.solutions[0].reply.at, partial.messages.at(-1).at);
-  await ui(function () { this.querySelector('.thread-card .finish').click(); });
+  await changeSolution('.finish');
   const resolved = await read('get_comment', ref);
   assert.ok(resolved.resolved);
   assert.equal(resolved.status, 'resolved');
@@ -371,7 +380,7 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
   assert.equal(resolved.resolution.version, version);
   assert.equal(resolved.resolution.reply.at, resolved.messages.at(-1).at);
   assert.equal((await read('list_comments', { pageId })).items[0].resolved, true);
-  await ui(function () { this.querySelector('.thread-card .reopen').click(); });
+  await changeSolution('.reopen');
   const reopened = await read('get_comment', ref);
   assert.equal(reopened.resolved, false);
   assert.equal(reopened.resolutionHistory[0].reopened.version, version);
@@ -488,7 +497,19 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
   const observed = { pageId, version, viewId: view.viewId, body: '请确认状态。' };
   const quote = { ...observed, textId: text.textId, exact: '已结算' };
   await denied('create_text_comment', { ...quote, exact: '不存在' }, /原文/);
-  const textPin = await read('create_text_comment', { ...quote, color: 'orange' });
+  assert.deepEqual((await read('list_projects')).commentFormats, ['plain', 'markdown']);
+  const textPin = await read('create_text_comment', { ...quote, color: 'orange', format: 'markdown',
+    body: '### 确认状态\n\n**已结算**可以退款吗？' });
+  const formatted = { pageId, number: textPin.number };
+  const [written] = (await read('get_comment', formatted)).messages;
+  assert.equal(written.format, 'markdown');
+  assert.match(written.body, /\*\*已结算\*\*/);
+  assert.equal(textPin.body, '确认状态\n已结算可以退款吗？');
+  await read('update_comment', { ...formatted, version, at: written.at, revision: 0, body: '确认**退款**条件' });
+  await read('reply_comment', { ...formatted, version, format: 'markdown', body: '以 `到账时间` 为准' });
+  assert.deepEqual((await read('get_comment', formatted)).messages.map(m => m.format), ['markdown', 'markdown']);
+  const hit = (await read('search_comments', { pageId, query: '确认退款条件' })).items;
+  assert.equal(hit.find(row => row.number === textPin.number).match, '确认退款条件');
   assert.equal(textPin.location, '已结算');
   assert.equal(textPin.color, 'orange');
   const box = { ...observed, ...refund.rect, body: '确认退款按钮组的间距。' };
@@ -576,6 +597,9 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
     const task = this.querySelector('.sticky .memo-body input');
     if (!task?.checked || !task.getClientRects().length) throw new Error('Agent 修改未显示在页面便签上');
     task.click();
+    // The checkbox is restored until update_memo commits and replaces the sticky.
+    while (task.isConnected && performance.now() < until) await new Promise(requestAnimationFrame);
+    if (!this.querySelector('.sticky .memo-body input:not(:checked)')) throw new Error('便签修改未保存');
   });
   const userMemo = await read('get_memo', memo);
   assert.equal(userMemo.author, 'user');
@@ -770,9 +794,9 @@ async function getUI(browser, page) {
   const { root } = await cdp.send('DOM.getDocument', { depth: 2, pierce: true });
   const shadow = root.children.find(el => el.nodeName === 'HTML').children.find(el => el.shadowRoots?.length).shadowRoots[0];
   const { object } = await cdp.send('DOM.resolveNode', { nodeId: shadow.nodeId });
-  return async function ui(fn) {
+  return async function ui(fn, arg) {
     const result = await cdp.send('Runtime.callFunctionOn', { objectId: object.objectId,
-      functionDeclaration: String(fn), returnByValue: true, awaitPromise: true });
+      functionDeclaration: String(fn), arguments: [{ value: arg }], returnByValue: true, awaitPromise: true });
     if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception.description);
     return result.result.value;
   };

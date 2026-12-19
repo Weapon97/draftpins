@@ -150,11 +150,7 @@ globalThis.prototypeNotesMemos = function ({
       }
       const text = todo?.[2] ?? heading?.[2] ?? line.replace(/^[-*] /, '• ');
       const span = el('span');
-      for (const part of text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g)) {
-        if (part.startsWith('**') && part.endsWith('**') && part.length > 4) span.append(el('strong', '', part.slice(2, -2)));
-        else if (part.startsWith('`') && part.endsWith('`') && part.length > 2) span.append(el('code', '', part.slice(1, -1)));
-        else span.append(part);
-      }
+      globalThis.prototypeNotesMarkdown.appendInline(span, text);
       row.append(span);
       section.append(row);
     });
