@@ -6,6 +6,8 @@
 
 优先复用用户指定的标签页。仅按用户要求打开原型链接：保留查询参数和路由片段，去重后用 `open_tab`。有 `tabDiagnostics` 且参数可用时，传 `list_pages({groupId, tabId, waitMs: 3000})`，看 `tabStatus.state` 是否为 `ready`。未就绪时按 `reason` 和 `retryable` 判断，不反复开副本。旧版只用实际可用的参数，核实页面、标签页和版本后再继续。没有匹配的已加入页面不代表可以自动加组。
 
+如果目标页为 `unavailable`，先询问用户是否允许重新加载旧页。确认 `list_projects.resumeDiscarded` 为真且 `open_tab` 支持该参数后，才用 `open_tab({groupId, url, resumeDiscarded: true})`。返回 `reused: true` 时，等原页就绪后读取或批注，不能自动操作或关闭。无法唤醒时请用户激活原页，不反复打开副本。
+
 ## 按证据选落位
 
 - **具体控件**：用 `find_element` 结合文字和业务上下文。先看实际列名，再查例如 `{"query":"编辑","where":{"row":{"房间号":"102"},"column":"操作"}}`。这里的行是列名与值的对象，条件精确匹配。确认控件状态及所属弹窗，用最新的 `targetId` 调 `create_comment`。没有该查找工具时，从 `inspect_page` 或 `list_targets` 中核对。无唯一标识时不要靠行号猜。

@@ -207,14 +207,14 @@ export async function runTool(grant, name, args, index, services) {
     (!selected || inGroup(route, selected)) && (grant.all || (grant.pageId
       ? route.id === grant.pageId && route.url === grant.url : inGroup(route, grant.projectId))));
   if (name === 'open_tab') {
-    if (selected) {
-      const url = pageUrl(args.url, true);
-      if (!routes.some(route => route.url === url)) {
-        throw new Error('该网址不在指定分组，请先核对网址和分组。');
-      }
+    const url = pageUrl(args.url, true);
+    const route = routes.find(route => route.url === url);
+    if (selected && !route) throw new Error('该网址不在指定分组，请先核对网址和分组。');
+    if (args.resumeDiscarded && (!args.groupId || !grant.live || !grant.background || !grant.write)) {
+      throw new Error('唤醒已卸载的页面需要指定 groupId，并允许后台交互。');
     }
-    const { tabId } = await openTab(grant, args.url, selected);
-    return { tabId, tabStatus: await tabStatus(grant, tabId, selected, routes) };
+    const opened = await openTab(grant, args.url, selected, args.resumeDiscarded ? route : undefined);
+    return { ...opened, tabStatus: await tabStatus(grant, opened.tabId, selected, routes) };
   }
   if (name === 'list_projects') {
     const ids = new Set(routes.flatMap(route => route.groupIds));
@@ -224,7 +224,8 @@ export async function runTool(grant, name, args, index, services) {
       memos: grant.memos ?? 'off', deleteOwnMemos: grant.deleteOwnMemos === true,
       deleteOwnComments: Boolean(grant.write && grant.agentId), commentFormats, commentColors: pinColors.map(item => item.id),
       scope: grant.all ? 'all' : grant.pageId ? 'page' : 'project', write: grant.write,
-      fullText: grant.live === true, tabDiagnostics: true,
+      fullText: grant.live === true, tabDiagnostics: true, extensionVersion: chrome.runtime.getManifest().version,
+      resumeDiscarded: Boolean(grant.live && grant.background && grant.write),
       background: grant.background === true, tabs: true, interactions: Boolean(grant.live && grant.background && grant.write),
       screenshots: grant.photos, messageImages: grant.images === true, live: grant.live === true };
   }

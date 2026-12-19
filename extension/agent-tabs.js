@@ -1,5 +1,5 @@
 import { selectedGroup, tabGroupKey } from './groups.js';
-import { pageUrl, webAddress } from './model.js';
+import { pageUrl, sitePattern, webAddress } from './model.js';
 
 // A tab ID is only unique for this browser session. Keep ownership across
 // worker restarts, but never across browser restarts or a new Agent identity.
@@ -13,23 +13,28 @@ function recent(id) {
 }
 
 export function watchAgentTabs(enqueue) {
-  function forget(id, reason, state) {
+  function forget(id, reason, state, isWindowClosing) {
+    const at = Date.now();
     return enqueue(async () => {
       const key = tabKey(id);
       const owner = (await chrome.storage.session.get(key))[key];
+      const prior = recent(id);
+      const openedAt = (owner ?? prior)?.openedAt;
+      const event = { reason, state, isWindowClosing,
+        elapsedMs: openedAt === undefined ? undefined : Math.max(0, at - openedAt) };
       if (!owner) {
         // A tab can be removed after the user took over. Keep the last
         // confirmed lifecycle event without restoring management rights.
-        const prior = recent(id);
-        if (prior && state) Object.assign(prior, { reason, state });
+        if (prior && state) Object.assign(prior, event);
         return;
       }
       await chrome.storage.session.remove(key);
-      released.set(id, { ...owner, reason, state, until: Date.now() + 300000 });
+      released.set(id, { ...owner, ...event, until: at + 300000 });
       for (const key of released.keys()) if (!recent(key)) released.delete(key);
     });
   }
-  chrome.tabs.onRemoved.addListener(id => forget(id, '标签页已关闭。', 'closed'));
+  chrome.tabs.onRemoved.addListener((id, { isWindowClosing }) =>
+    forget(id, isWindowClosing ? '标签页随窗口关闭。' : '标签页已关闭。', 'closed', isWindowClosing));
   chrome.tabs.onReplaced.addListener((_added, removed) =>
     forget(removed, '原标签页已被浏览器替换，请用 list_pages 重新核对。', 'replaced'));
   // Once the user takes over, putting the tab back in the background does
@@ -75,13 +80,36 @@ export async function withVisibleTab(tab, capture) {
   }
 }
 
-export async function openTab(grant, url, groupId) {
+// Resuming is an explicit alternative to creating a managed copy. Never
+// change the user's group selection, take ownership or reload a live page.
+async function resumeTab(windowId, route, groupId) {
+  const tabs = await chrome.tabs.query({ windowId, url: sitePattern(route.url) });
+  const matches = tabs.filter(tab => !tab.incognito && pageUrl(tab.url, true) === route.url);
+  const keys = await chrome.storage.session.get(matches.map(tab => tabGroupKey(tab.id)));
+  const candidates = matches.filter(tab => selectedGroup(route, keys[tabGroupKey(tab.id)]) === groupId);
+  if (candidates.length !== 1) throw new Error('当前窗口没有唯一的同组标签页，请用 list_pages 核对。');
+  const [candidate] = candidates;
+  const id = candidate.id;
+  const session = await chrome.storage.session.get([tabKey(id), tabGroupKey(id)]);
+  const tab = await chrome.tabs.get(id).catch(() => null);
+  if (!tab || tab.windowId !== windowId || tab.url !== candidate.url || tab.incognito || tab.pendingUrl ||
+      tab.active || tab.pinned || !tab.discarded || session[tabKey(id)] ||
+      selectedGroup(route, session[tabGroupKey(id)]) !== groupId) {
+    throw new Error('只能唤醒当前组中未固定、已卸载的用户后台页，请用 list_pages 重新核对。');
+  }
+  await chrome.tabs.reload(id);
+  return { tabId: id, reused: true };
+}
+
+export async function openTab(grant, url, groupId, resumeRoute) {
   const address = typeof url === 'string' && /^https?:\/\//i.test(url) && webAddress(url);
   if (!address) throw new Error('请提供不含账号或密码的完整 HTTP 或 HTTPS 链接。');
   const window = await chrome.windows.getLastFocused({ windowTypes: ['normal'] });
   if (window.incognito) throw new Error('请先打开普通浏览器窗口。');
+  if (resumeRoute) return resumeTab(window.id, resumeRoute, groupId);
+  const openedAt = Date.now();
   const tab = await chrome.tabs.create({ windowId: window.id, url: address.href, active: false });
-  const owner = { agentId: grant.agentId, groupId };
+  const owner = { agentId: grant.agentId, groupId, openedAt };
   if (tab.active || tab.pinned) {
     released.set(tab.id, { ...owner, reason: '新标签页已激活或固定，未取得管理权。', until: Date.now() + 300000 });
   } else {
@@ -132,7 +160,8 @@ export async function tabStatus(grant, tabId, groupId, routes) {
   const managed = Boolean(owned && tab && !tab.active && !tab.pinned && owner.groupId === groupId);
   const status = { managed, active: Boolean(tab?.active) };
   if (!tab) {
-    if (history?.state) return { ...status, state: history.state, reason: history.reason, retryable: false };
+    if (history?.state) return { ...status, state: history.state, reason: history.reason, retryable: false,
+      elapsedMs: history.elapsedMs, isWindowClosing: history.isWindowClosing };
     return { ...status, state: 'lookup_failed', retryable: true,
       reason: '暂时无法查询标签页，请用同一 tabId 重试 list_pages，勿重复打开。' };
   }

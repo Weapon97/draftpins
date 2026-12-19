@@ -3,10 +3,49 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { tabStatus, watchAgentTabs } from '../extension/agent-tabs.js';
+import { runTool } from '../extension/agent-tools.js';
+
+test('仅按授权唤醒同组唯一已卸载的旧页，不接管、不新建、不重载冻结页', async t => {
+  const url = 'https://example.test/docs/抄表.html';
+  const route = { id: 'page', url: new URL(url).href, groupIds: ['a', 'b'] };
+  const index = { projects: [{ id: 'a' }, { id: 'b' }], routes: [route] };
+  const grant = { all: true, agentId: 'reviewer', live: true, background: true, write: true };
+  const tab = { id: 5, windowId: 1, url: route.url, discarded: true };
+  const candidates = [tab];
+  const reloaded = [];
+  const session = { 'group:5': 'b' };
+  globalThis.chrome = {
+    windows: { async getLastFocused() { return { id: 1 }; } },
+    tabs: {
+      async query() { return candidates; },
+      async get() { return tab; },
+      async reload(id) { reloaded.push(id); tab.discarded = false; tab.status = 'loading'; }
+    },
+    storage: { session: { async get() { return session; } } }
+  };
+  t.after(() => { delete globalThis.chrome; });
+  const resume = groupId => runTool(grant, 'open_tab', { url, groupId, resumeDiscarded: true }, index, {});
+  await assert.rejects(resume('a'), /唯一/);
+  candidates.push({ ...tab, id: 6 });
+  session['group:6'] = 'b';
+  await assert.rejects(resume('b'), /唯一/);
+  candidates.pop();
+  tab.pinned = true;
+  await assert.rejects(resume('b'), /未固定/);
+  tab.pinned = false;
+  const result = await resume('b');
+  assert.equal(result.tabId, 5);
+  assert.equal(result.reused, true);
+  assert.equal(result.tabStatus.managed, false);
+  await assert.rejects(runTool(grant, 'close_tab', { groupId: 'b', tabId: 5 }, index, {}), /只能关闭/);
+  tab.frozen = true;
+  await assert.rejects(resume('b'), /已卸载/);
+  assert.deepEqual(reloaded, [5]);
+});
 
 test('查询失败可重试，只有浏览器确认后才报告关闭或替换', async t => {
   const grant = { agentId: 'reviewer', background: true };
-  const session = { 'agent-tab:1': grant, 'agent-tab:2': grant };
+  const session = { 'agent-tab:1': grant, 'agent-tab:2': { ...grant, openedAt: Date.now() - 100 } };
   const listeners = {};
   const tabs = { async get() { throw new Error('lookup failed'); } };
   for (const event of ['onRemoved', 'onReplaced', 'onActivated', 'onUpdated']) {
@@ -26,10 +65,12 @@ test('查询失败可重试，只有浏览器确认后才报告关闭或替换',
   await listeners.onReplaced(3, 1);
   assert.equal((await status(1)).state, 'replaced');
   assert.equal((await status(3)).state, 'out_of_scope');
-  await listeners.onRemoved(2);
+  await listeners.onRemoved(2, { isWindowClosing: true });
   const closed = await status(2);
   assert.equal(closed.state, 'closed');
   assert.equal(closed.retryable, false);
+  assert.equal(closed.isWindowClosing, true);
+  assert.ok(closed.elapsedMs >= 100);
 });
 
 test('后台交互：分离表头跟随表体，弹层按自己的标题查找且隐藏控件仍不可见', async t => {

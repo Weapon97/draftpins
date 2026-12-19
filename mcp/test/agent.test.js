@@ -983,6 +983,8 @@ async function exerciseBilling({ browser, openTab, url, read, denied, activeTab,
 async function exerciseLongDocument({ browser, url, read, denied, activeTab, groupId: other }) {
   const capabilities = await read('list_projects');
   assert.ok(capabilities.fullText && capabilities.tabDiagnostics);
+  assert.ok(capabilities.resumeDiscarded);
+  assert.equal(capabilities.mcpVersion, capabilities.extensionVersion);
   const address = new URL(documentPath + '#version-history', url).href;
   const { groupId, pages } = await read('create_group', { name: '长文档审阅', pages: [{ url: address, title: '智能仪表预付费 PRD', role: 'document' }] });
   const original = await browser.newPage();
@@ -994,6 +996,8 @@ async function exerciseLongDocument({ browser, url, read, denied, activeTab, gro
   const { tabStatus } = await ready(tabId);
   assert.equal(tabStatus.state, 'ready', JSON.stringify(tabStatus));
   assert.equal(tabStatus.managed, false);
+  await denied('open_tab', { url: address, resumeDiscarded: true }, /groupId/);
+  await denied('open_tab', { groupId, url: address, resumeDiscarded: true }, /已卸载/);
   const version = tabStatus.version;
   const queries = [
     '仅「超支是否自动停表」开启且「允许透支金额」> 0 时生效，否则余额为 0 直接停表并推送停表通知',
@@ -1068,7 +1072,10 @@ async function exerciseLongDocument({ browser, url, read, denied, activeTab, gro
       assert.match(comment.screenshotError, /后台/);
     }
     assert.ok((await read('close_tab', { groupId, tabId: id })).closed);
-    assert.equal((await ready(id)).tabStatus.state, 'closed');
+    const closed = (await ready(id)).tabStatus;
+    assert.equal(closed.state, 'closed');
+    assert.equal(closed.isWindowClosing, false);
+    assert.ok(closed.elapsedMs >= 0);
   }
   assert.equal(await activeTab(), tabId);
   await read('inspect_page', { ...page, includeScreenshot: false });

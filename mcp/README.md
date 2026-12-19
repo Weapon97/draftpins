@@ -129,6 +129,19 @@ Agent 用已有的文档工具提取链接。只要连接了本机 MCP，就可�
 
 `items` 为空时先看 `tabStatus.reason` 和 `retryable`。加载中（`loading`）、扩展初始化中（`initializing`）或暂时查不到标签页（`lookup_failed`），用同一个 `tabId` 等待重试，不要重复开页。扩展持续无响应（`unresponsive`）请用户刷新页面。网址或分组不符（`url_mismatch`、`group_mismatch`）先核对跳转及分组，暂停（`suspended`）需用户激活。浏览器已关闭（`closed`）或替换（`replaced`）标签页时，停止使用旧编号，用 `list_pages({groupId})` 重新核对。替换后的标签页不会自动继承原来的管理权限。
 
+### 唤醒已卸载的标签页
+
+如果 `list_pages` 显示 `tabState: "unavailable"`，而新开的同网址页面又马上关闭，不要反复开副本。用户同意重新加载旧页后，先用 `list_projects` 确认 `extensionVersion` 和 `mcpVersion` 均为 0.8.9 或以上、`resumeDiscarded: true`，再调用：
+
+```js
+const { tabId } = await open_tab({ groupId, url, resumeDiscarded: true });
+const { tabStatus } = await list_pages({ groupId, tabId, waitMs: 5000 });
+```
+
+这只会重新加载当前窗口中同组、同网址且唯一的已卸载用户后台页。返回 `reused: true`，状态为 `ready` 后可读取正文和批注。原页仍归用户，不能自动点击、滚动或关闭。仅冻结但未卸载、已固定或无法唯一匹配时，请用户激活目标页，不会改为新开副本。
+
+排查新页意外关闭时，`tabStatus.elapsedMs` 表示从申请新开到浏览器报告关闭或替换的毫秒数；`isWindowClosing` 表示是否随窗口关闭。浏览器不提供关闭者的身份。
+
 ### 用 Agent 管理分组
 
 > 在 DraftPins 新建「退款改版」组，把这份 PRD 设为需求文档，把里面的原型链接去重后一起加入。先不用打开页面。
