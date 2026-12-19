@@ -57,7 +57,18 @@ input::placeholder { color: var(--muted); }
 #agent-install summary { min-height: 28px; padding: 2px; }
 .agent-config-row { display: flex; gap: 8px; margin: 6px 0 8px; }
 .agent-config-row select { flex: 1; min-width: 0; }
-#agent-config { width: auto; min-height: 36px; font-size: 13px; }
+#agent-mode { display: flex; padding: 3px; margin-bottom: 10px; background: var(--line); border-radius: 10px; }
+#agent-mode button { flex: 1; border: 0; border-radius: 8px; background: none; color: var(--muted); font-size: 13px; min-height: 30px; }
+#agent-mode button:hover { color: var(--ink); }
+#agent-mode [aria-pressed=true] { color: var(--ink); font-weight: 600; background: #fff; box-shadow: 0 1px 3px #2221201a; }
+#agent-config, #skill-copy { min-height: 36px; font-size: 13px; }
+#agent-config { width: auto; }
+#skill-client { flex: 1.6; }
+#skill-command { display: block; margin-bottom: 8px; padding: 6px 8px; border-radius: 8px; background: #fff;
+  font: 12px/1.45 ui-monospace, monospace; user-select: all; }
+#skill-command span { display: inline-block; hyphens: none; }
+#skill-feedback.copied { color: #16734c; }
+#skill-feedback.error { color: #a32927; }
 #agent-merge summary { font-weight: 550; }
 #agent-paste { margin: 6px 0; border-style: dashed; }
 #agent-install .hint:last-child { margin-top: 6px; }

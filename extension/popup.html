@@ -38,26 +38,44 @@
   <details id="agent">
     <summary>Agent 协作<span id="agent-state" role="status">等待客户端连接</span></summary>
     <div id="agent-install">
-      <label for="agent-client">连接 AI 客户端</label>
-      <div class="agent-config-row">
-        <select id="agent-client" aria-label="AI 客户端" aria-describedby="agent-destination">
-          <option value="codex">Codex</option>
-          <option value="magpie">Magpie</option>
-          <option value="cursor">Cursor</option>
-          <option value="claude">Claude Code</option>
-          <option value="copilot">VS Code · Copilot</option>
-          <option value="json">其他（通用 JSON）</option>
-        </select>
-        <button id="agent-config" class="primary" type="button">复制配置</button>
+      <div id="agent-mode" role="group" aria-label="协作设置">
+        <button type="button" aria-pressed="true" aria-controls="agent-mcp">MCP 配置</button>
+        <button type="button" aria-pressed="false" aria-controls="agent-skill">官方审阅 Skill</button>
       </div>
-      <p class="hint" id="agent-destination"></p>
-      <details id="agent-merge" hidden>
-        <summary>已有配置？合并后复制</summary>
-        <p class="hint">把原文件全文粘贴到下方。插件只在本机更新 draftpins，将合并结果复制到剪贴板，不保存原文。</p>
-        <input id="agent-paste" aria-label="粘贴原配置并复制合并结果" placeholder="在这里粘贴原配置" autocomplete="off" readonly>
-      </details>
-      <p class="hint" id="agent-feedback" role="status"></p>
-      <p class="hint">需 Node.js 22+。配置一次，之后自动连接。多个客户端可同时使用已加入 DraftPins 的页面。</p>
+      <div id="agent-mcp">
+        <div class="agent-config-row">
+          <select id="agent-client" aria-label="AI 客户端" aria-describedby="agent-destination">
+            <option value="codex" data-skill-agent="codex">Codex</option>
+            <option value="magpie">Magpie</option>
+            <option value="cursor" data-skill-agent="cursor">Cursor</option>
+            <option value="claude" data-skill-agent="claude-code">Claude Code</option>
+            <option value="copilot" data-skill-agent="github-copilot">VS Code · Copilot</option>
+            <option value="json">其他（通用 JSON）</option>
+          </select>
+          <button id="agent-config" class="primary" type="button">复制配置</button>
+        </div>
+        <p class="hint" id="agent-destination"></p>
+        <details id="agent-merge" hidden>
+          <summary>已有配置？合并后复制</summary>
+          <p class="hint">把原文件全文粘贴到下方。插件只在本机更新 draftpins，将合并结果复制到剪贴板，不保存原文。</p>
+          <input id="agent-paste" aria-label="粘贴原配置并复制合并结果" placeholder="在这里粘贴原配置" autocomplete="off" readonly>
+        </details>
+        <p class="hint" id="agent-feedback" role="status"></p>
+        <p class="hint">需 Node.js 22+。配置一次，之后自动连接。多个客户端可同时使用已加入 DraftPins 的页面。</p>
+      </div>
+      <div id="agent-skill" hidden>
+        <p class="hint">可选安装。指导 Agent 对照 PRD 和原型，写批注时保留关键条件与例外。</p>
+        <div class="agent-config-row">
+          <select id="skill-client" aria-label="安装 Skill 的客户端"></select>
+          <select id="skill-scope" aria-label="Skill 安装范围">
+            <option value="project">当前项目</option>
+            <option value="global">全局安装</option>
+          </select>
+        </div>
+        <code id="skill-command"></code>
+        <button id="skill-copy" type="button" class="primary">复制安装命令</button>
+        <p class="hint" id="skill-feedback" role="status"></p>
+      </div>
     </div>
   </details>
   <p id="status" role="status">正在读取页面…</p>

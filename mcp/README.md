@@ -89,6 +89,26 @@ args = ["-y", "--prefer-online", "draftpins-mcp@latest"]
 
 **运行仓库中的版本**：在仓库根目录执行 `npm ci --prefix mcp`，将客户端配置中的 `command` 改为 `node`，`args` 改为只包含 `mcp/index.js` 绝对路径的数组，然后重启该 MCP。
 
+### 官方审阅 Skill
+
+[DraftPins 审阅指南](https://github.com/Weapon97/draftpins/tree/main/skills/draftpins)是可选的本地 Skill，负责核对需求、定位证据和组织批注。MCP 负责连接浏览器，两者分开安装、更新。只配置 MCP 也能使用全部工具。
+
+打开扩展的 **Agent 协作 → 官方审阅 Skill**，选择实际运行 Agent 的客户端，复制安装命令。用 Magpie 等网关连接时，请选网关背后的客户端。也可以用 [Skills CLI](https://github.com/vercel-labs/skills) 在项目根目录运行 `npx skills add Weapon97/draftpins`，按提示选择；或直接指定客户端：
+
+```sh
+# 选一种。当前项目的 Codex
+npx skills add Weapon97/draftpins --skill draftpins -a codex -p
+
+# 当前项目的 Claude Code
+npx skills add Weapon97/draftpins --skill draftpins -a claude-code -p
+```
+
+要在所有项目生效，把 `-p` 换成 `-g`。不要在两个范围重复安装。安装后新开对话，Codex 输入 `$draftpins`，Claude Code 输入 `/draftpins`，随后写明分组和目标，例如“核对取件规则与原型，先给我问题清单，不写批注”。确认后再指定要写入的条目和位置。只要求审阅时，指南要求 Agent 在对话中给出结果；这不会改变 MCP 的实际读写权限。
+
+**更新**：用 `npx skills check` 检查更新，`npx skills update draftpins` 更新此项。要限定范围，在命令末尾加 `-p` 或 `-g`。如果客户端找不到 Skill，先在对应项目运行 `npx skills list`（全局用 `npx skills list -g`），核对安装范围和客户端。
+
+**试用本地源码**：把安装命令中的 `Weapon97/draftpins` 换成本机 DraftPins 仓库的绝对路径，在要使用 Skill 的项目里运行。更新本地副本时重新执行该命令。
+
 ### 同时连接多个客户端
 
 每个客户端或网关会话都可以通过 stdio 启动自己的 DraftPins 进程。分别调用 `list_pages`，确认每个客户端都能看到已加入的页面。

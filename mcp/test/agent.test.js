@@ -136,6 +136,23 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
   assert.ok(agentId);
   const selector = popup.locator('#agent-client');
   const clipboard = () => popup.evaluate(() => navigator.clipboard.readText());
+  const skill = popup.getByRole('button', { name: '官方审阅 Skill' });
+  const config = popup.getByRole('button', { name: 'MCP 配置', exact: true });
+  const install = 'npx skills add Weapon97/draftpins --skill draftpins';
+  async function checkSkill(agent) {
+    const client = await selector.inputValue();
+    await skill.click();
+    assert.ok(await selector.isHidden());
+    assert.equal(await popup.locator('#skill-client').inputValue(), agent);
+    const command = install + (agent ? ' -a ' + agent : '') + ' -p';
+    assert.equal(await popup.locator('#skill-command').textContent(), command);
+    await popup.locator('#skill-copy').click();
+    await popup.locator('#skill-feedback.copied').waitFor();
+    assert.equal(await clipboard(), command);
+    await config.click();
+    assert.equal(await selector.inputValue(), client);
+    assert.equal(await popup.locator('#agent-feedback').textContent(), '');
+  }
   assert.equal(await selector.inputValue(), 'codex');
   assert.ok(await popup.locator('#agent-merge').isHidden());
   await popup.locator('#agent-config').click();
@@ -143,12 +160,14 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
   const toml = await clipboard();
   assert.ok(toml.includes('command = "npx"') && toml.includes('args = ' + JSON.stringify(args)));
   assert.doesNotMatch(toml, /DRAFTPINS_KEY|draftpins\.env/);
+  await checkSkill('codex');
   await selector.selectOption('magpie');
   assert.ok(await popup.locator('#agent-merge').isHidden());
   await popup.getByText('复制命令').click();
   await popup.getByText('已复制 Magpie 启动命令。').waitFor();
   assert.equal(await clipboard(), 'npx -y --prefer-online draftpins-mcp@latest');
   await shot('agent-magpie');
+  await checkSkill('');
   const serverConfig = { command: 'npx', args };
   for (const [id, destination] of [['cursor', '.cursor/mcp.json'], ['copilot', '.copilot/mcp-config.json'],
     ['json', 'mcpServers'], ['claude', '.claude.json']]) {
@@ -159,6 +178,7 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
     await popup.getByText('已复制。仅新文件', { exact: false }).waitFor();
     const draftpins = id === 'copilot' ? { ...serverConfig, type: 'stdio', tools: ['*'] } : serverConfig;
     assert.deepEqual(JSON.parse(await clipboard()), { mcpServers: { draftpins } });
+    await checkSkill({ cursor: 'cursor', copilot: 'github-copilot', json: '', claude: 'claude-code' }[id]);
   }
   await page.bringToFront();
   await popup.reload();
@@ -168,6 +188,18 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
   await selector.waitFor();
   assert.equal(await selector.inputValue(), 'claude');
   await shot('agent-config');
+  await skill.click();
+  await shot('agent-skill');
+  await popup.locator('#skill-client').selectOption('codex');
+  await popup.locator('#skill-scope').selectOption('global');
+  await popup.locator('#skill-copy').click();
+  await popup.locator('#skill-feedback.copied').waitFor();
+  assert.equal(await clipboard(), install + ' -a codex -g');
+  await popup.locator('#skill-client').selectOption('github-copilot');
+  assert.doesNotMatch(await popup.locator('#skill-feedback').textContent(), /已复制/);
+  assert.ok(await popup.locator('body').evaluate(node => node.scrollWidth === node.clientWidth));
+  await config.click();
+  assert.equal(await selector.inputValue(), 'claude');
   await popup.locator('#agent-merge > summary').click();
   await shot('agent-merge');
   const paste = async text => {
@@ -927,7 +959,17 @@ async function exerciseBilling({ browser, openTab, url, read, denied, activeTab,
     return this.querySelector('.pin-swatch[aria-pressed=true]').dataset.color;
   }), 'orange');
   assert.equal((await read('update_comment', { ...editPin, color: 'yellow' })).color, 'yellow');
-  await ui(function () { this.querySelector('.pin-swatch[data-color=blue]').click(); });
+  await ui(async function () {
+    const swatch = this.querySelector('.pin-swatch[data-color=blue]');
+    const palette = swatch.closest('.pin-palette');
+    swatch.click();
+    // The click starts an asynchronous extension write. Wait for its receipt
+    // before reading the saved color through a separate MCP connection.
+    if (palette.hasAttribute('aria-busy')) await new Promise(resolve => {
+      const observer = new MutationObserver(() => { observer.disconnect(); resolve(); });
+      observer.observe(palette, { attributeFilter: ['aria-busy'] });
+    });
+  });
   const manual = await read('get_comment', ref);
   assert.equal(manual.color, 'blue');
   assert.equal(manual.canDelete, false);

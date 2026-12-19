@@ -93,6 +93,17 @@ v0.8.0 将标签页激活视为用户接管，并拒绝操作活动页。需要�
 
 - [x] 先返回文档章节层级，再按需读取指定章节正文和表格，避免一次传回全文。
 
+## 已完成 · DraftPins 官方审阅 Skill
+
+[官方审阅 Skill](skills/draftpins/SKILL.md) 可单独安装，不依赖 MCP 客户端内置 Skill。在「Agent 协作 → 官方审阅 Skill」中选择客户端和安装范围，复制命令到终端运行。
+
+- [x] 仓库内提供一个 `skills/draftpins/SKILL.md`，说明触发场景和任务分流。按需读取 `references/` 下的 PRD 与原型审阅流程、批注写作规范、Markdown 排版指南及通用正反例。企业业务规则和个人偏好留在用户自己的 Skill 中。
+- [x] 写批注时，前置条件、触发结果和例外规则放在一起；独立问题分点，关键数值加粗，金额或时间对比按需用表格。区分原文、推断与待确认事项，不套固定字段或删减业务细节。
+- [x] 根据实际工具列表和 `list_projects` 判断可用能力。没有 `find_text` 时沿用视口定位，不支持 Markdown 时使用纯文本。沿用 MCP 权限和分组约束；用户只要求审阅时不写批注。
+- [x] 复用 Skills CLI，不另发安装包。在 [项目说明](README.md) 和 [MCP 使用指南](mcp/README.md) 说明项目安装 `npx skills add Weapon97/draftpins`、全局安装（加 `-g`）、指定客户端（`--skill draftpins -a codex` 或 `-a claude-code`）、检查更新 `npx skills check` 和更新 `npx skills update draftpins`。
+- [x] 在插件「Agent 协作」的 MCP 配置旁增加可选的「官方审阅 Skill」入口，按所选客户端复制安装命令，并提供使用说明。
+- [x] 验收：Codex 0.177.4、Claude Code 2.1.353 分别识别项目级和全局安装，更新后参考文件完整。用同一份取件规则样例验证按需阅读、只读审阅及授权批注；纯文本和 Markdown 均保留时段、取消订单和提前取件条件。
+
 ## 进行中 · Markdown 批注增强
 
 目标：人工和 Agent 都能按内容自由组合段落、列表与表格。相关的前提、结果和例外放在一起，独立事项再分点，不强制填写固定字段。

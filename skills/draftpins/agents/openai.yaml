@@ -1,0 +1,4 @@
+interface:
+  display_name: "DraftPins 官方审阅"
+  short_description: "用 DraftPins 对照需求与原型，定位原文并撰写保留条件与例外的批注"
+  default_prompt: "用 $draftpins 核对指定分组的 PRD 和原型，列出有原文依据的待确认问题，先不要写入。"

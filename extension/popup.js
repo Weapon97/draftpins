@@ -174,6 +174,59 @@ agentClient.addEventListener('change', () => {
 });
 showAgentClient();
 
+// The MCP connection may run through a gateway. Install the optional skill
+// in the client that reads it, without changing the saved MCP destination.
+const skillClient = $('skill-client');
+const skillScope = $('skill-scope');
+for (const option of agentClient.options) {
+  if (option.dataset.skillAgent) skillClient.add(new Option(option.text, option.dataset.skillAgent));
+}
+skillClient.add(new Option('其他客户端', ''));
+
+function showSkillCommand() {
+  const agent = skillClient.value;
+  const global = skillScope.value === 'global';
+  const flags = document.createElement('span');
+  flags.textContent = '--skill draftpins' + (agent ? ' -a ' + agent : '') + (global ? ' -g' : ' -p');
+  $('skill-command').replaceChildren('npx skills add Weapon97/draftpins ', flags);
+  const info = $('skill-feedback');
+  info.className = 'hint';
+  info.textContent = (global ? '在终端运行' : '在项目根目录运行') +
+    (agent ? '' : '，选择支持 Skill 的客户端') + '，安装后新开对话。';
+}
+
+const modes = $('agent-mode').querySelectorAll('button');
+for (const mode of modes) {
+  mode.addEventListener('click', () => {
+    if (mode.getAttribute('aria-pressed') === 'true') return;
+    for (const button of modes) {
+      button.setAttribute('aria-pressed', String(button === mode));
+      $(button.getAttribute('aria-controls')).hidden = button !== mode;
+    }
+    feedback.textContent = '';
+    if (!$('agent-skill').hidden) {
+      skillClient.value = agentClient.selectedOptions[0].dataset.skillAgent ?? '';
+      showSkillCommand();
+    }
+  });
+}
+skillClient.addEventListener('change', showSkillCommand);
+skillScope.addEventListener('change', showSkillCommand);
+$('skill-copy').addEventListener('click', async () => {
+  const info = $('skill-feedback');
+  const command = $('skill-command').textContent;
+  showSkillCommand();
+  try {
+    await navigator.clipboard.writeText(command);
+    if (command !== $('skill-command').textContent) return;
+    info.classList.add('copied');
+    info.textContent = '已复制。' + info.textContent;
+  } catch {
+    info.classList.add('error');
+    info.textContent = '无法访问剪贴板，请手动复制上方命令。';
+  }
+});
+
 function agentConfig(client, original) {
   const command = 'npx';
   const args = ['-y', '--prefer-online', 'draftpins-mcp@latest'];

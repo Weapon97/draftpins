@@ -136,6 +136,28 @@ DraftPins 是一个本地优先的 Chrome 扩展，用来批注在线 HTML 原�
 - **[已连接](docs/agent-connected.png)**：客户端可以访问 DraftPins。页面列表为空时，先确认原型已加入 DraftPins。
 - **等待客户端连接**：没有客户端运行时的正常状态。你仍然可以写批注、看历史。下次启动客户端、重新打开浏览器或恢复连接时，插件会自动连接。
 
+### 官方审阅 Skill（可选）
+
+想让 Agent 先核对业务条件，再把问题标到正确的原文或控件上？在 **Agent 协作 → [官方审阅 Skill](docs/agent-skill.png)** 中选择实际使用的客户端和安装范围，复制命令到终端执行。用 Magpie 连接 MCP 时，Skill 仍装到使用它的客户端。未安装也能正常使用 MCP。
+
+在项目根目录运行以下命令，按提示选择客户端。只在这个项目使用就选项目级；希望所有项目共用则加 `-g`，两种范围选一种。
+
+```sh
+npx skills add Weapon97/draftpins
+```
+
+也可指定客户端：Codex 用 `npx skills add Weapon97/draftpins --skill draftpins -a codex`，Claude Code 把末尾换为 `-a claude-code`。用 `npx skills check` 检查更新，`npx skills update draftpins` 只更新这项 Skill。[安装范围与本地试用](mcp/README.md#官方审阅-skill)
+
+安装后新开对话，试试分两步审阅：
+
+> 用 DraftPins 核对「到店自提」组的取件提醒。只看，指出哪些情况会漏发，先给我草稿。
+
+> 把刚才的晚间提醒问题用紫色标在「自提柜」这一行。若次日补发前已取件，是否还要发送，也在同一条里问清楚。
+
+[官方指南](skills/draftpins/SKILL.md)给出审阅方法和[批注示例](skills/draftpins/references/formatting.md)。项目特有的业务规则、团队术语和个人偏好放在自己的 Skill 中。
+
+### 让 Agent 协助评审
+
 **让 Agent 建组**：例如「新建『退款改版』组，把这份 PRD 设为需求文档，把里面的原型链接去重后一起加入，先不用打开页面。」也可以让 Agent 给已有组改名、增减页面或删除空组。[用 Agent 管理分组](mcp/README.md#用-agent-管理分组)需要扩展和 MCP 均为 0.8.6 或更新版本。
 
 **指定需求组**：例如「用 DraftPins 只审阅退款改版组，先看需求文档，再检查组内原型，把问题标在对应位置」。[按组调用 MCP](mcp/README.md#只审阅一个分组) 需要扩展和 MCP 均为 0.8.5 或更新版本。
