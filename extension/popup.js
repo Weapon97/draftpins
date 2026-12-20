@@ -375,39 +375,99 @@ function renderGroups() {
   project.value = currentGroup;
 }
 
-async function loadSettings() {
+let pausedScope;
+async function setAvailability(scope, enabled) {
+  if (busy) return;
+  busy = true;
+  $('pause-menu').hidePopover();
+  showStatus();
+  try {
+    // The current tab may predate extension installation.
+    if (enabled) await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['entry.js'] });
+    await send({ type: 'set-availability', scope, enabled });
+    for (const section of disclosures) section.open = false;
+    await loadSettings(enabled);
+    $(pausedScope ? 'resume' : 'pause-options').focus({ preventScroll: true });
+  } catch (error) {
+    showStatus(error.message, true);
+  } finally {
+    busy = false;
+  }
+}
+$('enable-page').addEventListener('click', () => setAvailability('page', true));
+$('enable-site').addEventListener('click', () => setAvailability('site', true));
+$('expand-site').addEventListener('click', () => setAvailability('site', true));
+$('pause-page').addEventListener('click', () => setAvailability('page', false));
+$('pause-site').addEventListener('click', () => setAvailability('site', false));
+$('resume').addEventListener('click', () => setAvailability(pausedScope, true));
+
+function showAvailability({ mode, pagePaused, sitePaused, siteEnabled }) {
+  pausedScope = sitePaused ? 'site' : pagePaused ? 'page' : null;
+  const paused = mode === 'paused';
+  const enabled = mode === 'tracked' || mode === 'quick';
+  $('tracked').hidden = !enabled;
+  $('tracked').querySelector('span').textContent = isTracked ? '已加入' : siteEnabled ? '本站已启用' : '本页已启用';
+  $('pause-options').hidden = !enabled;
+  $('expand-site').hidden = siteEnabled;
+  $('pause-host').textContent = address.hostname;
+  $('enable-actions').hidden = mode !== 'off';
+  $('enabled-actions').hidden = !enabled;
+  $('paused').hidden = $('paused-actions').hidden = !paused;
+  setting.hidden = paused;
+  replacement.hidden = paused || isTracked || !routes.length;
+  if (!paused) return;
+  const scope = sitePaused ? '本站' : '本页';
+  $('paused').querySelector('span').textContent = scope + '已停用';
+  $('resume').querySelector('span').textContent = '重新启用' + scope + '批注';
+  $('pause-description').textContent = sitePaused && pagePaused
+    ? '本页也已单独停用。启用本站后，本页仍会保持停用。'
+    : '批注已隐藏，版本跟踪已暂停。已有记录仍保存在本机。';
+}
+
+// Another tab may have observed a newer version of this same URL. When
+// resuming, let the workspace finish loading without blocking popup actions.
+async function showVersion(waitForResume) {
+  const live = await chrome.tabs.sendMessage(tab.id, { type: 'workspace:agent-status', url, waitForResume }, { frameId: 0 })
+    .catch(() => null);
+  if (!pausedScope && live?.pageId === trackedPageId && !live.loading && !live.failed && live.version) {
+    $('page-version').textContent = '当前 V' + live.version;
+    $('page-version').hidden = false;
+  }
+}
+
+async function loadSettings(resuming = false) {
   const state = await send({ type: 'setup' });
   projects = state.projects;
   routes = state.routes;
   isTracked = Boolean(state.route);
   trackedPageId = state.route?.id;
   $('page').hidden = false;
-  $('tracked').hidden = !isTracked;
+  $('page-version').hidden = true;
+  showAvailability(state.availability);
+  if (pausedScope) {
+    showPage(state.route?.title ?? defaultTitle);
+    return;
+  }
   $('open').hidden = !isTracked;
   $('track').type = isTracked ? 'button' : 'submit';
+  $('track').querySelector('span').textContent = isTracked ? '显示工具栏' : '加入并显示工具栏';
   $('track').className = isTracked ? 'secondary' : 'primary';
-  setting.hidden = false;
   currentGroup = state.groupId ?? personalProject.id;
   joined = state.route?.groupIds ?? [];
-  $('group-name').textContent = projects.find(item => item.id === currentGroup)?.name ?? personalProject.name;
+  $('group-name').textContent = isTracked
+    ? projects.find(item => item.id === currentGroup)?.name ?? personalProject.name : '未加入';
   $('title').value = state.route?.title ?? defaultTitle;
   renderGroups();
   if (state.route) {
     showPage(state.route.title);
-    // Another tab may have observed a newer version of this same URL.
-    const live = await chrome.tabs.sendMessage(tab.id, { type: 'workspace:agent-status', url }, { frameId: 0 })
-      .catch(() => null);
-    const version = live?.pageId === trackedPageId && !live.loading && !live.failed && live.version;
-    $('page-version').hidden = !version;
-    $('page-version').textContent = version ? '当前 V' + version : '';
+    if (resuming) void showVersion(true);
+    else await showVersion(false);
   } else {
-    $('page-version').hidden = true;
     $('previous').length = 1;
     for (const item of routes) {
       const owner = projects.find(entry => entry.id === selectedGroup(item));
       $('previous').add(new Option(`${owner.name} / ${item.title}`, item.id));
     }
-    replacement.hidden = routes.length === 0;
   }
   updatePageSettings();
 }

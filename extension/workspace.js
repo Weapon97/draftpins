@@ -31,7 +31,7 @@
   const modalSelector = 'dialog:modal,[role="dialog"][aria-modal="true"],[role="alertdialog"][aria-modal="true"]';
 
   let page, sourceUrl, pinColors, version, transition, issue = '', refreshing;
-  let host, shadow, drawer, pins, outline, banner, launcher, picker, composer, content, status;
+  let host, shadow, drawer, pins, outline, banner, launcher, picker, composer, content, status, observer;
   let card, areaButton, marquee, drag;
   const areaPath = 'M9 3H5a2 2 0 0 0-2 2v4M15 3h4a2 2 0 0 1 2 2v4M21 15v4a2 2 0 0 1-2 2h-4M9 21H5a2 2 0 0 1-2-2v-4';
   const pencilPath = 'M15 5l4 4M4 16 16.5 3.5a2.83 2.83 0 0 1 4 4L8 20l-5 1z';
@@ -211,6 +211,7 @@
 
   function resetPage(keepDrafts = false) {
     generation++;
+    observer?.disconnect();
     memos?.destroy();
     memos = null;
     threadQuery = '';
@@ -292,6 +293,7 @@
       return true;
     }
     mount();
+    observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true });
     pins.dataset.markerStyle = markerStyle;
     if (!page.id) {
       // V1 belongs to the first saved note. Cancelling never enrolls the URL.
@@ -428,15 +430,11 @@
       else if (view === 'threads') render();
       return;
     }
-    if (message.type === 'workspace:removed' && message.url === pageAddress()) {
-      resetPage();
-      showEntry();
-      return;
-    }
     if (message.url !== pageAddress()) return;
     if (message.type === 'workspace:labels' && page?.id === message.pageId) void load(panel ? 'view' : undefined);
   });
   globalThis.prototypeNotesWorkspace = load;
+  globalThis.prototypeNotesEntry.reset = () => resetPage(true);
   globalThis.prototypeNotesEntry.createGroupMenu = (quickTrigger, reload) => {
     const quick = globalThis.prototypeNotesGroups({ el, button, send, quickTrigger, getPage: () => null, reload });
     const observer = new ResizeObserver(quick.position);
@@ -631,11 +629,10 @@
     modal = activeModal();
     modalIdentity = anchors.layerIdentity(modal);
     placeHost();
-    const observer = new MutationObserver(() => {
+    observer = new MutationObserver(() => {
       inspection.afterMutation();
       schedule(true);
     });
-    observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true });
     window.addEventListener('scroll', () => schedule(), { passive: true, capture: true });
     window.addEventListener('resize', () => {
       drawer.querySelector('.detail-menu:popover-open')?.hidePopover();

@@ -84,6 +84,7 @@
   // A native modal makes everything outside it inert.
   const dialogs = new MutationObserver(show);
   function show() {
+    if (mode !== 'quick' && mode !== 'tracked') return;
     const parent = [...document.querySelectorAll('dialog:modal')].at(-1) ?? document.documentElement;
     button.lastChild.textContent = '写批注';
     button.title = 'DraftPins · 拖动可移动';
@@ -96,18 +97,32 @@
     host.remove();
   }
 
-  let current = address(), revision = 0;
-  async function open(intent) {
+  let current = address(), revision = 0, mode, resuming;
+  function deactivate(next) {
+    ++revision;
+    mode = next;
+    hide();
+    globalThis.prototypeNotesEntry.reset?.();
+  }
+
+  async function open(intent, reconcile = false) {
     const active = ++revision;
     current = address();
-    if (!globalThis.prototypeNotesWorkspace) {
-      const reply = await chrome.runtime.sendMessage({ type: 'prepare', url: current, intent });
-      if (active !== revision) return false;
-      if (reply.error) throw new Error(reply.error);
-      if (!reply.data) {
-        show();
-        return false;
-      }
+    // A single document can navigate between enabled and paused routes.
+    const reply = await chrome.runtime.sendMessage({
+      type: 'prepare', url: current, intent, loaded: Boolean(globalThis.prototypeNotesWorkspace)
+    });
+    if (active !== revision) return false;
+    if (reply.error) throw new Error(reply.error);
+    if (reconcile && reply.data === mode) return;
+    if (reply.data === 'off' || reply.data === 'paused') {
+      deactivate(reply.data);
+      return false;
+    }
+    mode = reply.data;
+    if (mode === 'quick' && !intent) {
+      show();
+      return false;
     }
     if (intent === 'groups') {
       const menu = globalThis.prototypeNotesEntry.createGroupMenu(group, () => open());
@@ -138,11 +153,39 @@
   globalThis.prototypeNotesEntry = { address, show };
   chrome.runtime.onMessage.addListener((message, _sender, respond) => {
     if (message.url !== address()) return;
-    if (message.type === 'workspace:agent-status') {
-      respond(globalThis.prototypeNotesEntry.status?.() ?? { loading: true });
+    if (message.type === 'workspace:availability') {
+      if (!message.enabled) deactivate('paused');
+      else if (!mode || mode === 'off' || mode === 'paused') resuming = open().catch(failed);
       return;
     }
-    if (['workspace:thread-changed', 'workspace:enrolled'].includes(message.type) && host.isConnected) {
+    if (message.type === 'workspace:removed') {
+      deactivate();
+      void open().catch(failed);
+      return;
+    }
+    // The popup can wait for a resume. Agent probes must stay synchronous:
+    // version observation and Agent requests share the worker's write queue.
+    if (message.type === 'workspace:agent-status') {
+      const status = () => {
+        if (mode === 'paused') return { paused: true };
+        if (mode === 'off') return { inactive: true };
+        return globalThis.prototypeNotesEntry.status?.() ?? { loading: true };
+      };
+      if (message.waitForResume && resuming) {
+        resuming.then(() => respond(status()));
+        return true;
+      }
+      respond(status());
+      return;
+    }
+    if (mode === 'paused') {
+      if (message.type === 'workspace:agent-target' || message.type === 'workspace:open') {
+        respond({ error: '此页面已停用批注，请在 DraftPins 插件弹窗中重新启用。' });
+      }
+      return;
+    }
+    if (['workspace:thread-changed', 'workspace:enrolled'].includes(message.type) &&
+        (!mode || mode === 'off' || host.isConnected)) {
       // An explicit add or first comment in another tab enrolled this URL.
       void open().catch(failed);
       return;
@@ -152,7 +195,15 @@
     return true;
   });
   navigation.addEventListener('currententrychange', () => {
-    if (address() !== current) void open().catch(failed);
+    if (address() === current) return;
+    deactivate();
+    void open().catch(failed);
   });
+  // A frozen document can miss scope changes or enrollment in another tab.
+  const reconcile = () => void open(undefined, true).catch(failed);
+  window.addEventListener('pageshow', event => {
+    if (event.persisted) reconcile();
+  });
+  document.addEventListener('resume', reconcile);
   void open().catch(failed);
 })();

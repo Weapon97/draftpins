@@ -21,7 +21,7 @@ test('仅按授权唤醒同组唯一已卸载的旧页，不接管、不新建�
       async get() { return tab; },
       async reload(id) { reloaded.push(id); tab.discarded = false; tab.status = 'loading'; }
     },
-    storage: { session: { async get() { return session; } } }
+    storage: { session: { async get() { return session; } }, local: { async get() { return {}; } } }
   };
   t.after(() => { delete globalThis.chrome; });
   const resume = groupId => runTool(grant, 'open_tab', { url, groupId, resumeDiscarded: true }, index, {});

@@ -5,6 +5,7 @@ import { memoIndex, memoScopes, memoTools, runMemo } from './memos.js';
 import { commentFormats, isMessage, readable } from './message-images.js';
 import { captureInspection, captureRegion, waitForCaptureSlot } from './capture.js';
 import { openTab, closeTab, tabStatus, requireAgentTab, withVisibleTab } from './agent-tabs.js';
+import { isPaused, pausedUrls } from './availability.js';
 
 const latest = item => item.edits?.at(-1) ?? item;
 const versionOf = page => page.visits.at(-1)?.to ?? null;
@@ -88,6 +89,7 @@ async function matchingTabs(routes, tabId) {
 }
 
 async function liveTabs(routes, grant, tabId, groupId) {
+  const paused = await pausedUrls(routes.map(route => route.url));
   const [current] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   // Grants made before background inspection was offered remain foreground-only.
   const matches = grant.background ? await matchingTabs(routes, tabId) : null;
@@ -97,7 +99,7 @@ async function liveTabs(routes, grant, tabId, groupId) {
     if (!matches) {
       if (current?.url && !current.incognito && !current.pendingUrl && (tabId === undefined || current.id === tabId) &&
           pageUrl(current.url, true) === route.url) {
-        return { tab: current, tabState: 'current' };
+        return paused.has(route.url) ? { tabState: 'paused' } : { tab: current, tabState: 'current' };
       }
       return {};
     }
@@ -106,6 +108,7 @@ async function liveTabs(routes, grant, tabId, groupId) {
       return groupId === selectedGroup(route, requested);
     });
     if (!tabs.length) return { tabState: 'closed' };
+    if (paused.has(route.url)) return { tabState: 'paused' };
     const ready = tabs.filter(tab => !tab.discarded && !tab.frozen);
     if (!ready.length) return { tabState: 'unavailable' };
     const tabIds = ready.map(tab => tab.id);
@@ -139,6 +142,7 @@ async function liveTarget(route, name, args, grant) {
   if (!grant.live) throw new Error('当前连接不支持查看页面。');
   const { tab, tabState } = (await liveTabs([route], grant, args.tabId, args.groupId)).get(route.id);
   if (!tab) {
+    if (tabState === 'paused') throw new Error('此页面已停用批注，请在 DraftPins 插件弹窗中重新启用。');
     if (!grant.background) throw new Error('当前连接仅限前台，请切回该页。');
     if (tabState === 'multiple') throw new Error('该页面有多个后台标签页。请指定目标 tabId，或将目标页切到前台。');
     if (tabState === 'unavailable') throw new Error('浏览器已暂停或卸载该标签页，请先激活一次。');
@@ -210,6 +214,7 @@ export async function runTool(grant, name, args, index, services) {
     const url = pageUrl(args.url, true);
     const route = routes.find(route => route.url === url);
     if (selected && !route) throw new Error('该网址不在指定分组，请先核对网址和分组。');
+    if (url && await isPaused(url)) throw new Error('此页面已停用批注，请在 DraftPins 插件弹窗中重新启用。');
     if (args.resumeDiscarded && (!args.groupId || !grant.live || !grant.background || !grant.write)) {
       throw new Error('唤醒已卸载的页面需要指定 groupId，并允许后台交互。');
     }

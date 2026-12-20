@@ -6,6 +6,7 @@ import { migrateUngroupedPages, ungroupedCounts } from './group-migration.js';
 import { blankPage, blankRegistry, contentRevision, observe, pageKey, pageUrl, personalProject, pinColors,
   setPinColor, sitePattern, snapshotKey, workspaceFiles } from './model.js';
 import { exportBackup, restoreBackup } from './backup.js';
+import { availability, isPaused, setAvailability } from './availability.js';
 import { agentLink } from './agent-link.js';
 import { watchAgentTabs } from './agent-tabs.js';
 import { memoIndex, runMemo } from './memos.js';
@@ -154,10 +155,19 @@ function linkLabel(thread) {
   return { threadId: thread.id, number: thread.number, body: readable(first.edits?.at(-1) ?? first).slice(0, 120) || '［图片］' };
 }
 
+async function notifyRoute(url, type, except) {
+  const tabs = await chrome.tabs.query({ url: sitePattern(url) });
+  for (const tab of tabs) {
+    if (tab.id === except || tab.incognito || pageUrl(tab.url, true) !== url) continue;
+    void chrome.tabs.sendMessage(tab.id, { type, url }).catch(() => {});
+  }
+}
+
 async function trackPage(index, url, title, groupId, tabId) {
   const route = newRoute(index, url, title, groupId);
   await store.set({ registry: index, [pageKey(route.id)]: blankPage(route.id) });
   if (groupId !== personalProject.id) await selectGroup(tabId, route, groupId);
+  await notifyRoute(url, 'workspace:enrolled', tabId);
 }
 
 function tabTitle(tab, url) {
@@ -211,13 +221,17 @@ async function dispatch(message, sender) {
   if (!url || pageUrl(message.url, true) !== url) throw new Error('页面地址已切换，请重试。');
   const route = index.routes.find(item => item.url === url);
   if (message.type === 'prepare') {
-    if (!route && !message.intent) return false;
-    await chrome.scripting.executeScript({
-      target: { tabId: sender.tab.id, documentIds: [sender.documentId] }, files: workspaceFiles
-    });
-    return true;
+    const { mode } = await availability(url, route);
+    if (!message.loaded && (mode === 'tracked' || (mode === 'quick' && message.intent))) {
+      await chrome.scripting.executeScript({
+        target: { tabId: sender.tab.id, documentIds: [sender.documentId] }, files: workspaceFiles
+      });
+    }
+    return mode;
   }
   if (message.type === 'page') {
+    const { mode } = await availability(url, route);
+    if (mode === 'paused' || mode === 'off') return null;
     const documentUrl = pageUrl(message.documentUrl);
     const sameSite = documentUrl && new URL(documentUrl).origin === new URL(url).origin;
     const sourceUrl = sameSite ? documentUrl : pageUrl(url);
@@ -239,6 +253,10 @@ async function dispatch(message, sender) {
     return { ...await getPage(route, index, groupId), ...display,
       jump: jump?.groupId === groupId ? jump : null,
       linking: pending ? linkLabel(pending.thread) : null };
+  }
+  // A source fetch or a save may have started just before the user paused.
+  if ((message.type === 'observe' || message.type === 'record') && await isPaused(url)) {
+    throw new Error('此页面已停用批注。');
   }
   if (!message.pageId && message.type === 'list-groups') {
     return index.projects.filter(group => group.id !== personalProject.id).map(({ id, name }) => ({ id, name }));
@@ -708,14 +726,17 @@ async function handlePopup(message, index) {
     return records.registry.routes.length;
   }
   const url = pageUrl(message.url, true);
+  if (!url) throw new Error('请打开一个 HTTP 或 HTTPS 网页。');
+  if (message.type === 'set-availability') return setAvailability(url, message);
   const route = index.routes.find(item => item.url === url);
   if (message.type === 'setup') return {
+    availability: await availability(url, route),
     projects: index.projects,
     routes: index.routes,
     route: route ?? null,
     groupId: route ? await currentGroup(route, message.tabId) : null
   };
-  if (!url) throw new Error('请打开一个 HTTP 或 HTTPS 网页。');
+  if (await isPaused(url)) throw new Error('请先在插件弹窗中重新启用批注。');
   if (message.type === 'update-page') {
     if (!route || route.id !== message.pageId) throw new Error('当前页面的链接已变更，请重新打开设置。');
     const title = message.title?.trim();
@@ -740,12 +761,8 @@ async function handlePopup(message, index) {
       previous.url = url;
       delete previous.entryUrl;
       await store.set({ registry: index });
-      const tabs = await chrome.tabs.query({ url: sitePattern(oldUrl) });
-      for (const tab of tabs) {
-        if (pageUrl(tab.url, true) === oldUrl) {
-          void chrome.tabs.sendMessage(tab.id, { type: 'workspace:removed', url: oldUrl }).catch(() => {});
-        }
-      }
+      await notifyRoute(oldUrl, 'workspace:removed');
+      await notifyRoute(url, 'workspace:enrolled', message.tabId);
     } else {
       await trackPage(index, url, title, project.id, message.tabId);
     }

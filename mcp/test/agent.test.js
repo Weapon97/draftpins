@@ -321,11 +321,16 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
     await denied('open_tab', { url: address }, /HTTP/);
   }
   const link = new URL('/untracked?src=prd#/details', url).href;
-  // A quick-write button on another hash route is not access to that route.
+  async function expectInactive({ opened, tabId }, url) {
+    await popup.waitForFunction(async ({ tabId, url }) => {
+      const state = await chrome.tabs.sendMessage(tabId, { type: 'workspace:agent-status', url }).catch(() => null);
+      return state?.inactive;
+    }, { tabId, url });
+    assert.equal(await opened.locator('html > [popover]').count(), 0);
+  }
+  // Enrollment of one hash route must not enable sibling routes.
   const sibling = await openTab(url + '#/private');
-  await sibling.opened.waitForSelector('html > [popover]:popover-open', { state: 'attached' });
-  const quick = await getUI(browser, sibling.opened);
-  assert.ok(await quick(function () { return !!this.querySelector('.quick-write'); }));
+  await expectInactive(sibling, url + '#/private');
   assert.deepEqual((await read('list_pages', { tabId: sibling.tabId })).items, []);
   await denied('inspect_page', { pageId, tabId: sibling.tabId }, /不匹配/);
   assert.ok((await read('close_tab', { tabId: sibling.tabId })).closed);
@@ -342,6 +347,18 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
   const targets = () => read('list_targets', { pageId, query: '退款' });
   await popup.locator('#agent > summary').click();
   await shot('agent-connected');
+  await popup.locator('#pause-options').click();
+  await popup.locator('#pause-page').click();
+  await popup.locator('#paused').waitFor();
+  const pausedTab = pages.items.find(row => row.pageId === pageId).tabIds[0];
+  const paused = await read('list_pages', { tabId: pausedTab });
+  assert.equal(paused.items[0].tabState, 'paused');
+  assert.equal(paused.tabStatus.state, 'paused');
+  assert.equal(paused.tabStatus.retryable, false);
+  await denied('inspect_page', { pageId }, /停用批注/);
+  await denied('open_tab', { url }, /停用批注/);
+  await popup.locator('#resume').click();
+  await popup.locator('#page-version').waitFor();
   await page.bringToFront();
   const draft = { pageId, version, body: '已结算订单是否允许退款？', targetId: (await targets()).items[0].targetId };
   await denied('click_element', { pageId, version, tabId: await activeTab(), targetId: draft.targetId }, /open_tab/);
@@ -739,12 +756,25 @@ test('DraftPins: 无密钥 stdio 自动连接、接管、双向批注和重载�
   await popup.locator('#agent > summary').click();
   await popup.getByText('已连接', { exact: true }).waitFor();
   assert.equal((await read('list_pages')).items.length, 6);
+  // Enabling the entry does not grant live access. A later enrollment
+  // must respect an explicit pause, including when added alongside another URL.
+  await popup.locator('#enable-page').click();
+  await unrelated.waitForSelector('html > [popover]:popover-open', { state: 'attached' });
+  assert.equal((await read('list_pages')).items.length, 6);
+  await popup.locator('#pause-options').click();
+  await popup.locator('#pause-page').click();
+  await popup.locator('#paused').waitFor();
   // Opening a URL, even under an existing group's path, never enrolls it.
   const childUrl = url + '/new#/confirm';
   const child = await openTab(childUrl);
-  await child.opened.waitForSelector('html > [popover]:popover-open', { state: 'attached' });
+  await expectInactive(child, childUrl);
   assert.deepEqual((await read('list_pages', { tabId: child.tabId })).items, []);
-  await read('add_group_pages', { groupId, pages: [{ url: childUrl, title: '确认订单' }] });
+  await read('add_group_pages', { groupId, pages: [{ url: childUrl, title: '确认订单' }, { url: unrelated.url() }] });
+  await child.opened.waitForSelector('html > [popover]:popover-open', { state: 'attached' });
+  const excluded = (await read('list_pages', { groupId })).items.find(item => item.url === unrelated.url());
+  assert.equal(excluded.tabState, 'paused');
+  assert.equal(excluded.version, null);
+  assert.equal(await unrelated.locator('html > [popover]').count(), 0);
   await popup.waitForFunction(async url => {
     const { registry } = await chrome.storage.local.get('registry');
     const { id } = registry.routes.find(route => route.url === url);

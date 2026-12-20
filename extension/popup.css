@@ -35,12 +35,37 @@ button:disabled { cursor: default; opacity: .55; }
 .secondary:hover:enabled, .action:hover:enabled, summary:hover, footer button:hover:enabled { background: var(--hover); }
 
 .brand { display: flex; align-items: center; gap: 7px; padding: 15px 18px; }
-.brand h1 { font-size: 14px; font-weight: 670; letter-spacing: -.25px; }
-#tracked {
-  display: flex; align-items: center; gap: 3px; margin-left: auto; padding: 1px 8px 1px 6px;
+.brand h1 { margin-right: auto; font-size: 14px; font-weight: 670; letter-spacing: -.25px; }
+#tracked, #paused {
+  display: flex; align-items: center; gap: 3px; padding: 1px 8px 1px 6px;
   background: #eaf7f0; color: var(--green); font-size: 12px; font-weight: 550; line-height: 20px; border-radius: 20px;
 }
-#tracked svg { width: 14px; height: 14px; stroke-width: 2; }
+#paused { color: #57575b; background: var(--surface); gap: 4px; }
+#tracked svg, #paused svg, #pause-options svg { width: 14px; height: 14px; stroke-width: 2; }
+#pause-options {
+  gap: 2px; padding: 3px 5px; margin: -3px -5px -3px 0;
+  font-size: 12.5px; font-weight: 500; color: var(--muted);
+}
+#pause-options:hover, .brand:has(+ #pause-menu:popover-open) #pause-options,
+#pause-menu button:hover { background: var(--hover); }
+#pause-menu {
+  position: fixed; inset: 45px 12px auto auto; margin: 0; width: 256px; padding: 5px;
+  border-radius: 13px; border: 1px solid var(--line); color: var(--ink);
+  box-shadow: 0 4px 20px #1c19231a, 0 1px 4px #1c19230a;
+}
+#pause-menu button {
+  width: 100%; justify-content: flex-start; align-items: flex-start; gap: 9px;
+  padding: 9px 10px; text-align: left; font-size: 13.5px; font-weight: 530;
+}
+#pause-menu svg { margin-top: 2px; color: #53545a; }
+#expand-site { margin-bottom: 5px; }
+#expand-site:not([hidden]) + #pause-page { border-top: 1px solid var(--line); }
+#pause-menu span { min-width: 0; }
+#pause-host { display: block; font-weight: 400; font-size: 12px; color: var(--muted); white-space: normal; overflow-wrap: anywhere; }
+#pause-menu .hint { border-top: 1px solid var(--line); margin: 4px 6px 0; padding: 8px 4px 4px; font-size: 12px; }
+#enable-actions .hint { margin-top: 9px; }
+#paused-actions { margin-top: 12px; }
+#resume { margin-top: 12px; width: 100%; min-height: 38px; font-size: 13.5px; }
 main { padding: 0 10px 5px; }
 .page { margin: 0 -10px 5px; padding: 1px 18px 16px; border-bottom: 1px solid var(--line); }
 .identity { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }

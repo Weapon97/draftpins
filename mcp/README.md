@@ -124,10 +124,12 @@ npx skills add Weapon97/draftpins --skill draftpins -a claude-code -p
 Agent 用已有的文档工具提取链接。只要连接了本机 MCP，就可以开关标签页，无需额外授权。
 
 - **打开**：对每个链接调用 `open_tab({url})`，使用完整的 HTTP(S) 地址，保留查询参数和路由片段。返回的 `tabId` 标识新开的后台页，不代表页面已经加载。
-- **核对**：当 `list_projects.tabDiagnostics` 为 `true` 时，用 `list_pages({groupId, tabId, waitMs: 3000})` 等待就绪（最多 8000 毫秒）。`open_tab` 和指定 `tabId` 的 `list_pages` 都返回 `tabStatus`。`state` 为 `ready` 后，用实际匹配的 `pageId` 和 `tabId` 查看并批注。打开新网页不会自动加入 DraftPins。若加载后仍未匹配，核对实际网址。只有用户明确要求加入目标组时才用 `add_group_pages`，也可以请用户在网页右下角点「分组」加入。然后重新核对，勿反复开页。
+- **核对**：当 `list_projects.tabDiagnostics` 为 `true` 时，用 `list_pages({groupId, tabId, waitMs: 3000})` 等待就绪（最多 8000 毫秒）。`open_tab` 和指定 `tabId` 的 `list_pages` 都返回 `tabStatus`。`state` 为 `ready` 后，用实际匹配的 `pageId` 和 `tabId` 查看并批注。打开新网页或启用网站入口不会自动加入 DraftPins。若加载后仍未匹配，核对实际网址。只有用户明确要求加入目标组时才用 `add_group_pages`，也可以请用户在插件弹窗里点「分组」加入。加入后只启用指定页面，手动停用设置优先。然后重新核对，勿反复开页。
 - **关闭**：按用户要求调用 `close_tab({tabId})`。沿用打开时的分组，只关闭本任务新开且 `tabStatus.managed` 为 `true` 的页面。`active` 表示是否为窗口的活动标签页。用户切入或固定后，即使再次切回后台，管理权也不会恢复。
 
 `items` 为空时先看 `tabStatus.reason` 和 `retryable`。加载中（`loading`）、扩展初始化中（`initializing`）或暂时查不到标签页（`lookup_failed`），用同一个 `tabId` 等待重试，不要重复开页。扩展持续无响应（`unresponsive`）请用户刷新页面。网址或分组不符（`url_mismatch`、`group_mismatch`）先核对跳转及分组，暂停（`suspended`）需用户激活。浏览器已关闭（`closed`）或替换（`replaced`）标签页时，停止使用旧编号，用 `list_pages({groupId})` 重新核对。替换后的标签页不会自动继承原来的管理权限。
+
+如果 `tabState` 或 `tabStatus.state` 为 `paused`，表示用户已在 DraftPins 中停用该页面或网站的批注。不要尝试唤醒或重复开页。已有批注和版本记录仍可查阅；如需查看实时页面，请用户在插件弹窗中重新启用批注。
 
 ### 唤醒已卸载的标签页
 

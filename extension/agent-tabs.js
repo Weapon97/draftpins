@@ -188,6 +188,7 @@ export async function tabStatus(grant, tabId, groupId, routes) {
   const probe = await Promise.race([request, timeout]);
   clearTimeout(timer);
   if (!probe) return result('unresponsive', '扩展未注入或无响应，持续失败时请刷新页面。', true);
+  if (probe.paused) return result('paused', '此页面已停用批注，请在 DraftPins 插件弹窗中重新启用。');
   if (probe.failed) return result('version_error', '页面版本读取失败，请重试读取版本。');
   if (probe.loading || !probe.version) return result('initializing', 'DraftPins 正在读取页面和版本。', true);
   if (probe.groupId !== selected || probe.pageId !== route.id) return result('group_mismatch', '页面或分组已变化，请重新核对。');
