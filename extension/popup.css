@@ -69,7 +69,8 @@ button:disabled { cursor: default; opacity: .55; }
 main { padding: 0 10px 5px; }
 .page { margin: 0 -10px 5px; padding: 1px 18px 16px; border-bottom: 1px solid var(--line); }
 .identity { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
-#page-title { font-size: 19px; font-weight: 660; line-height: 1.36; letter-spacing: -.3px; overflow-wrap: anywhere; }
+.page h2 { font-size: 19px; font-weight: 660; line-height: 1.36; letter-spacing: -.3px; overflow-wrap: anywhere; }
+#file-access p { margin-top: 8px; color: var(--muted); font-size: 13px; line-height: 1.6; }
 #page-version { padding: 2px 7px; border-radius: 6px; background: var(--surface); color: #57575b; font-size: 11.5px; font-weight: 600; }
 #page-meta { margin-top: 2px; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
 .page-actions { display: flex; gap: 9px; margin-top: 16px; }

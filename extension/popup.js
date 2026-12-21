@@ -1,4 +1,4 @@
-import { pageUrl, personalProject } from './model.js';
+import { fileName, pageUrl, personalProject } from './model.js';
 import { exportBackup } from './backup.js';
 import { orderedGroups, selectedGroup } from './groups.js';
 import './group-confirm.js';
@@ -12,7 +12,9 @@ const replacement = $('replacement');
 const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
 const url = pageUrl(tab?.url, true);
 const address = url && new URL(url);
-const defaultTitle = (tab?.title?.trim() || address?.hostname || '').slice(0, 100);
+const localFile = address?.protocol === 'file:';
+const localName = localFile ? fileName(address) : '';
+const defaultTitle = (tab?.title?.trim() || address?.hostname || localName).slice(0, 100);
 let isTracked = false;
 let trackedPageId;
 let busy = false;
@@ -43,7 +45,7 @@ function updatePageSettings() {
 function showPage(title) {
   $('page-title').textContent = title;
   $('page-title').title = title;
-  $('page-meta').textContent = address.host;
+  $('page-meta').textContent = localFile ? '本地 HTML · ' + localName : address.host;
   $('page-meta').title = url;
 }
 
@@ -408,7 +410,8 @@ function showAvailability({ mode, pagePaused, sitePaused, siteEnabled }) {
   $('tracked').hidden = !enabled;
   $('tracked').querySelector('span').textContent = isTracked ? '已加入' : siteEnabled ? '本站已启用' : '本页已启用';
   $('pause-options').hidden = !enabled;
-  $('expand-site').hidden = siteEnabled;
+  $('enable-site').hidden = $('pause-site').hidden = localFile;
+  $('expand-site').hidden = localFile || siteEnabled;
   $('pause-host').textContent = address.hostname;
   $('enable-actions').hidden = mode !== 'off';
   $('enabled-actions').hidden = !enabled;
@@ -472,9 +475,16 @@ async function loadSettings(resuming = false) {
   updatePageSettings();
 }
 
+$('file-settings').addEventListener('click', () => {
+  chrome.tabs.create({ url: 'chrome://extensions/?id=' + chrome.runtime.id });
+});
+
 try {
   if (!url || tab.incognito) {
-    showStatus('请在普通窗口中打开要批注的网页。');
+    showStatus('请在普通窗口中打开网页或本地 HTML 文件。');
+  } else if (localFile && !await chrome.extension.isAllowedFileSchemeAccess()) {
+    $('file-access').hidden = false;
+    showStatus();
   } else {
     await loadSettings();
     showStatus();

@@ -77,7 +77,7 @@ export function restoreBackup(backup) {
     }
     check(pageUrl(url, true) === url && url && !registry.routes.some(route => route.url === url));
     if (entryUrl) {
-      check(pageUrl(entryUrl) === entryUrl && new URL(entryUrl).origin === new URL(url).origin);
+      check(pageUrl(entryUrl) === entryUrl && webAddress(entryUrl)?.origin === new URL(url).origin);
       if (legacy) check(prototype && prototypeAt(registry, entryUrl) === prototype);
     }
     registry.routes.push(route);

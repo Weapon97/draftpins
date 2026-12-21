@@ -1,6 +1,17 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { inPrototype, pageUrl, scopesOverlap } from '../extension/model.js';
+import { inPrototype, pageUrl, scopesOverlap, webAddress } from '../extension/model.js';
+
+test('本地 HTML 保留查询和路由，不匹配网站、目录或其他文件类型', () => {
+  const url = 'file:///tmp/Orders.HTM?view=all';
+  assert.equal(pageUrl(url + '#/orders#intro', true), url + '#/orders');
+  assert.equal(pageUrl(url + '#intro', true), url);
+  assert.equal(webAddress(url), null);
+  for (const value of ['file:///tmp/', 'file:///tmp/data.txt?x=.html', 'file://server/docs/a.html',
+    'https://user:pass@example.org/page.html', 'chrome://extensions/']) {
+    assert.equal(pageUrl(value), null);
+  }
+});
 
 test('旧备份的原型范围不越过站点、路径边界或入口参数', () => {
   const host = 'https://demo.example';

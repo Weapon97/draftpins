@@ -2,7 +2,8 @@
 // demand, or when revisiting a page the user already follows.
 (() => {
   if (globalThis.prototypeNotesEntry || document.contentType !== 'text/html' ||
-      !/^https?:$/.test(location.protocol) || chrome.extension.inIncognitoContext) return;
+      !['http:', 'https:', 'file:'].includes(location.protocol) || chrome.extension.inIncognitoContext) return;
+  if (location.protocol === 'file:' && (location.host || !/\.html?$/i.test(location.pathname))) return;
 
   function address() {
     const [base, fragment] = location.href.split('#', 2);

@@ -4,6 +4,7 @@ import { deleteGroup } from './group-deletion.js';
 import { migrateUngroupedPages } from './group-migration.js';
 
 export const groupTools = ['create_group', 'rename_group', 'add_group_pages', 'migrate_ungrouped_pages', 'remove_group_pages', 'delete_group'];
+const invalidUrl = '请提供不含账号或密码的完整 HTTP(S) 网页地址。';
 
 export function canManageGroups(grant) {
   return Boolean(grant.all && grant.write && !grant.pageId && !grant.projectId);
@@ -22,10 +23,8 @@ export function addGroupPages(index, groupId, pages, changes) {
       route = byId.get(pageId);
       if (!route || url !== undefined) throw new Error('请用 list_pages 核对 pageId，或只提供网址。');
     } else {
-      const address = typeof url === 'string' && /^https?:\/\//i.test(url) && pageUrl(url, true);
-      if (!address || new URL(address).hostname === 'chromewebstore.google.com') {
-        throw new Error('请提供不含账号或密码的完整 HTTP(S) 网页地址。');
-      }
+      const address = pageUrl(url, true);
+      if (!address || new URL(address).hostname === 'chromewebstore.google.com') throw new Error(invalidUrl);
       route = byUrl.get(address);
       if (!route) {
         const { host, pathname, hash } = new URL(address);
@@ -66,7 +65,12 @@ export async function manageGroup(index, name, args, { store, getPage, notifyGro
   const changes = { registry: index };
   const result = { groupId };
   if (create || name === 'add_group_pages') {
-    result.pages = addGroupPages(index, groupId, args.pages ?? [], changes);
+    // Only the browser's tab picker can enroll a local file by URL.
+    const pages = args.pages ?? [];
+    if (pages.some(({ url }) => url !== undefined && (typeof url !== 'string' || !/^https?:\/\//i.test(url)))) {
+      throw new Error(invalidUrl);
+    }
+    result.pages = addGroupPages(index, groupId, pages, changes);
   } else if (name === 'rename_group') {
     renameGroup(index, group, args.name);
   } else if (name === 'remove_group_pages') {

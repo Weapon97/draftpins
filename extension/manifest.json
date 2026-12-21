@@ -1,13 +1,13 @@
 {
   "manifest_version": 3,
   "name": "DraftPins",
-  "description": "在在线 HTML 上标记口头规则，刷新时追踪版本变化。",
+  "description": "在网页和本地 HTML 上写批注，刷新时追踪版本变化。",
   "version": "0.8.9",
   "minimum_chrome_version": "120",
   "permissions": ["activeTab", "alarms", "scripting", "storage", "unlimitedStorage"],
   "host_permissions": ["<all_urls>"],
   "content_scripts": [{
-    "matches": ["http://*/*", "https://*/*"],
+    "matches": ["http://*/*", "https://*/*", "file:///*"],
     "js": ["entry.js"],
     "run_at": "document_idle"
   }],

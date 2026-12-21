@@ -4,7 +4,7 @@ import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/pr
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
 import { exportBackup, restoreBackup } from '../extension/backup.js';
@@ -286,6 +286,78 @@ async function workspace(t) {
   return { page, browser, worker, base, popup, popupUrl, cdp, downloads, site, ui, until, press, show, enable,
     showCard, copyPng, pinHasColor, chooseMarkers, hoverPin, expectAnnotatedPage, readStorage, quickEntry };
 }
+
+test('文件网址未授权时，弹窗引导打开扩展详情', async t => {
+  const { page, browser, popupUrl, downloads, popup } = await workspace(t);
+  const file = join(downloads, 'orders.html');
+  await writeFile(file, original);
+  await page.goto(pathToFileURL(file).href);
+  const settings = await browser.newPage();
+  const details = 'chrome://extensions/?id=' + new URL(popupUrl).host;
+  await settings.goto(details);
+  await settings.locator('#allow-on-file-urls').click();
+  await settings.close();
+  await page.bringToFront();
+  const tool = await popup(true);
+  await tool.screenshot(new URL('../test-results/file-access.png', import.meta.url));
+  assert.ok(await tool.evaluate(() => !document.querySelector('#file-access').hidden && document.querySelector('#page').hidden));
+  const opened = browser.waitForEvent('page', { timeout: 3000 });
+  await tool.click('file-settings');
+  await (await opened).waitForURL(details, { timeout: 3000 });
+});
+
+test('本地 HTML：按文件启用，刷新恢复批注，修改后记录新版本', async t => {
+  const { page, downloads, popup, quickEntry, press, show, expectAnnotatedPage, readStorage, until } = await workspace(t);
+  const file = join(downloads, '订单 原型.html');
+  const url = pathToFileURL(file).href;
+  await writeFile(file, original);
+  await page.goto(url + '#refund');
+  const tool = await popup(true);
+  await tool.screenshot(new URL('../test-results/local-file.png', import.meta.url));
+  assert.equal(await tool.evaluate(() => document.querySelector('#page-meta').textContent), '本地 HTML · 订单 原型.html');
+  assert.ok(await tool.evaluate(() => document.querySelector('#enable-site').hidden));
+  await tool.click('enable-page');
+  await quickEntry();
+  await tool.evaluate(() => window.close());
+  assert.deepEqual(exportBackup(await readStorage()).pages, []);
+  await press('写批注');
+  await show('点一下要批注的位置');
+  await page.locator('#refund').click();
+  await show('新批注');
+  await page.keyboard.insertText('本地退款规则');
+  await press('保存批注');
+  await show('本地退款规则');
+  await page.goto('about:blank');
+  await page.goto(url);
+  await expectAnnotatedPage();
+  const scope = await popup();
+  assert.ok(await scope.evaluate(() => document.querySelector('#pause-site').hidden &&
+    document.querySelector('#expand-site').hidden));
+  await scope.click('pause-options');
+  await scope.click('pause-page');
+  await until(() => scope.evaluate(() => !document.querySelector('#paused').hidden), '本地文件未停用');
+  await scope.click('resume');
+  await expectAnnotatedPage();
+  await scope.evaluate(() => window.close());
+  await writeFile(file, changed);
+  await page.reload();
+  await expectAnnotatedPage();
+  await show('页面已更新');
+  const backup = exportBackup(await readStorage());
+  const [saved] = exportBackup(restoreBackup(backup)).pages;
+  assert.equal(saved.url, url);
+  assert.equal(saved.threads[0].records[0].body, '本地退款规则');
+  assert.ok(saved.threads[0].attachmentId);
+  assert.equal(saved.versions.length, 2);
+  assert.match(saved.versions[1].html, /退款原因/);
+
+  const other = join(downloads, '另一页.htm');
+  await writeFile(other, original);
+  await page.goto(pathToFileURL(other).href);
+  const fresh = await popup();
+  assert.ok(await fresh.evaluate(() => !document.querySelector('#enable-actions').hidden));
+  assert.equal((await readStorage()).registry.routes.length, 1);
+});
 
 test('默认隐藏入口：启用本页只匹配当前路由，启用本站不自动建档', async t => {
   const { page, base, worker, popup, until, quickEntry, press, show, readStorage } = await workspace(t);

@@ -153,7 +153,8 @@
   }
 
   async function getSource() {
-    if (page.renderedSource) return renderedSource();
+    // Use only the open document for local files, never a second file request.
+    if (location.protocol === 'file:' || page.renderedSource) return renderedSource();
     const first = !page.versions.length;
     try {
       return { source: await fetchSource() };

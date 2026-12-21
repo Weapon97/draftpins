@@ -3,8 +3,8 @@ import { chooseProject, inGroup, joinGroup, leaveGroup, mergePage, migrateGroups
 import { addGroupPages } from './group-management.js';
 import { deleteGroup } from './group-deletion.js';
 import { migrateUngroupedPages, ungroupedCounts } from './group-migration.js';
-import { blankPage, blankRegistry, contentRevision, observe, pageKey, pageUrl, personalProject, pinColors,
-  setPinColor, sitePattern, snapshotKey, workspaceFiles } from './model.js';
+import { blankPage, blankRegistry, contentRevision, fileName, observe, pageKey, pageUrl, personalProject, pinColors,
+  setPinColor, sitePattern, snapshotKey, webAddress, workspaceFiles } from './model.js';
 import { exportBackup, restoreBackup } from './backup.js';
 import { availability, isPaused, setAvailability } from './availability.js';
 import { agentLink } from './agent-link.js';
@@ -171,7 +171,8 @@ async function trackPage(index, url, title, groupId, tabId) {
 }
 
 function tabTitle(tab, url) {
-  return (tab.title?.trim() || new URL(url).hostname).slice(0, 100);
+  const address = new URL(url);
+  return (tab.title?.trim() || address.hostname || fileName(address)).slice(0, 100);
 }
 
 async function groupTabs(index, groupId, windowId) {
@@ -233,7 +234,7 @@ async function dispatch(message, sender) {
     const { mode } = await availability(url, route);
     if (mode === 'paused' || mode === 'off') return null;
     const documentUrl = pageUrl(message.documentUrl);
-    const sameSite = documentUrl && new URL(documentUrl).origin === new URL(url).origin;
+    const sameSite = webAddress(documentUrl)?.origin === new URL(url).origin;
     const sourceUrl = sameSite ? documentUrl : pageUrl(url);
     const entryUrl = sourceUrl !== pageUrl(url) ? sourceUrl : undefined;
     if (route && route.entryUrl !== entryUrl) {
@@ -726,7 +727,7 @@ async function handlePopup(message, index) {
     return records.registry.routes.length;
   }
   const url = pageUrl(message.url, true);
-  if (!url) throw new Error('请打开一个 HTTP 或 HTTPS 网页。');
+  if (!url) throw new Error('请打开网页或本地 HTML 文件。');
   if (message.type === 'set-availability') return setAvailability(url, message);
   const route = index.routes.find(item => item.url === url);
   if (message.type === 'setup') return {

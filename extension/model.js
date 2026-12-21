@@ -1,6 +1,7 @@
-export function webAddress(value) {
+function pageAddress(value) {
   try {
     const url = new URL(value);
+    if (url.protocol === 'file:') return !url.host && /\.html?$/i.test(url.pathname) ? url : null;
     if (!['http:', 'https:'].includes(url.protocol) || !url.href.startsWith(url.origin + '/')) return null;
     return url;
   } catch {
@@ -8,11 +9,26 @@ export function webAddress(value) {
   }
 }
 
+// Legacy site rules and Agent-supplied links are web-only.
+export function webAddress(value) {
+  const url = pageAddress(value);
+  return url?.protocol === 'file:' ? null : url;
+}
+
 export function pageUrl(value, keepHashRoute = false) {
-  const url = webAddress(value);
+  const url = pageAddress(value);
   if (!url) return null;
   url.hash = keepHashRoute && /^#!?\//.test(url.hash) ? url.hash.split('#', 2).join('#') : '';
   return url.href;
+}
+
+export function fileName(address) {
+  const name = address.pathname.split('/').at(-1);
+  try {
+    return decodeURIComponent(name);
+  } catch {
+    return name;
+  }
 }
 
 // Only used to interpret the prototype rules in older data and backups.

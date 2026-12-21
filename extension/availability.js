@@ -1,14 +1,17 @@
-import { pageUrl } from './model.js';
+import { pageUrl, sitePattern } from './model.js';
 
 // Keep preferences outside the page registry. A stored pause flag is a
 // deliberate choice (true: paused, false: enabled); a missing key is neither.
 function keys(url) {
-  return { page: 'pause:page:' + url, site: 'pause:site:' + new URL(url).hostname };
+  const page = 'pause:page:' + url;
+  const { hostname } = new URL(url);
+  return hostname ? { page, site: 'pause:site:' + hostname } : { page };
 }
 
 export async function availability(url, tracked) {
-  const { page, site } = keys(url);
-  const saved = await chrome.storage.local.get([page, site]);
+  const scopes = keys(url);
+  const { page, site } = scopes;
+  const saved = await chrome.storage.local.get(Object.values(scopes));
   const pagePaused = saved[page] === true;
   const sitePaused = saved[site] === true;
   const siteEnabled = saved[site] === false;
@@ -32,16 +35,18 @@ export async function pausedUrls(urls) {
 }
 
 export async function setAvailability(url, { tabId, scope, enabled }) {
-  if (!['page', 'site'].includes(scope) || typeof enabled !== 'boolean') throw new Error('请选择批注范围。');
+  const scopes = keys(url);
+  if (!Object.hasOwn(scopes, scope) || typeof enabled !== 'boolean') throw new Error('请选择批注范围。');
   const tab = await chrome.tabs.get(tabId);
   if (tab.incognito || tab.pendingUrl || pageUrl(tab.url, true) !== url) {
     throw new Error('页面已切换，请重新打开 DraftPins。');
   }
-  const key = keys(url)[scope];
+  const key = scopes[scope];
   await chrome.storage.local.set({ [key]: !enabled });
 
   // Never reload a user's tab. Frozen/discarded documents check again on resume.
-  const tabs = await chrome.tabs.query({ url: '*://' + new URL(url).hostname + '/*' });
+  const pattern = scope === 'site' ? '*://' + new URL(url).hostname + '/*' : sitePattern(url);
+  const tabs = await chrome.tabs.query({ url: pattern });
   for (const target of tabs) {
     const address = pageUrl(target.url, true);
     if (!address || target.incognito || target.discarded || keys(address)[scope] !== key) continue;

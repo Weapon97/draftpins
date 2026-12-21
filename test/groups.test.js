@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { runTool } from '../extension/agent-tools.js';
 import { exportBackup, restoreBackup } from '../extension/backup.js';
+import { addGroupPages } from '../extension/group-management.js';
 import { leaveGroup, migrateGroups, pageView } from '../extension/groups.js';
 
 const at = '2026-12-14T08:00:00.000Z';
@@ -18,6 +19,17 @@ test('只读或限制范围的连接不能管理分组', async () => {
     await assert.rejects(runTool(grant, 'migrate_ungrouped_pages', { groupId: 'orders', pageIds: ['edit'] }, index, {}),
       /不允许管理分组/);
   }
+});
+
+test('本地 HTML 可从已选标签页加入分组，Agent 不能按文件路径添加', async () => {
+  const index = { projects: [{ id: 'orders', name: '订单' }], routes: [] };
+  const pages = [{ url: 'file:///tmp/orders.html', title: '订单' }];
+  await assert.rejects(runTool({ all: true, write: true }, 'add_group_pages',
+    { groupId: 'orders', pages }, index, {}), /HTTP/);
+  assert.equal(index.routes.length, 0);
+  const [added] = addGroupPages(index, 'orders', pages, {});
+  assert.equal(added.url, pages[0].url);
+  assert.deepEqual(index.routes[0].groupIds, ['orders']);
 });
 
 test('只建组、未加入页面时也能恢复备份', () => {
