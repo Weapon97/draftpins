@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DraftPins · Side Chat</title>
+<link rel="stylesheet" href="side-chat.css">
+<header>
+  <button id="switch" popovertarget="menu" aria-label="切换临时对话">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path id="chat-icon" d="M7 18.5 3 21v-6a5 5 0 0 1-1-3V9a5.5 5.5 0 0 1 5.5-5.5h9A5.5 5.5 0 0 1 22 9v4a5.5 5.5 0 0 1-5.5 5.5ZM7.5 9.5h9M7.5 13h5"/></svg>
+    <span id="title">新对话</span>
+    <svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+  </button>
+  <button class="icon" id="new" title="新建对话" aria-label="新建对话">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16"/></svg>
+  </button>
+</header>
+<div id="menu" popover aria-label="本标签页的对话">
+  <p>本标签页的对话</p>
+  <div id="choices"></div>
+  <button id="new-choice">＋ 新建对话</button>
+</div>
+<main id="scroll">
+  <section id="setup" hidden>
+    <img src="icons/draftpins-48.png" alt="" width="38" height="38">
+    <h1>连接本地 Codex</h1>
+    <p>需要已登录的 Codex CLI 和 Node.js 22+。在 DraftPins 仓库根目录运行一次：</p>
+    <div class="command">
+      <code id="install"></code>
+      <button class="icon" id="copy" aria-label="复制安装命令" title="复制安装命令">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 8h12v13H8zM15 5V3H3v13h2"/></svg>
+      </button>
+    </div>
+    <p>把末尾的 <code>.</code> 换成要查阅的项目路径。多个路径用空格分隔，保留 <code>.</code> 则使用当前目录。</p>
+    <p>支持 macOS 和 Linux 的 Chrome。使用 Chromium 时，在 <code>install.mjs</code> 后加 <code>--chromium</code>。</p>
+    <p>问题和引用会交给 Codex 配置的模型。请只注册可信项目，并在写入前核对 MCP 请求。</p>
+    <button class="primary" id="connect">连接本机</button>
+    <p id="connection" role="status"></p>
+  </section>
+  <section id="empty" hidden>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path id="spark" d="M10 3c1 7.6 1.5 8.2 8.5 9.5-7 1.2-7.5 1.9-8.5 9.5-1.2-7.6-1.8-8.3-8.5-9.5C8.2 11.2 8.8 10.6 10 3ZM19 1v6m-3-3h6"/></svg>
+    <h1 id="intro">想了解什么？</h1>
+    <p>在网页上划词，点「询问 Agent」添加引用。可以选几处再一起问。</p>
+    <div id="suggestions" hidden>
+      <button>结合项目解释一下</button>
+      <button id="compare">和现有实现有什么区别？</button>
+    </div>
+  </section>
+  <div id="messages" role="log" aria-label="临时对话"></div>
+  <div id="progress" role="status" hidden></div>
+  <button id="restart" class="primary" hidden>开始新对话</button>
+</main>
+<section id="approval" hidden aria-labelledby="request">
+  <h2 id="request">允许这次工具调用？</h2>
+  <strong id="tool"></strong>
+  <pre id="details" tabindex="0"></pre>
+  <div class="actions">
+    <button id="decline">拒绝</button>
+    <button class="primary" id="allow">允许本次</button>
+  </div>
+</section>
+<p id="error" role="alert"></p>
+<form id="composer" hidden>
+  <div id="references" aria-label="待发送的引用"></div>
+  <textarea id="question" rows="2" maxlength="12000" aria-label="问题" placeholder="输入问题，或在网页上划词…" autocomplete="off"></textarea>
+  <div class="tools">
+    <span id="agent">Codex</span>
+    <label id="project-label" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM3 10h18"/></svg>
+      <select id="project" aria-label="本地项目"></select>
+    </label>
+    <button class="icon primary" id="send" type="submit" aria-label="发送" title="发送 (Enter)" disabled>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7"/><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+    </button>
+  </div>
+</form>
+<footer>
+  <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke-dasharray="4 3"/><path d="M12 7v5l3 2"/></svg>
+  收起可继续，关闭标签页后清除对话
+</footer>
+<dialog id="confirm">
+  <form method="dialog">
+    <h2>结束这段对话？</h2>
+    <p id="end-title"></p>
+    <p>将停止生成并清除消息和草稿。已保存的批注和备忘录不受影响。</p>
+    <div class="actions">
+      <button value="cancel" autofocus>取消</button>
+      <button id="end" value="end">结束对话</button>
+    </div>
+  </form>
+</dialog>
+<script src="markdown.js"></script>
+<script type="module" src="side-panel.js"></script>
+</html>

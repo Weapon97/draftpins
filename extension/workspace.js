@@ -373,6 +373,15 @@
   globalThis.prototypeNotesEntry.status = () => ({
     pageId: page?.id, groupId: page?.groupId, version, loading: Boolean(!page || refreshing), failed: Boolean(issue && !version)
   });
+  globalThis.prototypeNotesEntry.workspaceSelectionRoot = () =>
+    host?.isConnected && !pick && !compose && !panel && !revealing && !linking ? shadow : null;
+  globalThis.prototypeNotesEntry.writeSelection = range => {
+    if (!pick || range.collapsed || !range.commonAncestorContainer.isConnected) return;
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    chooseQuote();
+  };
 
   chrome.runtime.onMessage.addListener((message, _sender, respond) => {
     // Switching groups preserves unsent replies. Deleting their group must clear them even in another view.

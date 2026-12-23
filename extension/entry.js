@@ -94,6 +94,7 @@
     dialogs.observe(document.documentElement, { subtree: true, attributes: true, attributeFilter: ['open'] });
   }
   function hide() {
+    globalThis.prototypeNotesEntry.hideSelection?.();
     dialogs.disconnect();
     host.remove();
   }
@@ -111,7 +112,8 @@
     current = address();
     // A single document can navigate between enabled and paused routes.
     const reply = await chrome.runtime.sendMessage({
-      type: 'prepare', url: current, intent, loaded: Boolean(globalThis.prototypeNotesWorkspace)
+      type: 'prepare', url: current, intent, loaded: Boolean(globalThis.prototypeNotesWorkspace),
+      chatLoaded: Boolean(globalThis.prototypeNotesEntry.hideSelection)
     });
     if (active !== revision) return false;
     if (reply.error) throw new Error(reply.error);
@@ -151,7 +153,16 @@
     button.lastChild.textContent = chrome.runtime?.id ? '重试批注' : '请刷新页面';
     button.title = error.message;
   }
-  globalThis.prototypeNotesEntry = { address, show };
+  globalThis.prototypeNotesEntry = {
+    address, show,
+    selectionRoot() {
+      if (mode !== 'quick' && mode !== 'tracked') return;
+      return host.isConnected ? root : this.workspaceSelectionRoot?.();
+    },
+    async annotateSelection(range) {
+      if (await open('write')) this.writeSelection(range);
+    }
+  };
   chrome.runtime.onMessage.addListener((message, _sender, respond) => {
     if (message.url !== address()) return;
     if (message.type === 'workspace:availability') {

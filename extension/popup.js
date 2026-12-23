@@ -1,6 +1,7 @@
 import { fileName, pageUrl, personalProject } from './model.js';
 import { exportBackup } from './backup.js';
 import { orderedGroups, selectedGroup } from './groups.js';
+import { configureChatPanel } from './side-chat.js';
 import './group-confirm.js';
 
 const $ = id => document.getElementById(id);
@@ -176,6 +177,10 @@ for (const section of disclosures) {
 }
 $('track').addEventListener('click', () => { if (isTracked) launch($('track')); });
 $('open').addEventListener('click', () => launch($('open')));
+$('side-chat').addEventListener('click', () => {
+  chrome.sidePanel.open({ tabId: tab.id }).then(() => window.close(),
+    () => showStatus('无法打开侧栏，请刷新页面后重试。', true));
+});
 project.addEventListener('change', updatePageSettings);
 $('title').addEventListener('input', updatePageSettings);
 $('project-name').addEventListener('input', updatePageSettings);
@@ -415,6 +420,7 @@ function showAvailability({ mode, pagePaused, sitePaused, siteEnabled }) {
   $('pause-host').textContent = address.hostname;
   $('enable-actions').hidden = mode !== 'off';
   $('enabled-actions').hidden = !enabled;
+  $('side-chat').hidden = !enabled || !chrome.sidePanel;
   $('paused').hidden = $('paused-actions').hidden = !paused;
   setting.hidden = paused;
   replacement.hidden = paused || isTracked || !routes.length;
@@ -446,6 +452,8 @@ async function loadSettings(resuming = false) {
   trackedPageId = state.route?.id;
   $('page').hidden = false;
   $('page-version').hidden = true;
+  const { mode } = state.availability;
+  if (mode !== 'off') await configureChatPanel(tab.id, mode !== 'paused');
   showAvailability(state.availability);
   if (pausedScope) {
     showPage(state.route?.title ?? defaultTitle);

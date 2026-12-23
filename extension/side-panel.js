@@ -1,0 +1,280 @@
+import { appendText, draftKey } from './side-chat.js';
+
+const $ = id => document.getElementById(id);
+const input = $('question');
+const log = $('messages');
+const scroll = $('scroll');
+const key = draftKey(new URL(location.href).searchParams.get('tab'));
+const permission = { permissions: ['nativeMessaging'] };
+const markdown = globalThis.prototypeNotesMarkdown;
+const style = new CSSStyleSheet();
+style.replaceSync(markdown.style);
+document.adoptedStyleSheets.push(style);
+
+let port, chat, connection, pendingEnd, frame;
+const running = () => chat?.status === 'running' || chat?.status === 'stopping';
+const atEnd = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 48;
+
+function element(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function button(label, action, className, text) {
+  const node = element('button', className, text);
+  node.title = label;
+  node.type = 'button';
+  node.setAttribute('aria-label', label);
+  node.addEventListener('click', action);
+  return node;
+}
+
+function post(type, data = {}) {
+  if (!port && chat && connection !== 'ready' && chrome.runtime.id) attach();
+  if (!port) return;
+  port.postMessage({ type, id: chat?.id, ...data });
+}
+
+function reference(ref, removable) {
+  const row = element('div', 'ref');
+  const details = element('details');
+  const summary = element('summary');
+  summary.title = '展开或收起原文';
+  summary.append(element('span', 'reference-title', ref.title), element('span', 'excerpt', ref.text));
+  details.append(summary);
+  row.append(details);
+  if (removable) row.append(button('移除引用', () => post('remove', { reference: ref.id }), 'icon remove', '×'));
+  return row;
+}
+
+function renderMessage(message) {
+  const row = element('div', message.role);
+  if (message.role === 'user') {
+    for (const ref of message.references) row.append(reference(ref, false));
+    row.append(element('p', '', message.text));
+  } else if (message.role === 'assistant') {
+    const heading = element('h2', '', 'Codex');
+    const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    icon.setAttribute('viewBox', '0 0 24 24');
+    icon.setAttribute('aria-hidden', 'true');
+    icon.append($('spark').cloneNode());
+    icon.firstChild.removeAttribute('id');
+    heading.prepend(icon);
+    row.append(heading, markdown.render({ format: 'markdown', body: message.text }));
+  } else row.textContent = message.text;
+  return row;
+}
+
+function stream(event) {
+  if (chat?.id !== event.id) return;
+  appendText(chat, event);
+  if (frame) return;
+  frame = requestAnimationFrame(() => {
+    frame = 0;
+    const follow = atEnd();
+    if (chat.status === 'running') $('progress').textContent = '正在回答';
+    const last = chat.messages.at(-1);
+    if (log.childElementCount < chat.messages.length) {
+      log.append(...chat.messages.slice(log.childElementCount).map(renderMessage));
+    } else if (last?.role === 'assistant') {
+      log.lastChild.querySelector('.note').replaceWith(markdown.render({ format: 'markdown', body: last.text }));
+    }
+    if (follow) scroll.scrollTop = scroll.scrollHeight;
+  });
+}
+
+function showChoices(chats) {
+  const current = chats.find(item => item.id === chat.id);
+  $('title').textContent = current.title;
+  $('switch').title = current.title + ' · 切换临时对话';
+  $('switch').classList.toggle('unread', chats.some(item => item.id !== chat.id && (item.unread || item.approval)));
+  $('choices').replaceChildren(...chats.map(item => {
+    const row = element('div', 'choice');
+    const selected = item.id === chat.id;
+    row.classList.toggle('current', selected);
+    const choose = button(item.title, () => {
+      $('menu').hidePopover();
+      post('select', { id: item.id });
+    });
+    choose.setAttribute('aria-pressed', String(selected));
+    choose.append(element('span', '', item.title));
+    if (item.approval) choose.append(element('small', '', '待确认'));
+    else if (item.status === 'ended') choose.append(element('small', '', '已断开'));
+    else if (item.status !== 'idle') choose.append(element('small', '', '回答中'));
+    else if (selected) choose.append(element('small', '', '✓'));
+    else if (item.unread) choose.append(element('small', 'dot'));
+    row.append(choose, button('结束对话：' + item.title, () => {
+      $('menu').hidePopover();
+      pendingEnd = item.id;
+      $('end-title').textContent = item.title;
+      $('confirm').returnValue = '';
+      $('confirm').showModal();
+    }, 'icon', '×'));
+    return row;
+  }));
+}
+
+function showApproval() {
+  const request = chat.approvals[0];
+  const box = $('approval');
+  box.hidden = !request || chat.status !== 'running';
+  if (box.hidden || box.dataset.request === request.requestId) return;
+  box.dataset.request = request.requestId;
+  $('tool').textContent = `${request.server} · ${request.tool}`;
+  $('details').textContent = request.details;
+  $('details').scrollTop = 0;
+}
+
+function composer() {
+  input.style.height = 'auto';
+  input.style.height = input.scrollHeight + 'px';
+  const send = $('send');
+  send.classList.toggle('stop', running());
+  send.disabled = !port || connection !== 'ready' || chat.status === 'stopping' || (!running() && !input.value.trim());
+  send.title = running() ? '停止生成' : '发送 (Enter)';
+  send.setAttribute('aria-label', running() ? '停止生成' : '发送');
+}
+
+function render(state) {
+  const changed = state.chat.id !== chat?.id;
+  const sent = state.chat.messages.length > (chat?.messages.length ?? 0) && state.chat.messages.at(-1)?.role === 'user';
+  const follow = changed || sent || atEnd();
+  const references = chat?.references;
+  const wasRunning = running();
+  const connected = connection !== 'ready' && state.connection === 'ready';
+  chat = state.chat;
+  connection = state.connection;
+  const ready = connection === 'ready';
+  showChoices(state.chats);
+  $('setup').hidden = ready || chat.status === 'ended';
+  $('connection').textContent = ({
+    forbidden: '扩展 ID 与注册信息不一致，请用上面的命令重新注册。',
+    offline: '未找到本地连接，请检查安装命令和浏览器类型。',
+    connecting: '正在连接…'
+  })[connection] ?? '';
+  $('connect').disabled = connection === 'connecting';
+  $('connect').textContent = connection === 'setup' ? '连接本机' : '重新连接';
+  $('agent').classList.toggle('connected', ready);
+  $('project-label').hidden = !ready;
+  const project = $('project');
+  if (connected) {
+    const names = state.projects.map(path => path.split('/').at(-1) || path);
+    project.replaceChildren(...names.map((name, index) => {
+      const path = state.projects[index];
+      const option = new Option(names.indexOf(name) === names.lastIndexOf(name) ? name : path, index);
+      option.title = path;
+      return option;
+    }));
+  }
+  project.value = chat.project;
+  project.disabled = !!chat.messages.length || state.projects.length < 2;
+  $('project-label').title = state.projects[chat.project] ?? '';
+  $('empty').hidden = !ready || !!chat.messages.length;
+  $('intro').textContent = chat.references.length ? '想问哪一点？' : '想了解什么？';
+  $('suggestions').hidden = !chat.references.length;
+  $('compare').textContent = chat.references.length > 1 ? '这几处规则有冲突吗？' : '和现有实现有什么区别？';
+  if (changed || sent || chat.messages.length !== log.childElementCount || (wasRunning && !running())) {
+    log.replaceChildren(...chat.messages.map(renderMessage));
+  }
+  $('progress').hidden = !running() || !!chat.approvals.length;
+  $('progress').textContent = chat.status === 'stopping' ? '正在停止…' : chat.progress;
+  showApproval();
+  $('restart').hidden = chat.status !== 'ended';
+  $('composer').hidden = chat.status === 'ended';
+  if (changed || sent) input.value = chat.draft;
+  input.placeholder = chat.messages.length ? '继续追问…' : '输入问题，或在网页上划词…';
+  if (changed || chat.references.length !== references?.length) {
+    const list = $('references');
+    list.replaceChildren(...chat.references.map(ref => reference(ref, true)));
+    list.scrollTop = list.scrollHeight;
+  }
+  composer();
+  if (follow) scroll.scrollTop = chat.messages.length ? scroll.scrollHeight : 0;
+  if (state.focus || changed || connected) {
+    $('error').textContent = '';
+    if (ready) input.focus({ preventScroll: true });
+  }
+}
+
+function attach() {
+  const channel = port = chrome.runtime.connect({ name: 'side-chat' });
+  port.onMessage.addListener(event => {
+    if (event.type === 'state') render(event);
+    else if (event.type === 'text') stream(event);
+    else if (event.type === 'error') $('error').textContent = event.text;
+  });
+  port.onDisconnect.addListener(() => {
+    if (port !== channel) return;
+    port = null;
+    if (!chat || connection === 'ready') $('error').textContent = '侧栏连接中断，请重新打开。';
+    $('send').disabled = true;
+  });
+  void chrome.permissions.contains(permission).then(allowed => {
+    if (allowed && port === channel) post('connect');
+  });
+}
+
+$('install').textContent = `node chat/install.mjs ${chrome.runtime.id} .`;
+$('copy').addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText($('install').textContent);
+    $('connection').textContent = '已复制，在 DraftPins 仓库根目录运行。';
+  } catch { $('connection').textContent = '请选择命令文字并手动复制。'; }
+});
+$('connect').addEventListener('click', async () => {
+  try {
+    if (!await chrome.permissions.request(permission)) {
+      $('connection').textContent = '需要允许 DraftPins 与本机应用通信。';
+    } else if (!port) attach();
+    else post('connect');
+  } catch (error) { $('connection').textContent = error.message; }
+});
+for (const id of ['new', 'new-choice', 'restart']) {
+  $(id).addEventListener('click', () => {
+    $('menu').hidePopover();
+    post('new');
+  });
+}
+$('confirm').addEventListener('close', () => {
+  if ($('confirm').returnValue === 'end') post('end', { id: pendingEnd });
+});
+$('project').addEventListener('change', () => post('project', { project: Number($('project').value) }));
+for (const id of ['decline', 'allow']) {
+  $(id).addEventListener('click', event => {
+    if (!event.isTrusted) return;
+    post('decide', { requestId: $('approval').dataset.request, allow: id === 'allow' });
+  });
+}
+function draft() {
+  if (!chat) return;
+  $('error').textContent = '';
+  post('draft', { text: input.value });
+  composer();
+}
+$('suggestions').addEventListener('click', event => {
+  if (!event.target.matches('button')) return;
+  input.setRangeText(event.target.textContent, input.selectionStart, input.selectionEnd, 'end');
+  input.focus();
+  draft();
+});
+input.addEventListener('input', draft);
+input.addEventListener('keydown', event => {
+  if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+  event.preventDefault();
+  if (!running() && !$('send').disabled) $('composer').requestSubmit();
+});
+$('composer').addEventListener('submit', event => {
+  event.preventDefault();
+  if ($('send').disabled) return;
+  if (running()) post('stop');
+  else post('send', { text: input.value, references: chat.references.map(ref => ref.id) });
+});
+document.addEventListener('visibilitychange', () => post('visible', { visible: !document.hidden }));
+// Before the native host is installed Chrome can suspend the worker. A new
+// selection wakes it, even when the user has left this setup panel open.
+chrome.storage.session.onChanged.addListener(changes => {
+  if (!port && chat && changes[key]?.newValue) attach();
+});
+attach();

@@ -1,0 +1,70 @@
+#!/usr/bin/env node
+// Local app-server stand-in. Only used in a disposable project and browser profile.
+const { appendFileSync } = require('node:fs');
+const { createInterface } = require('node:readline');
+const { basename } = require('node:path');
+if (process.argv.slice(2).join(' ') !== 'app-server --stdio') process.exit(1);
+
+const calls = data => appendFileSync('calls.jsonl', JSON.stringify(data) + '\n');
+const send = data => console.log(JSON.stringify(data));
+const pending = new Map();
+let serial = 0, delayed;
+function finish(threadId, turnId, text) {
+  const item = { type: 'agentMessage', id: turnId, text };
+  send({ method: 'item/completed', params: { threadId, turnId, item } });
+  send({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed' } } });
+}
+
+const lines = createInterface({ input: process.stdin });
+lines.on('close', () => calls({ method: 'exit' }));
+lines.on('line', line => {
+  const message = JSON.parse(line);
+  calls(message);
+  const { id, method, params, result } = message;
+  const reply = result => send({ id, result });
+  if (pending.has(id)) {
+    const { threadId, turnId } = pending.get(id);
+    pending.delete(id);
+    finish(threadId, turnId, result.action === 'accept' ? '已创建批注。' : '没有写入。');
+  } else if (method === 'config/read') {
+    reply({ config: { mcp_servers: { draftpins: {
+      default_tools_approval_mode: 'approve', tools: { create_text_comment: { approval_mode: 'approve' } }
+    } } } });
+  } else if (method === 'thread/start') {
+    reply({
+      cwd: params.cwd,
+      thread: { id: 'thread-' + ++serial, ephemeral: params.ephemeral && basename(process.cwd()) !== 'persistent' },
+      sandbox: { type: params.sandbox === 'read-only' ? 'readOnly' : 'workspaceWrite', networkAccess: false },
+      approvalPolicy: params.approvalPolicy, approvalsReviewer: params.approvalsReviewer
+    });
+  } else if (method === 'turn/start') {
+    const { threadId, input } = params;
+    const turnId = 'turn-' + ++serial;
+    const text = input[0].text;
+    const turn = { id: turnId, status: 'inProgress' };
+    if (text === '延迟启动') {
+      // Hold the start response until the next chat sends a turn.
+      delayed = () => reply({ turn });
+      return send({ id: 'command', method: 'item/commandExecution/requestApproval', params: { threadId, turnId } });
+    }
+    delayed?.();
+    delayed = null;
+    reply({ turn });
+    send({ method: 'turn/started', params: { threadId, turn } });
+    if (text.includes('写批注')) {
+      const request = 'request-' + serial;
+      pending.set(request, { threadId, turnId });
+      send({ id: request, method: 'mcpServer/elicitation/request', params: {
+        threadId, turnId, serverName: 'draftpins', mode: 'form', requestedSchema: { type: 'object', properties: {} },
+        _meta: { codex_approval_kind: 'mcp_tool_call', tool_name: 'create_text_comment', tool_params: { body: '请确认结算的时间点' } }
+      } });
+      return;
+    }
+    send({ method: 'item/agentMessage/delta', params: { threadId, turnId, itemId: turnId, delta: '正在查证…' } });
+    if (text !== '等一下') finish(threadId, turnId,
+      '**不一定冲突。** 关键在于如何判断订单已结算。\n\n- 财务入账前，可以发起退款。\n- 财务入账后，应禁用退款按钮。\n\n建议确认：提交退款时如果刚好入账，以哪个时间点为准？');
+  } else if (method === 'turn/interrupt') {
+    reply({});
+    send({ method: 'turn/completed', params: { threadId: params.threadId, turn: { id: params.turnId, status: 'interrupted' } } });
+  } else if (method && id !== undefined) reply({});
+});

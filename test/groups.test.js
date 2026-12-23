@@ -9,7 +9,9 @@ const at = '2026-12-14T08:00:00.000Z';
 const anchor = { kind: 'element', description: '确认' };
 const record = { at, version: 1, kind: 'create', body: '同一条规则' };
 
-test('只读或限制范围的连接不能管理分组', async () => {
+test('只读或限制范围的连接不能管理分组', async t => {
+  globalThis.chrome = { runtime: { getManifest: () => ({ version: '0.0.0' }) } };
+  t.after(() => { delete globalThis.chrome; });
   const index = { projects: [{ id: 'orders', name: '订单' }], routes: [] };
   for (const grant of [{ all: true, write: false }, { projectId: 'orders', write: true }, { pageId: 'edit', write: true }]) {
     const capabilities = await runTool(grant, 'list_projects', {}, index, {});

@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
 import { exportBackup, restoreBackup } from '../extension/backup.js';
+import { chatFixture, nativeSupported } from './fixtures/chat.js';
 
 const extension = fileURLToPath(new URL('../extension', import.meta.url));
 const preview = fileURLToPath(new URL('../test-results/preview.png', import.meta.url));
@@ -41,7 +42,7 @@ const guide = fixture('帮助', `<p>这是目录中的独立 HTML 文件。</p>
   <tbody><tr><td>1栋101</td><td>120 ㎡</td><td>40%</td></tr><tr><td>1栋102</td><td>90 ㎡</td><td>30%</td></tr>
   <tr><td>1栋103</td><td>90 ㎡</td><td>30%</td></tr></tbody></table>`);
 
-async function workspace(t) {
+async function workspace(t, { nativeChat = false } = {}) {
   const site = { source: original };
   site.requirements = fixture('需求说明', '<p id="rule">已结算订单以<strong>财务入账</strong>为准。</p>');
   const server = createServer((req, res) => {
@@ -76,13 +77,24 @@ async function workspace(t) {
   const linkPath = join(unpacked, 'agent-link.js');
   const linkSource = await readFile(linkPath, 'utf8');
   await writeFile(linkPath, linkSource.replace('[39127, 39128]', JSON.stringify([server.address().port])));
-  const browser = await chromium.launchPersistentContext('', {
+  const chat = nativeChat ? await chatFixture(temp) : null;
+  if (chat) {
+    // Pregrant only in this temporary copy: headless Chrome has no permission dialog.
+    const path = join(unpacked, 'manifest.json');
+    const manifest = JSON.parse(await readFile(path));
+    manifest.permissions.push('nativeMessaging');
+    manifest.optional_permissions = manifest.optional_permissions.filter(name => name !== 'nativeMessaging');
+    await writeFile(path, JSON.stringify(manifest));
+  }
+  const browser = await chromium.launchPersistentContext(chat?.profile ?? '', {
     channel: 'chromium', viewport: { width: 1120, height: 840 }, deviceScaleFactor: 2,
+    env: chat ? { ...process.env, HOME: chat.home, XDG_CONFIG_HOME: chat.home, CODEX_HOME: chat.home } : undefined,
     args: ['--enable-unsafe-extension-debugging', `--disable-extensions-except=${unpacked}`, `--load-extension=${unpacked}`]
   });
   t.after(() => browser.close());
   const worker = browser.serviceWorkers()[0] ?? await browser.waitForEvent('serviceworker');
   const popupUrl = new URL('popup.html', worker.url()).href;
+  if (chat) chat.install(new URL(popupUrl).host);
   const page = browser.pages()[0];
   const cdp = await browser.newCDPSession(page);
   const downloads = join(temp, 'downloads');
@@ -97,8 +109,14 @@ async function workspace(t) {
       await chromeSession.send('Extensions.triggerAction', { id: new URL(popupUrl).host, targetId: targetInfo.targetId });
       await chromeSession.detach();
     } else await worker.evaluate(() => chrome.action.openPopup());
+    const tool = await extensionView(popupUrl);
+    await until(() => tool.evaluate(() => document.querySelector('#status')?.textContent === ''), '工具栏未识别当前标签');
+    return tool;
+  }
+
+  async function extensionView(url) {
     const target = await until(async () =>
-      (await cdp.send('Target.getTargets')).targetInfos.find(item => item.url === popupUrl), '未打开工具栏弹窗');
+      (await cdp.send('Target.getTargets')).targetInfos.find(item => item.url === url), '未打开 ' + url);
     const { sessionId } = await cdp.send('Target.attachToTarget', { targetId: target.targetId, flatten: false });
     let id = 0;
     async function command(method, params) {
@@ -114,7 +132,7 @@ async function workspace(t) {
         };
         const timer = setTimeout(() => {
           cdp.off('Target.receivedMessageFromTarget', onMessage);
-          reject(new Error('工具栏弹窗未响应'));
+          reject(new Error('扩展页面未响应'));
         }, 3000);
         cdp.on('Target.receivedMessageFromTarget', onMessage);
       });
@@ -130,7 +148,6 @@ async function workspace(t) {
       if (exceptionDetails) throw new Error(exceptionDetails.exception.description);
       return result.value;
     }
-    await until(() => evaluate(() => document.querySelector('#status')?.textContent === ''), '工具栏未识别当前标签');
     return {
       evaluate,
       async screenshot(output = popupPreview) {
@@ -149,6 +166,17 @@ async function workspace(t) {
         node.value = value;
         node.dispatchEvent(new Event('change'));
       }, [id, value]),
+      async press(selector) {
+        const point = await evaluate(selector => {
+          const node = document.querySelector(selector);
+          node.scrollIntoView({ block: 'nearest' });
+          const rect = node.getBoundingClientRect();
+          return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+        }, selector);
+        for (const type of ['mousePressed', 'mouseReleased']) {
+          await command('Input.dispatchMouseEvent', { ...point, type, button: 'left', clickCount: 1 });
+        }
+      },
       click: id => evaluate(id => document.getElementById(id).click(), id)
     };
   }
@@ -283,9 +311,168 @@ async function workspace(t) {
     await until(() => tool.evaluate(() => !document.querySelector('#enabled-actions').hidden), '未启用批注');
     await tool.evaluate(() => window.close());
   }
-  return { page, browser, worker, base, popup, popupUrl, cdp, downloads, site, ui, until, press, show, enable,
+  return { page, browser, worker, base, popup, popupUrl, extensionView, chat, cdp, downloads, site, ui, until, press, show, enable,
     showCard, copyPng, pinHasColor, chooseMarkers, hoverPin, expectAnnotatedPage, readStorage, quickEntry };
 }
+
+async function selectText(page, selector) {
+  const [left, right, y] = await page.locator(selector).evaluate(node => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const rect = range.getBoundingClientRect();
+    return [rect.left + 1, rect.right - 1, rect.top + rect.height / 2];
+  });
+  await page.mouse.move(left, y);
+  await page.mouse.down();
+  await page.mouse.move(right, y, { steps: 10 });
+  await page.mouse.up();
+}
+
+test('Side Chat：划词打开标签页专属侧栏，跨段引用、切换对话、收起后恢复草稿', async t => {
+  const { page, worker, base, site, enable, quickEntry, ui, press, show, until, extensionView, popup, readStorage } = await workspace(t);
+  site.requirements = fixture('订单规则', `<p id="first">已结算订单不允许退款。</p>
+    <p id="second">退款到账后通知客户。</p><p id="third">结算以财务入账为准。</p>`);
+  await page.goto(base + '/requirements');
+  const tabId = await worker.evaluate(async () => (await chrome.tabs.query({ active: true }))[0].id);
+  await selectText(page, '#first');
+  assert.ok(!await ui(function () { return this.querySelector('.quote-actions'); }));
+  await page.evaluate(() => getSelection().removeAllRanges());
+  await enable();
+  await quickEntry();
+  const options = await worker.evaluate(tabId => chrome.sidePanel.getOptions({ tabId }), tabId);
+  assert.ok(options.enabled);
+  assert.equal(options.path, `side-chat.html?tab=${tabId}`);
+  const url = new URL(options.path, worker.url()).href;
+  await selectText(page, '#first');
+  assert.equal(await page.evaluate(() => getSelection().toString()), '已结算订单不允许退款。');
+  await press('询问 Agent');
+  let panel = await extensionView(url);
+  const quotes = () => panel.evaluate(() => [...document.querySelectorAll('#references .excerpt')].map(el => el.textContent));
+  await until(async () => (await quotes()).length, '未显示第一次划词');
+  assert.deepEqual(await quotes(), ['已结算订单不允许退款。']);
+  assert.ok(await panel.evaluate(() => !document.querySelector('#setup').hidden && document.querySelector('#send').disabled));
+  await panel.type('question', '这里有冲突吗？');
+  await selectText(page, '#second');
+  await press('询问 Agent');
+  await until(async () => (await quotes()).length === 2, '第二处划词没有继续当前对话');
+  await selectText(page, '#third');
+  await press('选择对话');
+  await press('＋ 新建对话', '.quote-menu button');
+  await until(async () => (await quotes())[0] === '结算以财务入账为准。', '未新建独立对话');
+  assert.equal(await panel.evaluate(() => document.querySelector('#question').value), '');
+  await selectText(page, '#third');
+  await press('选择对话');
+  await press('已结算订单不允许退款。', '.quote-menu button');
+  await until(async () => (await quotes()).length === 3, '未引用到指定对话');
+  assert.equal(await panel.evaluate(() => document.querySelector('#question').value), '这里有冲突吗？');
+  await worker.evaluate(tabId => chrome.sidePanel.close({ tabId }), tabId);
+  await page.reload();
+  await quickEntry();
+  const tool = await popup();
+  await tool.click('side-chat');
+  panel = await extensionView(url);
+  await until(async () => (await quotes()).length === 3, '收起面板、刷新后丢失引用');
+  assert.ok(await panel.evaluate(() => document.querySelector('#question').value === '这里有冲突吗？' &&
+    document.querySelectorAll('.choice').length === 2));
+  assert.ok(!JSON.stringify(await readStorage()).includes('这里有冲突吗？'));
+  assert.deepEqual(exportBackup(await readStorage()).pages, []);
+  await selectText(page, '#first');
+  await press('写批注', '.quote-actions button');
+  await show('已结算订单不允许退款。');
+  await show('新批注');
+  await page.close();
+  await until(() => worker.evaluate(async key => !(await chrome.storage.session.get(key))[key],
+    'side-chat:' + tabId), '关闭标签页未清除草稿');
+});
+
+test('Side Chat：原生连接、临时线程、写入审批、并行对话、停止和关闭标签页', { skip: !nativeSupported }, async t => {
+  const { page, browser, worker, base, site, chat, extensionView, until, enable, press, popup, readStorage } =
+    await workspace(t, { nativeChat: true });
+  site.source = fixture('订单退款规则', `<p id="settle">已结算订单不允许退款。</p>
+    <p id="refund">订单支付后 24 小时内可以申请退款。</p><p>这段内容不应发送。</p>`);
+  await page.goto(base + '/orders?private=not-for-codex');
+  await enable();
+  await (await popup()).click('track');
+  const current = () => worker.evaluate(async () => (await chrome.tabs.query({ active: true }))[0].id);
+  const tabId = await current();
+  const panelFor = id => extensionView(new URL(`side-chat.html?tab=${id}`, worker.url()).href);
+  await selectText(page, '#settle');
+  await press('询问 Agent');
+  let panel = await panelFor(tabId);
+  const wait = (check, reason) => until(() => panel.evaluate(check), reason);
+  await wait(() => document.querySelector('#agent')?.classList.contains('connected'), '未连接临时 Native Host');
+  await selectText(page, '#refund');
+  await press('询问 Agent');
+  await wait(() => document.querySelectorAll('#references .ref').length === 2, '未显示两段原文');
+  assert.deepEqual(await chat.calls(), [], '划词不应自动启动 Codex');
+  await panel.select('project', '1');
+  await wait(() => document.querySelector('#project').value === '1', '未切换工作目录');
+  async function ask(text) {
+    await panel.type('question', text);
+    await panel.press('#send');
+  }
+  await ask('这两条退款规则有冲突吗？');
+  await wait(() => document.querySelector('.assistant strong')?.textContent === '不一定冲突。', '未渲染最终 Markdown');
+  const calls = await chat.calls(1);
+  const start = calls.find(call => call.method === 'thread/start').params;
+  assert.equal(start.ephemeral, true);
+  assert.equal(start.sandbox, 'read-only');
+  assert.equal(start.config['mcp_servers.draftpins.default_tools_approval_mode'], 'writes');
+  assert.equal(start.config['mcp_servers.draftpins.tools.create_text_comment.approval_mode'], 'prompt');
+  const input = calls.find(call => call.method === 'turn/start').params.input[0].text;
+  assert.match(input, /已结算订单不允许退款。.*24 小时内可以申请退款。/);
+  assert.ok(input.includes(`"tabId":${tabId}`) && input.includes('"groupId":"personal"') && input.includes('"pageId"'));
+  assert.doesNotMatch(input, /not-for-codex|这段内容不应发送/);
+  await panel.screenshot(new URL('../test-results/side-chat.png', import.meta.url));
+  await ask('帮我写批注');
+  await wait(() => !document.querySelector('#approval').hidden, '未显示写入审批');
+  assert.match(await panel.evaluate(() => document.querySelector('#approval').innerText), /create_text_comment.*请确认结算的时间点/s);
+  await panel.click('allow'); // A synthetic event must not grant permission.
+  await panel.press('#decline');
+  await wait(() => document.querySelector('#messages').innerText.includes('没有写入。'), '拒绝未生效');
+  await ask('确认写批注');
+  await wait(() => !document.querySelector('#approval').hidden, '授权没有逐次确认');
+  await panel.press('#allow');
+  await wait(() => document.querySelector('#messages').innerText.includes('已创建批注。'), '批准未生效');
+  await ask('等一下');
+  await wait(() => document.querySelector('#messages').innerText.includes('正在查证…'), '未收到增量输出');
+  await panel.click('new');
+  await wait(() => !document.querySelector('#messages').children.length, '新对话继承了其他对话的记录');
+  await ask('再问一个问题');
+  await wait(() => !!document.querySelector('.assistant strong'), '另一个线程未独立回复');
+  await panel.click('switch');
+  await panel.press('.choice button');
+  await wait(() => document.querySelector('#send').classList.contains('stop'), '未返回回答中的对话');
+  await panel.press('#send');
+  await wait(() => document.querySelector('.notice')?.textContent === '已停止生成', '中止任务失败');
+  const turns = (await chat.calls(1)).filter(call => call.method === 'turn/start');
+  assert.equal(turns.length, 5);
+  assert.equal(new Set(turns.slice(0, 4).map(call => call.params.threadId)).size, 1);
+  assert.notEqual(turns[0].params.threadId, turns.at(-1).params.threadId);
+  await worker.evaluate(tabId => chrome.sidePanel.close({ tabId }), tabId);
+  const other = await browser.newPage();
+  await other.goto(new URL(`side-chat.html?tab=${tabId}`, worker.url()).href);
+  await other.waitForFunction(() => !!document.querySelector('#error').textContent, null, { timeout: 3000 });
+  assert.equal(await other.locator('.choice, #project option, #messages > *').count(), 0, '普通标签页不能接管侧栏');
+  await other.goto(page.url());
+  await (await popup()).click('side-chat');
+  const another = await panelFor(await current());
+  await until(() => another.evaluate(() => document.querySelector('#empty')?.hidden === false), '同一网址的新标签页未独立');
+  assert.equal(await another.evaluate(() => document.querySelectorAll('.choice').length), 1);
+  await page.bringToFront();
+  await page.reload();
+  await (await popup()).click('side-chat');
+  panel = await panelFor(tabId);
+  await wait(() => document.querySelector('.notice')?.textContent === '已停止生成', '重开面板未保留对话');
+  await panel.click('switch');
+  await panel.press('.choice.current .icon');
+  await panel.click('end');
+  await wait(() => document.querySelectorAll('.choice').length === 1, '没有结束选定对话');
+  await until(async () => (await chat.calls(1)).some(call => call.method === 'thread/unsubscribe'), '未释放线程');
+  assert.ok(!JSON.stringify(await readStorage()).includes('再问一个问题'));
+  await page.close();
+  await until(async () => (await chat.calls(1)).some(call => call.method === 'exit'), '关标签页后 Codex 未退出');
+});
 
 test('文件网址未授权时，弹窗引导打开扩展详情', async t => {
   const { page, browser, popupUrl, downloads, popup } = await workspace(t);

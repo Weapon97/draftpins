@@ -9,6 +9,7 @@ import { exportBackup, restoreBackup } from './backup.js';
 import { availability, isPaused, setAvailability } from './availability.js';
 import { agentLink } from './agent-link.js';
 import { watchAgentTabs } from './agent-tabs.js';
+import { configureChatPanel, watchSideChats } from './side-chat.js';
 import { memoIndex, runMemo } from './memos.js';
 import { runTool } from './agent-tools.js';
 import { describePosition, discussion, discussionKey, expandPage, linkThread,
@@ -42,8 +43,24 @@ const agentStatus = agentLink(enqueue, async (grant, name, args) => {
     recordMessage: (page, message, agentId) => recordMessage(page, message, index, null, agentId) });
 });
 
+const sideChat = watchSideChats((tab, url) => enqueue(async () => {
+  const route = (await registry()).routes.find(item => item.url === url);
+  const { mode } = await availability(url, route);
+  if (mode !== 'tracked' && mode !== 'quick') throw new Error('请先在当前页启用 DraftPins。');
+  // A title-less document can have its URL (including a query or local path)
+  // as the tab title. Only send a display label and existing DraftPins IDs.
+  const address = new URL(url);
+  const label = route?.title || tabTitle(tab, url);
+  const fallback = /^(https?:|file:|\/)/i.test(label) || label.startsWith(address.host + '/');
+  const context = { title: fallback ? address.hostname || fileName(address) : label.slice(0, 100) };
+  if (!route) return context;
+  const groupId = await currentGroup(route, tab.id);
+  return { ...context, pageId: route.id, groupId, tabId: tab.id };
+}));
+
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
-  const job = enqueue(() => dispatch(message, sender));
+  const job = message.type === 'chat:open' || message.type === 'chat:choices' ?
+    sideChat(message, sender) : enqueue(() => dispatch(message, sender));
   job.then(data => respond({ data }), error => respond({ error: error.message }));
   return true;
 });
@@ -223,9 +240,13 @@ async function dispatch(message, sender) {
   const route = index.routes.find(item => item.url === url);
   if (message.type === 'prepare') {
     const { mode } = await availability(url, route);
-    if (!message.loaded && (mode === 'tracked' || (mode === 'quick' && message.intent))) {
+    if (mode !== 'tracked' && mode !== 'quick') return mode;
+    await configureChatPanel(sender.tab.id, true);
+    const files = message.chatLoaded || !chrome.sidePanel ? [] : ['chat-selection.js'];
+    if (!message.loaded && (mode === 'tracked' || message.intent)) files.push(...workspaceFiles);
+    if (files.length) {
       await chrome.scripting.executeScript({
-        target: { tabId: sender.tab.id, documentIds: [sender.documentId] }, files: workspaceFiles
+        target: { tabId: sender.tab.id, documentIds: [sender.documentId] }, files
       });
     }
     return mode;

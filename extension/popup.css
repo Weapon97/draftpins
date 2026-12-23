@@ -76,6 +76,12 @@ main { padding: 0 10px 5px; }
 .page-actions { display: flex; gap: 9px; margin-top: 16px; }
 .page-actions button { flex: 1; min-height: 38px; font-size: 13.5px; font-weight: 580; }
 #open { flex-grow: 1.17; }
+#side-chat {
+  width: 100%; margin-top: 9px; padding: 9px 12px; border-radius: 10px;
+  font-size: 13.5px; font-weight: 580; color: #6041a1; background: #f5f2fb;
+}
+#side-chat small { margin-right: auto; color: var(--muted); font-size: 12px; font-weight: 400; }
+#side-chat:hover { background: #eeebf7; }
 
 summary {
   display: flex; align-items: center; gap: 9px; min-height: 44px; padding: 8px;

@@ -1,0 +1,79 @@
+// Run from the checkout, never from a web page. Chrome launches the installed
+// copy, so pulling a new branch doesn't change a previously trusted host.
+import { access, chmod, constants, copyFile, mkdir, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { delimiter, isAbsolute, join } from 'node:path';
+
+const host = 'com.draftpins.chat';
+const args = process.argv.slice(2);
+const chromium = args[0] === '--chromium';
+if (chromium) args.shift();
+const [id, ...paths] = args;
+const remove = paths.length === 1 && paths[0] === '--remove';
+
+function destination() {
+  if (process.platform === 'darwin') {
+    return join(homedir(), 'Library/Application Support', chromium ? 'Chromium' : 'Google/Chrome', 'NativeMessagingHosts');
+  }
+  if (process.platform === 'linux') {
+    return join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'),
+      chromium ? 'chromium' : 'google-chrome', 'NativeMessagingHosts');
+  }
+  throw new Error('目前仅支持 macOS 和 Linux 上的 Chrome 或 Chromium。');
+}
+
+async function findCodex() {
+  for (const dir of (process.env.PATH ?? '').split(delimiter)) {
+    if (!isAbsolute(dir)) continue;
+    const file = join(dir, 'codex');
+    try {
+      await access(file, constants.X_OK);
+      if ((await stat(file)).isFile()) return file;
+    } catch { /* Not installed in this directory. */ }
+  }
+  throw new Error('未找到 codex。请先安装并登录 Codex CLI，再运行此命令。');
+}
+
+async function main() {
+  if (!/^[a-p]{32}$/.test(id) || !paths.length || (!remove && paths.some(path => path.startsWith('--')))) {
+    throw new Error('用法：node chat/install.mjs [--chromium] <扩展 ID> <项目目录> [更多目录…] 或 <扩展 ID> --remove');
+  }
+  const origin = `chrome-extension://${id}/`;
+  const root = destination();
+  const manifest = join(root, host + '.json');
+  const dir = join(root, host);
+  const launcher = join(dir, 'run');
+  const files = ['host.mjs', 'codex.mjs'];
+  if (remove) {
+    const installed = JSON.parse(await readFile(manifest, 'utf8'));
+    if (installed.path !== launcher || !installed.allowed_origins?.includes(origin)) {
+      throw new Error('此连接属于另一个扩展或安装目录，未移除。');
+    }
+    await unlink(manifest);
+    for (const file of ['run', 'config.json', ...files]) await unlink(join(dir, file));
+    console.log('已移除 DraftPins Side Chat 连接。');
+    return;
+  }
+  const codex = await findCodex();
+  const projects = [...new Set(await Promise.all(paths.map(path => realpath(path))))];
+  for (const project of projects) {
+    if (!(await stat(project)).isDirectory()) throw new Error('不是项目目录：' + project);
+  }
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  for (const file of files) await copyFile(new URL(file, import.meta.url), join(dir, file));
+  await writeFile(join(dir, 'config.json'), JSON.stringify({ origin, codex, projects }), { mode: 0o600 });
+  // GUI-launched Chrome may not inherit the terminal's PATH.
+  const quote = path => "'" + path.replaceAll("'", "'\\''") + "'";
+  await writeFile(launcher, `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(join(dir, 'host.mjs'))} "$@"\n`);
+  await chmod(launcher, 0o700);
+  await writeFile(manifest, JSON.stringify({
+    name: host, description: 'DraftPins Side Chat', path: launcher, type: 'stdio', allowed_origins: [origin]
+  }, null, 2), { mode: 0o600 });
+  console.log('已为扩展 %s 注册 Side Chat。回到侧栏重新连接即可。', id);
+  console.log('可选项目：\n' + projects.join('\n'));
+}
+
+main().catch(error => {
+  console.error(error.message);
+  process.exitCode = 1;
+});
