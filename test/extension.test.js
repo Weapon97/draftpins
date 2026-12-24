@@ -1738,7 +1738,21 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   });
   const normalDock = await dockState();
   assert.deepEqual([normalDock.center, normalDock.bottom, normalDock.labels],
-    [360, 22, ['移动工具栏', '未分组', '写批注', '本页批注 1', '贴便签', '备忘录', '隐藏批注标记', '批注标记样式']], '本页批注按对话计数，回复不单独计数');
+    [360, 22, ['移动工具栏', '未分组', '写批注', '本页批注 1', '贴便签', '备忘录', '隐藏批注标记', '批注标记样式', '收起工具栏']], '本页批注按对话计数，回复不单独计数');
+  await press('收起工具栏');
+  assert.deepEqual((await dockState()).labels, ['展开工具栏']);
+  await page.reload();
+  await pinHasColor(1, '#16734c');
+  assert.deepEqual((await dockState()).labels, ['展开工具栏'], '刷新后工具栏应保持收起');
+  assert.ok(await ui(function () {
+    return this.querySelector('.launcher').offsetWidth < 80 && this.querySelector('.pin:not([hidden])');
+  }), '收起后只保留小按钮，页面标记仍可见');
+  await page.mouse.move(680, 170);
+  await page.screenshot({ path: 'test-results/launcher-collapsed.png' });
+  await press('展开工具栏');
+  await page.reload();
+  await expectAnnotatedPage();
+  assert.deepEqual(await dockState(), normalDock);
   await chooseMarkers('隐藏标记');
   assert.ok(await ui(function () {
     return !this.querySelector('.pin:not([hidden])') && this.querySelector('.pin-preview').hidden &&
@@ -1769,6 +1783,9 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await until(async () => (await gripPoint())[0] < 40 && (await gripPoint())[1] < 44, '工具栏未跟随拖动');
   const moved = await gripPoint();
   assert.ok(moved.every(value => value >= 12), '手柄不能移出屏幕');
+  await press('收起工具栏');
+  await page.keyboard.press('Enter');
+  assert.deepEqual(await gripPoint(), moved, '键盘展开后应保留拖动位置');
   await page.reload();
   await expectAnnotatedPage();
   assert.ok(await ui(function () { return this.querySelector('.pin span').getClientRects().length; }), '刷新后应保留数字样式');
@@ -2455,6 +2472,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await tool.type('title', '交互评审');
   await tool.click('track');
   await expectToolbar('订单迭代');
+  await press('收起工具栏');
   tool = await popup();
   await tool.click('open');
   await show('当前 V1');
@@ -2469,6 +2487,8 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   assert.equal(await tool.evaluate(() => document.querySelector('#page-version').innerText), '当前 V1');
   await tool.screenshot();
   await tool.click('track');
+  await expectToolbar('订单迭代');
+  await page.reload();
   await expectToolbar('订单迭代');
   await page.locator('#refund').click();
   assert.ok(await page.locator('#result').isVisible(), '显示工具栏后网页按钮应能正常点击');

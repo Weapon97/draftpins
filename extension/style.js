@@ -25,6 +25,12 @@ button.link:hover:enabled{text-decoration:underline}
 .toolbar-grip:active{cursor:grabbing}
 .launcher .icon-button{width:28px;height:36px;color:var(--muted)}
 .launcher .icon-button:hover{color:var(--ink)}
+.launcher:not(.collapsed) .toolbar-toggle{position:relative;margin-left:7px;width:32px}
+.launcher:not(.collapsed) .toolbar-toggle::before{content:'';position:absolute;left:-6px;height:20px;width:1px;background:var(--stroke)}
+.launcher:not(.collapsed) .toolbar-toggle svg:not(:first-child),.launcher.collapsed .toolbar-toggle svg:first-child{display:none}
+.launcher.collapsed{padding:2px;border-radius:13px}
+.launcher.collapsed .toolbar-toggle{display:flex;align-items:center;justify-content:center;gap:5px;width:56px;height:34px;border-radius:10px;color:var(--ink)}
+.toolbar-toggle svg:last-child{width:14px;height:14px;color:var(--muted)}
 .launcher.has-navigation .launcher-action:has(.list-count){min-width:116px;padding-inline:5px}
 .launcher-action.browsing{font-variant-numeric:tabular-nums}
 .launcher-action.browsing .list-count{display:none}

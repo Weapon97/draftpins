@@ -410,6 +410,13 @@ async function dispatch(message, sender) {
     await notify(index, page.groupId, ids, thread.id, sender.tab.id, [page.id]);
     return;
   }
+  if (message.type === 'toolbar-collapsed') {
+    if (typeof message.collapsed !== 'boolean') throw new Error('工具栏状态无效。');
+    if (message.collapsed) page.toolbarCollapsed = true;
+    else delete page.toolbarCollapsed;
+    await savePage(page);
+    return;
+  }
   if (message.type === 'toolbar-position') {
     const point = message.position;
     if (point === null) delete page.toolbarPosition;

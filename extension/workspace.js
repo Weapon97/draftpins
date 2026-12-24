@@ -38,7 +38,8 @@
   let writeButton, listButton, listLabel, listCount, returnButton, pickHint, pickCancel;
   let markerControls, eyeButton, markerMenu, groups, groupPagesButton;
   let memos, memoButton, memoCount, stickyButton, stickyLayer;
-  let grip, previousButton, nextButton, reviewButton, movingToolbar;
+  let grip, previousButton, nextButton, reviewButton, movingToolbar, toolbarToggle;
+  let toolbarCollapsed = false;
   let markersHidden = false;
   const eyePath = 'M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z';
   const eyeOffPath = 'M3 3l18 18M10 5.2c.65-.13 1.32-.2 2-.2 6.4 0 10 7 10 7a21 21 0 0 1-3 3.9M6.3 6.8A22 22 0 0 0 2 12s3.6 7 10 7c1.9 0 3.6-.6 5.1-1.4M9.9 9.9a3 3 0 0 0 4.2 4.2';
@@ -242,6 +243,7 @@
     reviewVisit = undefined;
     backToReview = false;
     movingToolbar = null;
+    toolbarCollapsed = false;
     hidePreview();
     setIssue('');
     if (!host) return;
@@ -281,6 +283,7 @@
       active = generation;
     }
     page = saved;
+    toolbarCollapsed = saved.toolbarCollapsed === true;
     linking = pending;
     sourceUrl = source;
     pinColors = colors;
@@ -304,6 +307,7 @@
     }
     loadMemos(active);
     if (intent === 'toolbar') {
+      if (toolbarCollapsed) saveToolbarCollapsed(false);
       pick = null;
       revealing = false;
       closeDrawer();
@@ -578,7 +582,8 @@
       schedule();
     });
     grip.addEventListener('keydown', moveToolbarByKey);
-    writeButton = toolbarButton('写批注', 'M12 3h1a8 8 0 0 1 0 16H8l-3 2v-9a9 9 0 0 1 7-9Z', writeComment, true);
+    const bubblePath = 'M12 3h1a8 8 0 0 1 0 16H8l-3 2v-9a9 9 0 0 1 7-9Z';
+    writeButton = toolbarButton('写批注', bubblePath, writeComment, true);
     listButton = toolbarButton('', 'M9 6h11M9 12h11M9 18h11M4 6h.2M4 12h.2M4 18h.2', openPageComments);
     listLabel = el('span', '', layerListLabel());
     listCount = el('span', 'list-count');
@@ -602,6 +607,13 @@
     });
     groupPagesButton = toolbarButton('本组页面', 'M3 7V5a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM3 10h18', openGroupPages);
     markerControls = createMarkerControls();
+    toolbarToggle = iconButton('收起工具栏', 'M5 12h14', () => {
+      saveToolbarCollapsed(!toolbarCollapsed);
+      showSurfaces();
+      schedule();
+    });
+    toolbarToggle.classList.add('toolbar-toggle');
+    toolbarToggle.append(iconFor(bubblePath), iconFor('M6 15l6-6 6 6'));
     returnButton = toolbarButton('返回批注', 'M10 5l-7 7 7 7M3 12h17', returnToThread);
     picker = el('div', 'pick');
     pickHint = el('span');
@@ -619,7 +631,7 @@
     pickLink = button('选择位置', () => startPick(), 'launcher-action primary');
     linkBar.append(iconFor(chainPath), linkHint, pickLink, button('取消', cancelLink, 'launcher-action'));
     launcher.append(grip, groups.trigger, groups.menu, groupPagesButton, writeButton, previousButton, listButton,
-      nextButton, stickyButton, memoButton, reviewButton, markerControls, returnButton, picker, linkBar);
+      nextButton, stickyButton, memoButton, reviewButton, markerControls, toolbarToggle, returnButton, picker, linkBar);
     composer = el('section', 'composer');
     composer.setAttribute('aria-label', '新批注');
     status = el('div', 'status');
@@ -686,6 +698,16 @@
     const bounds = toolbarBounds();
     const fraction = (value, span) => span ? Math.max(0, Math.min(1, (value - 12) / span)) : 0.5;
     return { x: fraction(left, bounds.x), y: fraction(top, bounds.y) };
+  }
+
+  async function saveToolbarCollapsed(collapsed) {
+    const active = generation;
+    toolbarCollapsed = collapsed;
+    try {
+      await send('toolbar-collapsed', { collapsed });
+    } catch (error) {
+      if (active === generation) setIssue('工具栏状态未保存：' + error.message);
+    }
   }
 
   async function saveToolbarPosition(position) {
@@ -1582,11 +1604,10 @@
   }
 
   function updateToolbar(here) {
-    const normal = !pick && !revealing && !linking;
     const targets = navigableThreads(here);
     const index = card.hidden ? -1 : targets.findIndex(thread => thread.id === threadId);
     const browsing = index >= 0 && targets.length > 1;
-    previousButton.hidden = nextButton.hidden = !normal || targets.length < 2;
+    previousButton.hidden = nextButton.hidden = listButton.hidden || targets.length < 2;
     launcher.classList.toggle('has-navigation', !previousButton.hidden);
     listLabel.textContent = browsing ? `${index + 1} / ${targets.length}` : layerListLabel();
     listCount.textContent = browsing ? '' : ' ' + here.length;
@@ -1594,7 +1615,7 @@
     listButton.title = browsing ? '可定位的批注 · 点击查看' + layerListLabel() : layerListLabel();
     listButton.setAttribute('aria-label', browsing ? `第 ${index + 1} 条，共 ${targets.length} 条可定位，查看${layerListLabel()}` : layerListLabel() + ' ' + here.length);
     const pending = pendingReviews(here).size;
-    reviewButton.hidden = !normal || !pending;
+    reviewButton.hidden = listButton.hidden || !pending;
     reviewButton.textContent = pending + ' 条待复查';
     placeToolbar();
   }
@@ -1677,7 +1698,13 @@
     marquee.hidden = !pick?.area && !pick?.memo;
     marquee.classList.toggle('placing-sticky', Boolean(pick?.memo));
     areaButton.hidden = Boolean(pick?.memo);
-    stickyButton.hidden = Boolean(pick || revealing || linking || modal);
+    toolbarToggle.hidden = Boolean(pick || revealing || linking);
+    toolbarToggle.title = toolbarCollapsed ? '展开工具栏' : '收起工具栏';
+    toolbarToggle.setAttribute('aria-label', toolbarToggle.title);
+    toolbarToggle.setAttribute('aria-expanded', String(!toolbarCollapsed));
+    launcher.classList.toggle('collapsed', toolbarCollapsed && !toolbarToggle.hidden);
+    const hideTools = toolbarToggle.hidden || toolbarCollapsed;
+    stickyButton.hidden = hideTools || Boolean(modal);
     memos?.visible(!panel && !markersHidden && !modal && !pick && !compose && !revealing && !linking);
     card.hidden = !panel || view !== 'card' || Boolean(pick || compose || revealing);
     drawer.hidden = !panel || view === 'card' || Boolean(pick || compose || revealing);
@@ -1689,13 +1716,13 @@
       pickLink.hidden = here;
       pickLink.disabled = !version;
     }
-    writeButton.hidden = listButton.hidden = memoButton.hidden = markerControls.hidden = Boolean(pick || revealing || linking);
+    writeButton.hidden = listButton.hidden = memoButton.hidden = markerControls.hidden = hideTools;
     if ((markerControls.hidden || launcher.hidden) && markerMenu.matches(':popover-open')) markerMenu.hidePopover();
     groups.update(page);
-    groups.trigger.hidden = !page.id || Boolean(pick || revealing || linking);
+    groups.trigger.hidden = !page.id || hideTools;
     groupPagesButton.hidden = groups.trigger.hidden || page.groupId === 'personal';
     if ((groups.trigger.hidden || launcher.hidden) && groups.menu.matches(':popover-open')) groups.menu.hidePopover();
-    grip.hidden = Boolean(pick || revealing || linking);
+    grip.hidden = hideTools;
     updateMarkerControls();
     returnButton.hidden = !revealing || Boolean(pick);
     writeButton.disabled = Boolean(refreshing);
