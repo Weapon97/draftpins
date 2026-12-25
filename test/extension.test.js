@@ -78,14 +78,6 @@ async function workspace(t, { nativeChat = false } = {}) {
   const linkSource = await readFile(linkPath, 'utf8');
   await writeFile(linkPath, linkSource.replace('[39127, 39128]', JSON.stringify([server.address().port])));
   const chat = nativeChat ? await chatFixture(temp) : null;
-  if (chat) {
-    // Pregrant only in this temporary copy: headless Chrome has no permission dialog.
-    const path = join(unpacked, 'manifest.json');
-    const manifest = JSON.parse(await readFile(path));
-    manifest.permissions.push('nativeMessaging');
-    manifest.optional_permissions = manifest.optional_permissions.filter(name => name !== 'nativeMessaging');
-    await writeFile(path, JSON.stringify(manifest));
-  }
   const browser = await chromium.launchPersistentContext(chat?.profile ?? '', {
     channel: 'chromium', viewport: { width: 1120, height: 840 }, deviceScaleFactor: 2,
     env: chat ? { ...process.env, HOME: chat.home, XDG_CONFIG_HOME: chat.home, CODEX_HOME: chat.home } : undefined,
@@ -94,7 +86,6 @@ async function workspace(t, { nativeChat = false } = {}) {
   t.after(() => browser.close());
   const worker = browser.serviceWorkers()[0] ?? await browser.waitForEvent('serviceworker');
   const popupUrl = new URL('popup.html', worker.url()).href;
-  if (chat) chat.install(new URL(popupUrl).host);
   const page = browser.pages()[0];
   const cdp = await browser.newCDPSession(page);
   const downloads = join(temp, 'downloads');
@@ -385,9 +376,44 @@ test('Side Chat：划词打开标签页专属侧栏，跨段引用、切换对�
     'side-chat:' + tabId), '关闭标签页未清除草稿');
 });
 
+test('Side Chat：区分通信接口不可用和未安装，安装后自动连接并保留草稿', { skip: !nativeSupported }, async t => {
+  const { page, worker, base, chat, enable, popup, extensionView, until } = await workspace(t, { nativeChat: true });
+  await page.goto(base + '/orders');
+  await enable();
+  const tabId = await worker.evaluate(async () => (await chrome.tabs.query({ active: true }))[0].id);
+  const id = new URL(worker.url()).host;
+  const native = await worker.evaluateHandle(() => chrome.runtime.connectNative);
+  await worker.evaluate(() => { chrome.runtime.connectNative = undefined; });
+  await (await popup()).click('side-chat');
+  const panel = await extensionView(new URL('side-chat.html?tab=' + tabId, worker.url()).href);
+  await until(() => panel.evaluate(() => document.querySelector('#connection').innerText.includes('重新加载')),
+    '通信接口不可用时应提示重载扩展');
+  assert.ok(await panel.evaluate(() => document.querySelector('#copy').hidden && !document.querySelector('#error').innerText));
+  await panel.type('question', '你能连 MCP 吗？');
+  await worker.evaluate(fn => { chrome.runtime.connectNative = fn; }, native);
+  await panel.press('#connect');
+  await until(() => panel.evaluate(() => !document.querySelector('#copy').hidden &&
+    document.querySelector('#connection').innerText.includes('首次使用')), '缺少本机程序时应显示安装操作');
+  await panel.screenshot(new URL('../test-results/side-chat-setup.png', import.meta.url));
+  assert.equal(await panel.evaluate(() => document.querySelector('#install').textContent), 'node chat/install.mjs ' + id + ' .');
+  await panel.press('#install-help summary');
+  await panel.press('#chromium');
+  // Don't overwrite the user's clipboard.
+  await panel.evaluate(() => { navigator.clipboard.writeText = async text => { window.copied = text; }; });
+  await panel.press('#copy');
+  assert.equal(await panel.evaluate(() => window.copied), 'node chat/install.mjs --chromium ' + id + ' .');
+  chat.install(id);
+  await panel.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await until(() => panel.evaluate(() => document.querySelector('#setup').hidden && !document.querySelector('#send').disabled),
+    '返回侧栏没有自动连接');
+  assert.equal(await panel.evaluate(() => document.querySelector('#question').value), '你能连 MCP 吗？');
+  assert.deepEqual(await chat.calls(), [], '连接成功不能代替用户发送草稿');
+});
+
 test('Side Chat：原生连接、临时线程、写入审批、并行对话、停止和关闭标签页', { skip: !nativeSupported }, async t => {
   const { page, browser, worker, base, site, chat, extensionView, until, enable, press, popup, readStorage } =
     await workspace(t, { nativeChat: true });
+  chat.install(new URL(worker.url()).host);
   site.source = fixture('订单退款规则', `<p id="settle">已结算订单不允许退款。</p>
     <p id="refund">订单支付后 24 小时内可以申请退款。</p><p>这段内容不应发送。</p>`);
   await page.goto(base + '/orders?private=not-for-codex');

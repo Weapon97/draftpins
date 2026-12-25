@@ -22,24 +22,27 @@
 <main id="scroll">
   <section id="setup" hidden>
     <img src="icons/draftpins-48.png" alt="" width="38" height="38">
-    <h1>连接本地 Codex</h1>
-    <p>需要已登录的 Codex CLI 和 Node.js 22+。在 DraftPins 仓库根目录运行一次：</p>
-    <div class="command">
-      <code id="install"></code>
-      <button class="icon" id="copy" aria-label="复制安装命令" title="复制安装命令">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 8h12v13H8zM15 5V3H3v13h2"/></svg>
-      </button>
-    </div>
-    <p>把末尾的 <code>.</code> 换成要查阅的项目路径。多个路径用空格分隔，保留 <code>.</code> 则使用当前目录。</p>
-    <p>支持 macOS 和 Linux 的 Chrome。使用 Chromium 时，在 <code>install.mjs</code> 后加 <code>--chromium</code>。</p>
-    <p>问题和引用会交给 Codex 配置的模型。请只注册可信项目，并在写入前核对 MCP 请求。</p>
-    <button class="primary" id="connect">连接本机</button>
+    <h1 id="setup-title">连接本地 Codex</h1>
     <p id="connection" role="status"></p>
+    <div class="actions" id="setup-actions">
+      <button class="primary" id="copy">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 8h12v13H8zM15 5V3H3v13h2"/></svg>
+        复制安装命令
+      </button>
+      <button id="connect">重新连接</button>
+    </div>
+    <details id="install-help">
+      <summary>查看命令与项目设置</summary>
+      <p>需要 macOS 或 Linux、Node.js 22+ 和已登录的 Codex CLI。</p>
+      <label><input id="chromium" type="checkbox"> 使用 Chromium 而非 Chrome</label>
+      <code id="install"></code>
+      <p>默认查阅 DraftPins。要换项目，把末尾的 <code>.</code> 替换为可信项目的路径。多个路径用空格分隔，含空格的路径请加引号。</p>
+    </details>
   </section>
   <section id="empty" hidden>
     <svg viewBox="0 0 24 24" aria-hidden="true"><path id="spark" d="M10 3c1 7.6 1.5 8.2 8.5 9.5-7 1.2-7.5 1.9-8.5 9.5-1.2-7.6-1.8-8.3-8.5-9.5C8.2 11.2 8.8 10.6 10 3ZM19 1v6m-3-3h6"/></svg>
     <h1 id="intro">想了解什么？</h1>
-    <p>在网页上划词，点「询问 Agent」添加引用。可以选几处再一起问。</p>
+    <p>划词后点「询问 Agent」可添加多段引用。发送时，问题和引用会交给 Codex 配置的模型。</p>
     <div id="suggestions" hidden>
       <button>结合项目解释一下</button>
       <button id="compare">和现有实现有什么区别？</button>

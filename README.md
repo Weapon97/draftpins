@@ -25,7 +25,7 @@ DraftPins 是一个本地优先的 Chrome 扩展，用来批注在线或本地�
 
 已保存的页面会自动显示底部工具栏并跟踪版本。通过 MCP 加入分组也只启用指定页面，不影响同站其他页面。手动停用的页面或网站仍保持停用。
 
-扩展在安装时声明所有网站访问权限，用于显示入口和保存位置截图。安装或升级时，Chrome 可能要求确认该权限。安装前已打开的页面请刷新一次。浏览器内部页面、限制扩展运行的页面及隐身窗口不显示入口。
+扩展在安装时声明所有网站访问权限，用于显示入口和保存位置截图；同时声明本机通信权限，用于[侧栏连接本地 Codex](#首次连接)。安装或升级时，Chrome 可能要求确认这些权限。安装前已打开的页面请刷新一次。浏览器内部页面、限制扩展运行的页面及隐身窗口不显示入口。
 
 再次打开、刷新或切回有批注的页面，[底部工具栏和能定位的批注标记](docs/revisit-preview.png)会自动显示。标记默认是**彩色圆点**。鼠标悬停或用键盘聚焦可[预览编号和批注摘要](docs/hover-preview.png)，点圆点看完整对话，点 **本页批注** 看列表。
 
@@ -135,9 +135,11 @@ DraftPins 是一个本地优先的 Chrome 扩展，用来批注在线或本地�
 
 Side Chat 可选，目前支持 macOS 和 Linux 的 Chrome / Chromium。需要 Node.js 22+ 和已登录的 [Codex CLI](https://developers.openai.com/codex/cli/)（使用 `codex app-server`，在 0.177.4 上验证）。普通批注不需要这些配置。
 
-1. 已安装旧版的用户先到 `chrome://extensions` 重新加载扩展，刷新文档。打开侧栏，复制带有当前扩展 ID 的命令。
-2. 在 **DraftPins 仓库根目录**运行一次 `node chat/install.mjs <扩展ID> .`。末尾的 `.` 是 Codex 的工作目录，可换成一个或多个可信项目路径，如 `~/Workspace/orders "~/Workspace/Billing Service"`。使用 Chromium 时，在 `install.mjs` 后加 `--chromium`。
-3. 回到侧栏点「连接本机」，允许扩展与本机应用通信。注册多个项目时，在第一条消息发送前选择项目。发送后如需换项目，请新建对话。
+打开侧栏时，DraftPins 会自动连接本机。看到输入框下方的绿色圆点和项目名，就可以直接提问。首次安装或从旧版升级时，请先到 `chrome://extensions` 重新加载扩展，按提示确认本机通信权限，再刷新文档。
+
+如果看到「连接本地 Codex」，点 **复制安装命令**，在终端进入 **DraftPins 仓库根目录**，粘贴并运行一次。回到侧栏后会自动重试，也可以点「重新连接」。连接成功后，草稿和引用仍在，点发送才会启动 Codex。
+
+展开「查看命令与项目设置」可勾选 Chromium，再复制命令。默认命令 `node chat/install.mjs <扩展ID> .` 中，末尾的 `.` 是 Codex 的工作目录，可换成一个或多个可信项目路径，如 `~/Workspace/orders "~/Workspace/Billing Service"`。注册多个项目时，在第一条消息发送前选择项目。发送后如需换项目，请新建对话。
 
 注册脚本只为当前系统用户安装[本地连接程序](chat/)，只接受指定扩展 ID。它会复制程序，记录 Node、Codex 和工作目录的路径。更新 `chat/`、更换扩展 ID 或调整路径时重新运行注册命令，在新标签页中使用新配置。移除用 `node chat/install.mjs <扩展ID> --remove`，Chromium 同样加 `--chromium`。移除前先关闭使用 Side Chat 的标签页。
 
@@ -350,7 +352,7 @@ npx playwright install chromium
 npm test
 ```
 
-扩展源码位于 [`extension/`](extension/)。[端到端测试](test/extension.test.js) 用本机样例页面验证批注、版本提醒、旧版溯源和导出，不访问真实业务站点。Side Chat 测试使用独立的 Chromium 配置、临时安装的本地连接程序和模拟 Codex；仅在原生通信测试的扩展副本中预授予本机通信权限，不使用个人配置或模型额度。
+扩展源码位于 [`extension/`](extension/)。[端到端测试](test/extension.test.js) 用本机样例页面验证批注、版本提醒、旧版溯源和导出，不访问真实业务站点。Side Chat 测试使用扩展原有的权限声明、独立的 Chromium 配置、临时安装的本地连接程序和模拟 Codex，不使用个人配置或模型额度。
 
 测试 [MCP 协作](mcp/test/agent.test.js) 时，完成上面的依赖安装，再运行以下命令。测试使用临时本机端口，不需要关闭正在使用的客户端。
 

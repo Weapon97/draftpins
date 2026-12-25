@@ -5,13 +5,12 @@ const input = $('question');
 const log = $('messages');
 const scroll = $('scroll');
 const key = draftKey(new URL(location.href).searchParams.get('tab'));
-const permission = { permissions: ['nativeMessaging'] };
 const markdown = globalThis.prototypeNotesMarkdown;
 const style = new CSSStyleSheet();
 style.replaceSync(markdown.style);
 document.adoptedStyleSheets.push(style);
 
-let port, chat, connection, pendingEnd, frame;
+let port, chat, connection, pendingEnd, frame, retryOnFocus = false;
 const running = () => chat?.status === 'running' || chat?.status === 'stopping';
 const atEnd = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 48;
 
@@ -137,25 +136,39 @@ function composer() {
   send.setAttribute('aria-label', running() ? '停止生成' : '发送');
 }
 
+function showConnection() {
+  const connecting = connection === 'connecting';
+  const unavailable = connection === 'unavailable';
+  const retryFirst = unavailable || connection === 'offline';
+  const [title, hint] = {
+    connecting: ['正在连接本地 Codex…', ''],
+    unavailable: ['本机通信不可用', '请先复制草稿，再到 chrome://extensions 重新加载 DraftPins，确认本机通信权限后再打开侧栏。'],
+    missing: ['连接本地 Codex', '首次使用时，在终端进入 DraftPins 仓库根目录，粘贴并运行一次安装命令。'],
+    forbidden: ['需要重新注册', '当前扩展没有连接权限。请在 DraftPins 仓库根目录运行新的安装命令。'],
+    offline: ['本地连接已断开', '请重试。若仍无法连接，请检查 Node.js 和 Codex CLI，再重新安装本地连接程序。']
+  }[connection];
+  $('setup-title').textContent = title;
+  $('connection').textContent = hint;
+  $('setup-actions').hidden = connecting;
+  $('copy').hidden = $('install-help').hidden = unavailable || connecting;
+  $('connect').classList.toggle('primary', retryFirst);
+  $('copy').classList.toggle('primary', !retryFirst);
+}
+
 function render(state) {
   const changed = state.chat.id !== chat?.id;
   const sent = state.chat.messages.length > (chat?.messages.length ?? 0) && state.chat.messages.at(-1)?.role === 'user';
   const follow = changed || sent || atEnd();
   const references = chat?.references;
   const wasRunning = running();
-  const connected = connection !== 'ready' && state.connection === 'ready';
+  const connectionChanged = connection !== state.connection;
+  const connected = connectionChanged && state.connection === 'ready';
   chat = state.chat;
   connection = state.connection;
   const ready = connection === 'ready';
   showChoices(state.chats);
   $('setup').hidden = ready || chat.status === 'ended';
-  $('connection').textContent = ({
-    forbidden: '扩展 ID 与注册信息不一致，请用上面的命令重新注册。',
-    offline: '未找到本地连接，请检查安装命令和浏览器类型。',
-    connecting: '正在连接…'
-  })[connection] ?? '';
-  $('connect').disabled = connection === 'connecting';
-  $('connect').textContent = connection === 'setup' ? '连接本机' : '重新连接';
+  if (connectionChanged && !ready) showConnection();
   $('agent').classList.toggle('connected', ready);
   $('project-label').hidden = !ready;
   const project = $('project');
@@ -211,25 +224,36 @@ function attach() {
     if (!chat || connection === 'ready') $('error').textContent = '侧栏连接中断，请重新打开。';
     $('send').disabled = true;
   });
-  void chrome.permissions.contains(permission).then(allowed => {
-    if (allowed && port === channel) post('connect');
-  });
 }
 
-$('install').textContent = `node chat/install.mjs ${chrome.runtime.id} .`;
+function installCommand() {
+  const flag = $('chromium').checked ? ' --chromium' : '';
+  $('install').textContent = `node chat/install.mjs${flag} ${chrome.runtime.id} .`;
+}
+installCommand();
+$('chromium').addEventListener('change', () => {
+  retryOnFocus = false;
+  installCommand();
+  showConnection();
+});
+function reconnect() {
+  retryOnFocus = false;
+  if (!port) attach();
+  else post('connect');
+}
 $('copy').addEventListener('click', async () => {
   try {
     await navigator.clipboard.writeText($('install').textContent);
-    $('connection').textContent = '已复制，在 DraftPins 仓库根目录运行。';
-  } catch { $('connection').textContent = '请选择命令文字并手动复制。'; }
+    $('connection').textContent = '已复制。在 DraftPins 仓库根目录运行命令，回到侧栏后会自动连接。';
+  } catch {
+    $('install-help').open = true;
+    $('connection').textContent = '请手动复制下方命令，在 DraftPins 仓库根目录运行。';
+  }
+  retryOnFocus = true;
 });
-$('connect').addEventListener('click', async () => {
-  try {
-    if (!await chrome.permissions.request(permission)) {
-      $('connection').textContent = '需要允许 DraftPins 与本机应用通信。';
-    } else if (!port) attach();
-    else post('connect');
-  } catch (error) { $('connection').textContent = error.message; }
+$('connect').addEventListener('click', reconnect);
+window.addEventListener('focus', () => {
+  if (retryOnFocus && connection !== 'ready') reconnect();
 });
 for (const id of ['new', 'new-choice', 'restart']) {
   $(id).addEventListener('click', () => {

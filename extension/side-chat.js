@@ -106,9 +106,19 @@ function onHost(tab, event) {
 }
 
 function connect(tab) {
-  if (tab.native) return;
-  const port = chrome.runtime.connectNative('com.draftpins.chat');
-  tab.native = port;
+  if (tab.native) return update(tab);
+  // An already running worker may lack this API after a permissions change.
+  if (typeof chrome.runtime.connectNative !== 'function') {
+    tab.connection = 'unavailable';
+    return update(tab);
+  }
+  try {
+    tab.native = chrome.runtime.connectNative('com.draftpins.chat');
+  } catch {
+    tab.connection = 'unavailable';
+    return update(tab);
+  }
+  const port = tab.native;
   tab.connection = 'connecting';
   update(tab);
   port.onMessage.addListener(event => {
@@ -118,7 +128,8 @@ function connect(tab) {
     const error = chrome.runtime.lastError?.message;
     if (tab.native !== port) return;
     tab.native = null;
-    tab.connection = error?.includes('forbidden') ? 'forbidden' : 'offline';
+    tab.connection = error?.includes('forbidden') ? 'forbidden' :
+      error?.includes('not found') ? 'missing' : 'offline';
     for (const chat of tab.chats) {
       if (chat.status !== 'ended' && chat.messages.length) lost(chat, '本地连接已断开，临时对话已结束。');
     }
@@ -198,7 +209,7 @@ export function watchSideChats(pageContext) {
   function load(id) {
     if (!tabs.has(id)) {
       const key = draftKey(id);
-      const tab = { id, chats: [], connection: 'setup', projects: [], visible: true };
+      const tab = { id, chats: [], connection: 'connecting', projects: [], visible: true };
       tab.ready = chrome.storage.session.get(key).then(data => {
         if (data[key]) Object.assign(tab, data[key]);
         if (!active(tab)) tab.current = tab.chats.at(-1)?.id;
@@ -245,7 +256,8 @@ export function watchSideChats(pageContext) {
         saveDrafts(tab);
       }
       active(tab).unread = false;
-      update(tab);
+      // Start the host only for a verified panel. Codex starts on the first send.
+      connect(tab);
       return tab;
     }).catch(() => port.disconnect());
     port.onDisconnect.addListener(() => {

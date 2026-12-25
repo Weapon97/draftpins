@@ -4,8 +4,7 @@
   "description": "在网页和本地 HTML 上写批注，刷新时追踪版本变化。",
   "version": "0.8.9",
   "minimum_chrome_version": "120",
-  "permissions": ["activeTab", "alarms", "scripting", "sidePanel", "storage", "unlimitedStorage"],
-  "optional_permissions": ["nativeMessaging"],
+  "permissions": ["activeTab", "alarms", "nativeMessaging", "scripting", "sidePanel", "storage", "unlimitedStorage"],
   "host_permissions": ["<all_urls>"],
   "content_scripts": [{
     "matches": ["http://*/*", "https://*/*", "file:///*"],

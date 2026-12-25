@@ -48,11 +48,13 @@ header { display: flex; justify-content: space-between; align-items: center; pad
 #empty > svg { width: 42px; height: 42px; padding: 8px; background: #f3eefb; color: var(--purple); border-radius: 13px; margin-bottom: 6px; }
 #suggestions { display: flex; flex-wrap: wrap; margin-top: 18px; gap: 7px; justify-content: center; }
 #suggestions button { font-size: 12px; color: var(--purple); border: 1px solid #e8e2f4; border-radius: 20px; padding: 6px 12px; }
-#connect { margin-top: 16px; }
-.command { margin-top: 10px; border-radius: 10px; background: var(--soft); padding: 8px 5px 8px 12px; display: flex; gap: 6px; align-items: center; }
+#setup-actions { justify-content: flex-start; flex-wrap: wrap; margin: 16px 0; }
+#copy svg { width: 15px; height: 15px; }
+#install-help { border-top: 1px solid var(--line); padding-top: 12px; font-size: 13px; }
+#install-help summary { color: var(--purple); }
+#install-help label { display: flex; align-items: center; gap: 5px; margin: 9px 0; cursor: pointer; }
+#install { display: block; user-select: all; background: var(--soft); padding: 10px; border-radius: 10px; }
 code, pre { font: 12px/1.65 ui-monospace,Menlo,monospace; }
-.command code { user-select: all; }
-#copy:hover { background: white; }
 #messages > * + * { margin-top: 22px; }
 .user { background: var(--soft); border-radius: 16px 16px 4px 16px; padding: 10px 13px; width: fit-content; max-width: 92%; margin-left: auto; }
 .user p { white-space: pre-wrap; }
