@@ -15,10 +15,10 @@ function newChat(tab) {
   // The panel may have opened a blank composer while the first quote was loading.
   const current = active(tab);
   if (current && !current.messages.length && !current.references.length && !current.draft &&
-      !current.model && (!tab.supportsTemporary || current.project === -1)) return current;
+      !current.model && current.permission === 'read-only' && (!tab.supportsTemporary || current.project === -1)) return current;
   const chat = {
     id: crypto.randomUUID(), draft: '', references: [], messages: [], approvals: [],
-    project: tab.supportsTemporary ? -1 : (current?.project ?? 0), status: 'idle'
+    project: tab.supportsTemporary ? -1 : (current?.project ?? 0), permission: 'read-only', status: 'idle'
   };
   tab.chats.push(chat);
   tab.current = chat.id;
@@ -47,7 +47,8 @@ function update(tab, focus = false) {
   tab.panel?.postMessage({
     type: 'state', chat: active(tab), chats: tab.chats.map(summary), focus,
     connection: tab.connection, projects: tab.projects, supportsModels: tab.supportsModels,
-    supportsTemporary: tab.supportsTemporary, pickingProject: tab.pickingProject === tab.current
+    supportsTemporary: tab.supportsTemporary, supportsPermissions: tab.supportsPermissions,
+    pickingProject: tab.pickingProject === tab.current
   });
 }
 
@@ -76,11 +77,13 @@ function onHost(tab, event) {
     tab.projects = event.projects;
     tab.supportsModels = event.supportsModels;
     tab.supportsTemporary = event.supportsTemporary;
+    tab.supportsPermissions = event.supportsPermissions;
     tab.connection = 'ready';
     for (const chat of tab.chats) {
       if (tab.supportsTemporary) chat.project = -1;
       else if (!tab.projects[chat.project]) chat.project = 0;
       chat.model = null;
+      chat.permission = 'read-only';
     }
     void chrome.storage.session.remove(draftKey(tab.id));
     return update(tab);
@@ -95,6 +98,7 @@ function onHost(tab, event) {
       if (chat && !chat.messages.length) {
         chat.project = event.project;
         chat.model = null;
+        chat.permission = 'read-only';
       }
     }
     return update(tab);
@@ -112,12 +116,16 @@ function onHost(tab, event) {
   } else if (event.type === 'status') {
     chat.progress = event.text;
     if (tab.current !== chat.id) return;
+  } else if (event.type === 'notice') {
+    chat.messages.push({ role: 'notice', text: event.text });
+    chat.progress = '正在继续回答';
   } else if (event.type === 'approval') {
     chat.approvals.push(event);
   } else if (event.type === 'resolved') {
     chat.approvals = chat.approvals.filter(item => item.requestId !== event.requestId);
   } else if (event.type === 'done') {
     chat.status = 'idle';
+    chat.runningPermission = null;
     chat.approvals = [];
     if (event.status === 'interrupted') chat.messages.push({ role: 'notice', text: '已停止生成' });
     if (event.status === 'failed') chat.messages.push({ role: 'error', text: event.error || '未能完成这次回答。' });
@@ -153,6 +161,7 @@ function connect(tab) {
     tab.connection = error?.includes('forbidden') ? 'forbidden' :
       error?.includes('not found') ? 'missing' : 'offline';
     for (const chat of tab.chats) {
+      chat.permission = 'read-only';
       if (chat.status !== 'ended' && chat.messages.length) lost(chat, '本地连接已断开，临时对话已结束。');
     }
     saveDrafts(tab);
@@ -206,6 +215,12 @@ function fromPanel(tab, message) {
         (tab.projects[message.project] || (tab.supportsTemporary && message.project === -1))) {
       chat.project = message.project;
       chat.model = null;
+      chat.permission = 'read-only';
+    } else if (type === 'permission' && tab.connection === 'ready' && tab.supportsPermissions &&
+        tab.pickingProject !== id && message.project === chat.project) {
+      if (!['read-only', 'ask', 'auto'].includes(message.permission) &&
+          !(message.permission === 'full' && message.confirmed === true)) return;
+      chat.permission = message.permission;
     } else if (type === 'models' && tab.supportsModels && !busy(chat)) {
       return command(tab, chat, 'models');
     } else if (type === 'model' && tab.supportsModels && !busy(chat) && message.project === chat.project) {
@@ -219,7 +234,8 @@ function fromPanel(tab, message) {
       const text = message.text.trim();
       const input = question(chat, text);
       if (input.length > 128000) throw new Error('引用太长，请减少部分内容。');
-      command(tab, chat, 'ask', { text: input, model: chat.model?.model });
+      chat.runningPermission = chat.permission;
+      command(tab, chat, 'ask', { text: input, model: chat.model?.model, permission: chat.permission });
       chat.messages.push({ role: 'user', text, references: chat.references });
       chat.references = [];
       chat.draft = '';

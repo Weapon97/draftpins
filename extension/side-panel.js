@@ -5,6 +5,9 @@ const input = $('question');
 const log = $('messages');
 const scroll = $('scroll');
 const models = $('models');
+const permissions = $('permissions');
+const modes = new Map([...permissions.querySelectorAll('button')].map(option => [option.dataset.mode, option]));
+const modeName = mode => modes.get(mode).querySelector('strong').textContent;
 const key = draftKey(new URL(location.href).searchParams.get('tab'));
 const markdown = globalThis.prototypeNotesMarkdown;
 const style = new CSSStyleSheet();
@@ -122,10 +125,57 @@ function showApproval() {
   box.hidden = !request || chat.status !== 'running';
   if (box.hidden || box.dataset.request === request.requestId) return;
   box.dataset.request = request.requestId;
-  $('tool').textContent = `${request.server} · ${request.tool}`;
+  $('request').textContent = ({
+    command: '允许这次操作？', file: '允许这次文件修改？', permissions: '授予本轮额外权限？'
+  })[request.kind] ?? '允许这次工具调用？';
+  $('tool').textContent = request.server ? `${request.server} · ${request.tool}` : request.tool;
   $('details').textContent = request.details;
+  $('allow').textContent = request.kind === 'permissions' ? '允许本轮' : '允许本次';
+  box.scrollTop = 0;
   $('details').scrollTop = 0;
 }
+
+function showPermission(state) {
+  const trigger = $('permission');
+  trigger.hidden = connection !== 'ready';
+  trigger.disabled = pickingProject;
+  const mode = chat.permission ?? 'read-only';
+  const queued = running() && chat.runningPermission !== mode;
+  const note = $('permission-note');
+  note.hidden = !queued;
+  note.textContent = queued ? `本轮仍为「${modeName(chat.runningPermission)}」，下次发送使用「${modeName(mode)}」` : '';
+  trigger.title = queued ? note.textContent : '对话权限：' + modeName(mode);
+  trigger.setAttribute('aria-label', trigger.title);
+  trigger.classList.toggle('full', mode === 'full' || (queued && chat.runningPermission === 'full'));
+  $('permission-icon').setAttribute('href', '#' + modes.get(mode).querySelector('path').id);
+  for (const [name, option] of modes) {
+    option.setAttribute('aria-pressed', String(name === mode));
+    option.disabled = !state.supportsPermissions;
+  }
+  const hint = $('permission-hint');
+  hint.hidden = state.supportsPermissions && !running();
+  hint.textContent = state.supportsPermissions ? '更改从下次发送起生效' : '当前仅支持只读。请重新运行本机安装命令，并在新标签页中使用。';
+}
+
+function choosePermission(permission, confirmed = false) {
+  post('permission', { permission, project: chat.project, confirmed });
+  input.focus();
+}
+
+for (const [mode, option] of modes) {
+  option.addEventListener('click', event => {
+    if (!event.isTrusted) return;
+    permissions.hidePopover();
+    if (mode === chat.permission) return input.focus();
+    if (mode === 'full') return $('full-access').showModal();
+    choosePermission(mode);
+  });
+}
+$('enable-full').addEventListener('click', event => {
+  if (!event.isTrusted || !$('full-access').open) return;
+  $('full-access').close();
+  choosePermission('full', true);
+});
 
 function chooseModel(model) {
   models.hidePopover();
@@ -133,8 +183,8 @@ function chooseModel(model) {
   input.focus();
 }
 
-function positionModels() {
-  models.style.setProperty('--bottom', (innerHeight - $('agent').getBoundingClientRect().top + 6) + 'px');
+function positionPicker(picker) {
+  picker.style.setProperty('--bottom', (innerHeight - $('agent').getBoundingClientRect().top + 6) + 'px');
 }
 
 function showModels(event) {
@@ -162,14 +212,16 @@ function loadModels() {
 }
 
 $('default-model').addEventListener('click', () => chooseModel(null));
-models.addEventListener('beforetoggle', event => {
-  if (event.newState !== 'open') return;
-  positionModels();
-  loadModels();
-});
-window.addEventListener('resize', () => {
-  if (models.matches(':popover-open')) positionModels();
-});
+for (const picker of [models, permissions]) {
+  picker.addEventListener('beforetoggle', event => {
+    if (event.newState !== 'open') return;
+    positionPicker(picker);
+    if (picker === models) loadModels();
+  });
+  window.addEventListener('resize', () => {
+    if (picker.matches(':popover-open')) positionPicker(picker);
+  });
+}
 
 function composer() {
   input.style.height = 'auto';
@@ -209,14 +261,19 @@ function render(state) {
   const wasRunning = running();
   const connectionChanged = connection !== state.connection;
   const connected = connectionChanged && state.connection === 'ready';
-  if (models.matches(':popover-open') && (changed || connectionChanged ||
-      chat.project !== state.chat.project || state.chat.status !== 'idle')) models.hidePopover();
+  const resetPickers = changed || connectionChanged || chat.project !== state.chat.project || state.chat.status === 'ended';
+  if (models.matches(':popover-open') && (resetPickers || state.chat.status !== 'idle')) models.hidePopover();
+  if (resetPickers) {
+    permissions.hidePopover();
+    $('full-access').close();
+  }
   chat = state.chat;
   connection = state.connection;
   supportsModels = state.supportsModels;
   pickingProject = state.pickingProject;
   const ready = connection === 'ready';
   showChoices(state.chats);
+  showPermission(state);
   $('setup').hidden = ready || chat.status === 'ended';
   if (connectionChanged && !ready) showConnection();
   $('agent').classList.toggle('connected', ready);

@@ -8,6 +8,7 @@ if (process.argv.slice(2).join(' ') !== 'app-server --stdio') process.exit(1);
 const calls = data => appendFileSync('calls.jsonl', JSON.stringify(data) + '\n');
 const send = data => console.log(JSON.stringify(data));
 const pending = new Map();
+const settings = new Map();
 let serial = 0, delayed;
 function finish(threadId, turnId, text) {
   const item = { type: 'agentMessage', id: turnId, text };
@@ -25,7 +26,9 @@ lines.on('line', line => {
   if (pending.has(id)) {
     const { threadId, turnId } = pending.get(id);
     pending.delete(id);
-    finish(threadId, turnId, result.action === 'accept' ? '已创建批注。' : '没有写入。');
+    const approved = result.decision === 'accept' || Object.keys(result.permissions ?? {}).length;
+    finish(threadId, turnId, result.action ? (result.action === 'accept' ? '已创建批注。' : '没有写入。') :
+      (approved ? '操作已批准。' : '操作已拒绝。'));
   } else if (method === 'config/read') {
     reply({ config: { mcp_servers: { draftpins: {
       default_tools_approval_mode: 'approve', tools: { create_text_comment: { approval_mode: 'approve' } }
@@ -39,13 +42,31 @@ lines.on('line', line => {
       nextCursor: 'next'
     });
   } else if (method === 'thread/start') {
+    const threadId = 'thread-' + ++serial;
+    const sandbox = {
+      'read-only': { type: 'readOnly', networkAccess: false },
+      'workspace-write': {
+        type: 'workspaceWrite', writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true
+      },
+      'danger-full-access': { type: 'dangerFullAccess' }
+    }[params.sandbox];
+    settings.set(threadId, { approvalsReviewer: params.approvalsReviewer });
     reply({
       cwd: params.cwd,
       model: 'configured',
-      thread: { id: 'thread-' + ++serial, ephemeral: params.ephemeral && basename(process.cwd()) !== 'persistent' },
-      sandbox: { type: params.sandbox === 'read-only' ? 'readOnly' : 'workspaceWrite', networkAccess: false },
+      thread: { id: threadId, ephemeral: params.ephemeral && basename(process.cwd()) !== 'persistent' },
+      sandbox,
       approvalPolicy: params.approvalPolicy, approvalsReviewer: params.approvalsReviewer
     });
+  } else if (method === 'thread/settings/update') {
+    const { threadId, ...threadSettings } = params;
+    threadSettings.cwd = process.cwd();
+    if (basename(process.cwd()) === 'billing') threadSettings.sandboxPolicy = { type: 'dangerFullAccess' };
+    settings.set(threadId, threadSettings);
+    const notify = () => send({ method: 'thread/settings/updated', params: { threadId, threadSettings } });
+    if (params.approvalsReviewer === 'user') notify();
+    reply({});
+    if (params.approvalsReviewer !== 'user') setImmediate(notify);
   } else if (method === 'turn/start') {
     const { threadId, input } = params;
     const turnId = 'turn-' + ++serial;
@@ -60,7 +81,33 @@ lines.on('line', line => {
     delayed = null;
     reply({ turn });
     send({ method: 'turn/started', params: { threadId, turn } });
+    const itemId = 'item-' + serial;
+    function requestApproval(kind, data) {
+      const id = 'request-' + serial;
+      pending.set(id, { threadId, turnId });
+      send({ id, method: 'item/' + kind + '/requestApproval', params: { threadId, turnId, itemId, ...data } });
+    }
+    if (text === '执行命令') return requestApproval('commandExecution', {
+      command: 'npm run check', cwd: process.cwd(), reason: '检查项目', availableDecisions: ['accept', 'decline']
+    });
+    if (text === '额外权限') return requestApproval('permissions', {
+      cwd: process.cwd(), permissions: { network: { enabled: true }, fileSystem: null }
+    });
+    if (text === '修改文件') {
+      const changes = [{ path: '/example/demo.txt', kind: { type: 'update' }, diff: '-old\n+new' }];
+      send({ method: 'item/started', params: { threadId, turnId, item: { type: 'fileChange', id: itemId, changes } } });
+      return requestApproval('fileChange', {});
+    }
     if (text.includes('写批注')) {
+      if (settings.get(threadId).approvalsReviewer === 'auto_review') {
+        const action = { type: 'mcpToolCall', server: 'draftpins', toolName: 'create_text_comment' };
+        const approved = !text.includes('拒绝');
+        send({ method: 'item/autoApprovalReview/started', params: { threadId, turnId, action } });
+        send({ method: 'item/autoApprovalReview/completed', params: {
+          threadId, turnId, action, review: { status: approved ? 'approved' : 'denied' }
+        } });
+        return finish(threadId, turnId, approved ? '已创建批注。' : '没有写入。');
+      }
       const request = 'request-' + serial;
       pending.set(request, { threadId, turnId });
       send({ id: request, method: 'mcpServer/elicitation/request', params: {

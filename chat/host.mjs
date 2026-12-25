@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { endianness } from 'node:os';
+import { permissions } from './permissions.mjs';
 import { startCodex } from './codex.mjs';
 import { cleanAbandoned, createTemporary, isTemporary } from './temporary.mjs';
 
@@ -101,6 +102,9 @@ function receive(message) {
   if (type === 'models') return void listModels(project);
   if (type === 'ask') {
     if (typeof text !== 'string' || !text.trim() || text.length > 128000) return shutdown();
+    if (!permissions.has(message.permission ?? 'read-only')) {
+      return send({ type: 'done', id, status: 'failed', error: '请重新选择对话权限。' });
+    }
     if (model !== undefined && !catalogs.get(project)?.some(item => item.model === model)) {
       return send({ type: 'done', id, status: 'failed', error: '请重新选择当前项目可用的模型。' });
     }
@@ -137,4 +141,4 @@ process.stdin.on('end', shutdown);
 process.stdout.on('error', shutdown);
 process.on('SIGTERM', shutdown);
 process.on('SIGHUP', shutdown);
-send({ type: 'ready', projects, supportsModels: true, supportsTemporary: true });
+send({ type: 'ready', projects, supportsModels: true, supportsTemporary: true, supportsPermissions: true });

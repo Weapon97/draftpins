@@ -160,3 +160,70 @@ test('Side Chat 协议：拒绝持久会话和越权请求，结束启动中的�
   assert.deepEqual(log.filter(item => item.params?.threadId === late).map(item => item.method),
     ['turn/start', 'turn/interrupt', 'thread/unsubscribe']);
 });
+
+test('Side Chat 权限：核对实际沙箱，只允许当次操作和本轮额外权限', options, async t => {
+  const fixture = await setup(t);
+  const { child, exit, send, next } = launch(t, fixture);
+  assert.equal((await next('ready')).supportsPermissions, true);
+  const ask = (permission, text) => send({ id: 'one', type: 'ask', permission, text });
+  ask('unknown', '不应发送');
+  assert.match((await next('done')).error, /权限/);
+  assert.deepEqual(await fixture.calls(), []);
+  for (const text of ['修改文件', '执行命令', '额外权限']) {
+    ask('read-only', text);
+    assert.equal((await next('text')).text, '操作已拒绝。');
+    await next('done');
+  }
+
+  ask('ask', '修改文件');
+  const patch = await next('approval');
+  assert.equal(patch.kind, 'file');
+  assert.match(patch.details, /demo\.txt\n-old\n\+new/);
+  send({ id: 'one', type: 'decide', requestId: patch.requestId, allow: false });
+  await next('done');
+  ask('ask', '额外权限');
+  const grant = await next('approval');
+  assert.equal(grant.kind, 'permissions');
+  assert.match(grant.details, /"network"/);
+  send({ id: 'one', type: 'decide', requestId: patch.requestId, allow: false },
+    { id: 'one', type: 'decide', requestId: grant.requestId, allow: true });
+  assert.equal((await next('text')).text, '操作已批准。');
+  await next('done');
+
+  ask('auto', '拒绝写批注');
+  assert.match((await next('notice')).text, /Codex 未批准/);
+  await next('done');
+  ask('full', '写批注');
+  const mcp = await next('approval');
+  assert.equal(mcp.kind, 'mcp');
+  send({ id: 'one', type: 'decide', requestId: mcp.requestId, allow: false });
+  await next('done');
+  ask('read-only', '执行命令');
+  assert.equal((await next('text')).text, '操作已拒绝。');
+  await next('done');
+  child.stdin.end();
+  await exit;
+  const calls = await fixture.calls();
+  assert.deepEqual(calls.filter(c => c.result?.permissions).map(c => c.result), [
+    { permissions: {}, scope: 'turn' }, { permissions: { network: { enabled: true } }, scope: 'turn' }
+  ]);
+  assert.deepEqual(calls.filter(c => c.method === 'thread/settings/update').map(c => [
+    c.params.sandboxPolicy.type, c.params.approvalPolicy, c.params.approvalsReviewer
+  ]), [
+    ['workspaceWrite', 'on-request', 'user'], ['workspaceWrite', 'on-request', 'auto_review'],
+    ['dangerFullAccess', 'on-request', 'user'], ['readOnly', 'on-request', 'user']
+  ]);
+  assert.equal(new Set(calls.filter(c => c.method === 'turn/start').map(c => c.params.threadId)).size, 1);
+});
+
+test('Side Chat 权限：Codex 未确认降权时不发送下一轮问题', options, async t => {
+  const fixture = await setup(t);
+  const { send, next } = launch(t, fixture);
+  const ask = permission => send({ id: 'one', project: 1, type: 'ask', permission, text: '你好' });
+  ask('full');
+  assert.equal((await next('done')).status, 'completed');
+  ask('read-only');
+  assert.match((await next('done')).error, /未确认权限切换/);
+  assert.match((await next('lost')).error, /断开/);
+  assert.equal((await fixture.calls(1)).filter(c => c.method === 'turn/start').length, 1);
+});

@@ -386,7 +386,7 @@ test('Side Chat：区分通信接口不可用和未安装，安装后自动连�
   await worker.evaluate(() => { chrome.runtime.connectNative = undefined; });
   await (await popup()).click('side-chat');
   const panel = await extensionView(new URL('side-chat.html?tab=' + tabId, worker.url()).href);
-  await until(() => panel.evaluate(() => document.querySelector('#connection').innerText.includes('重新加载')),
+  await until(() => panel.evaluate(() => document.querySelector('#connection')?.innerText.includes('重新加载')),
     '通信接口不可用时应提示重载扩展');
   assert.ok(await panel.evaluate(() => document.querySelector('#copy').hidden && !document.querySelector('#error').innerText));
   await panel.type('question', '你能连 MCP 吗？');
@@ -425,6 +425,67 @@ test('Side Chat：区分通信接口不可用和未安装，安装后自动连�
   assert.deepEqual(await chat.workspaces(), [cwd], '收起侧栏、刷新网页应保留原目录');
   await page.close();
   await until(async () => !(await chat.workspaces()).length, '关闭标签页未清理临时目录');
+});
+
+test('Side Chat 权限：按对话切换、人工确认、自动审核和完全访问二次确认', { skip: !nativeSupported }, async t => {
+  const { page, worker, base, chat, enable, popup, extensionView, until } = await workspace(t, { nativeChat: true });
+  chat.install(new URL(worker.url()).host);
+  await page.goto(base + '/orders');
+  await enable();
+  const tabId = await worker.evaluate(async () => (await chrome.tabs.query({ active: true }))[0].id);
+  await (await popup()).click('side-chat');
+  const panel = await extensionView(new URL('side-chat.html?tab=' + tabId, worker.url()).href);
+  const wait = (check, reason) => until(() => panel.evaluate(check), reason);
+  const mode = () => panel.evaluate(() => document.querySelector('#permissions [aria-pressed=true]')?.dataset.mode);
+  const choose = async name => {
+    await panel.press('#permission');
+    await panel.press('[data-mode="' + name + '"]');
+  };
+  async function ask(text) {
+    await panel.type('question', text);
+    await panel.press('#send');
+  }
+  await wait(() => document.querySelector('#permission')?.hidden === false, '没有显示权限入口');
+  assert.equal(await mode(), 'read-only');
+  await panel.press('#permission');
+  await panel.screenshot(new URL('../test-results/side-chat-permissions.png', import.meta.url));
+  await panel.press('[data-mode="full"]');
+  await wait(() => document.querySelector('#full-access').open, '完全访问没有二次确认');
+  await panel.click('enable-full');
+  assert.equal(await mode(), 'read-only', '模拟点击不能授权');
+  await panel.press('#full-access [value=cancel]');
+  assert.equal(await mode(), 'read-only');
+  await choose('full');
+  await panel.screenshot(new URL('../test-results/side-chat-full.png', import.meta.url));
+  await panel.press('#enable-full');
+  await wait(() => document.querySelector('#permission').classList.contains('full'), '没有完全访问警示');
+  await panel.press('#new');
+  await wait(() => document.querySelectorAll('.choice').length === 2, '复用了已授权的空对话');
+  assert.equal(await mode(), 'read-only');
+  await panel.select('project', '0');
+  await choose('ask');
+  await until(async () => await mode() === 'ask', '未选择请求批准');
+  await ask('执行命令');
+  await wait(() => !document.querySelector('#approval').hidden, '没有显示命令审批');
+  assert.match(await panel.evaluate(() => document.querySelector('#details').textContent), /npm run check.*订单服务.*检查项目/s);
+  await panel.screenshot(new URL('../test-results/side-chat-approval.png', import.meta.url));
+  await choose('auto');
+  await wait(() => !document.querySelector('#permission-note').hidden, '未提示本轮仍需人工审批');
+  await panel.press('#allow');
+  await wait(() => document.querySelector('#messages').innerText.includes('操作已批准。'), '命令审批未生效');
+  await ask('写批注');
+  await wait(() => document.querySelector('#messages').innerText.includes('已创建批注。'), '自动审核通过后未执行');
+  assert.match(await panel.evaluate(() => document.querySelector('.notice').innerText), /Codex 已批准.*draftpins/);
+  assert.equal(await panel.evaluate(() => document.querySelector('#approval').hidden), true);
+  await panel.press('#switch');
+  await panel.press('.choice button');
+  await until(async () => await mode() === 'full', '切换对话时权限丢失');
+  await panel.select('project', '0');
+  await until(async () => await mode() === 'read-only', '改变工作目录时沿用了完全访问');
+  await ask('执行命令');
+  await wait(() => document.querySelector('#messages').innerText.includes('操作已拒绝。'), '同一项目的其他对话不应沿用授权');
+  const starts = (await chat.calls()).filter(c => c.method === 'thread/start');
+  assert.deepEqual(starts.map(c => c.params.sandbox), ['workspace-write', 'read-only']);
 });
 
 test('Side Chat：原生连接、临时线程、写入审批、并行对话、停止和关闭标签页', { skip: !nativeSupported }, async t => {
