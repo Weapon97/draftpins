@@ -179,9 +179,57 @@ $('enable-full').addEventListener('click', event => {
 
 function chooseModel(model) {
   models.hidePopover();
-  post('model', { project: chat.project, model });
+  post('model', { project: chat.project, model: model && { model: model.model, displayName: model.displayName } });
   input.focus();
 }
+
+const effortNames = new Map([
+  ['none', '关闭'], ['minimal', '最低'], ['low', '低'], ['medium', '中'], ['high', '高'],
+  ['xhigh', '超高'], ['max', '最高'], ['ultra', 'Ultra'], ['persistent', '持续']
+]);
+const effortName = value => effortNames.get(value) ?? value;
+
+function showEfforts(model) {
+  $('effort-row').hidden = false;
+  $('effort-toggle').disabled = !model?.efforts?.length;
+  if ($('effort-toggle').disabled) {
+    $('effort-value').textContent = !model ? '请先指定模型' : model.efforts ? '不可调节' : '请更新本机连接程序';
+    return;
+  }
+  const current = chat.effort ?? model.defaultEffort;
+  $('effort-value').textContent = current ? effortName(current) + (chat.effort ? '' : '（默认）') : '默认';
+  $('effort-model').textContent = model.displayName;
+  $('effort-options').replaceChildren(...model.efforts.map(value => {
+    const name = effortName(value);
+    const isDefault = value === model.defaultEffort;
+    const option = button(name + (isDefault ? '（默认）' : ''), () => {
+      models.hidePopover();
+      post('effort', { project: chat.project, model: chat.model?.model, effort: isDefault ? null : value });
+      input.focus();
+    }, '', name);
+    option.title = value;
+    option.dataset.effort = value;
+    option.setAttribute('aria-pressed', String(current === value));
+    if (isDefault) option.append(element('small', '', '默认'));
+    if (value === 'ultra') option.append(element('small', '', '可自动分派子任务'));
+    if (value === 'persistent') option.append(element('small', '', '适合长时间任务'));
+    return option;
+  }));
+}
+
+function toggleEfforts(open) {
+  $('model-list').hidden = $('effort-row').hidden = open;
+  $('effort-picker').hidden = !open;
+  if (open) {
+    const options = $('effort-options');
+    (options.querySelector('[aria-pressed=true]') ?? options.firstChild).focus();
+  } else {
+    $('model-options').querySelector('[aria-pressed=true]')?.scrollIntoView({ block: 'nearest' });
+    $('effort-toggle').focus();
+  }
+}
+$('effort-toggle').addEventListener('click', () => toggleEfforts(true));
+$('back-models').addEventListener('click', () => toggleEfforts(false));
 
 function positionPicker(picker) {
   picker.style.setProperty('--bottom', (innerHeight - $('agent').getBoundingClientRect().top + 6) + 'px');
@@ -201,10 +249,13 @@ function showModels(event) {
     option.setAttribute('aria-pressed', String(chat.model?.model === item.model));
     return option;
   }));
+  showEfforts(event.models.find(item => chat.model ? item.model === chat.model.model : item.isDefault));
   options.querySelector('[aria-pressed=true]')?.scrollIntoView({ block: 'nearest' });
 }
 
 function loadModels() {
+  $('effort-picker').hidden = $('effort-row').hidden = true;
+  $('model-list').hidden = false;
   $('model-options').replaceChildren();
   $('default-model').setAttribute('aria-pressed', String(!chat.model));
   $('model-status').textContent = supportsModels ? '正在读取模型…' : '请重新运行本机安装命令，在新标签页中选择模型。';
@@ -280,7 +331,9 @@ function render(state) {
   $('agent').disabled = !ready || running() || pickingProject;
   const modelName = chat.model?.displayName ?? (ready ? 'Codex 默认' : 'Codex');
   $('model-name').textContent = modelName;
-  $('agent').title = '选择模型：' + modelName;
+  $('effort-name').hidden = !chat.effort;
+  $('effort-name').textContent = chat.effort ? '· ' + effortName(chat.effort) : '';
+  $('agent').title = '选择模型：' + modelName + ' · 思考级别：' + (effortName(chat.effort) ?? '默认');
   $('agent').setAttribute('aria-label', $('agent').title);
   $('project-label').hidden = !ready;
   const project = $('project');

@@ -95,7 +95,7 @@ async function listModels(project) {
 }
 
 function receive(message) {
-  const { type, id, project, text, model } = message;
+  const { type, id, project, text, model, effort } = message;
   if (typeof id !== 'string' || !id || id.length > 64 || !Number.isInteger(project) ||
       (project !== -1 && !projects[project])) return shutdown();
   if (type === 'pick-project') return pickProject(id);
@@ -105,15 +105,19 @@ function receive(message) {
     if (!permissions.has(message.permission ?? 'read-only')) {
       return send({ type: 'done', id, status: 'failed', error: '请重新选择对话权限。' });
     }
-    if (model !== undefined && !catalogs.get(project)?.some(item => item.model === model)) {
+    const selected = catalogs.get(project)?.find(item => model === undefined ? item.isDefault : item.model === model);
+    if (model !== undefined && !selected) {
       return send({ type: 'done', id, status: 'failed', error: '请重新选择当前项目可用的模型。' });
+    }
+    if (effort !== undefined && !selected?.efforts.includes(effort)) {
+      return send({ type: 'done', id, status: 'failed', error: '请重新选择当前模型支持的思考级别。' });
     }
     let agent;
     try { agent = agentFor(project); }
     catch {
       return send({ type: 'done', id, status: 'failed', error: '无法准备工作目录，请检查目录权限和可用空间。' });
     }
-    return agent.handle(message);
+    return agent.handle(message, selected);
   }
   agents.get(project)?.handle(message);
 }

@@ -15,7 +15,8 @@ function newChat(tab) {
   // The panel may have opened a blank composer while the first quote was loading.
   const current = active(tab);
   if (current && !current.messages.length && !current.references.length && !current.draft &&
-      !current.model && current.permission === 'read-only' && (!tab.supportsTemporary || current.project === -1)) return current;
+      !current.model && !current.effort && current.permission === 'read-only' &&
+      (!tab.supportsTemporary || current.project === -1)) return current;
   const chat = {
     id: crypto.randomUUID(), draft: '', references: [], messages: [], approvals: [],
     project: tab.supportsTemporary ? -1 : (current?.project ?? 0), permission: 'read-only', status: 'idle'
@@ -23,6 +24,13 @@ function newChat(tab) {
   tab.chats.push(chat);
   tab.current = chat.id;
   return chat;
+}
+
+function setProject(chat, project) {
+  chat.project = project;
+  chat.model = null;
+  chat.effort = null;
+  chat.permission = 'read-only';
 }
 
 function summary(chat) {
@@ -80,10 +88,7 @@ function onHost(tab, event) {
     tab.supportsPermissions = event.supportsPermissions;
     tab.connection = 'ready';
     for (const chat of tab.chats) {
-      if (tab.supportsTemporary) chat.project = -1;
-      else if (!tab.projects[chat.project]) chat.project = 0;
-      chat.model = null;
-      chat.permission = 'read-only';
+      setProject(chat, tab.supportsTemporary ? -1 : (tab.projects[chat.project] ? chat.project : 0));
     }
     void chrome.storage.session.remove(draftKey(tab.id));
     return update(tab);
@@ -95,11 +100,7 @@ function onHost(tab, event) {
     if (event.error) tab.panel?.postMessage({ type: 'error', text: event.error });
     if (event.projects) {
       tab.projects = event.projects;
-      if (chat && !chat.messages.length) {
-        chat.project = event.project;
-        chat.model = null;
-        chat.permission = 'read-only';
-      }
+      if (chat && !chat.messages.length) setProject(chat, event.project);
     }
     return update(tab);
   }
@@ -213,9 +214,7 @@ function fromPanel(tab, message) {
       command(tab, chat, 'pick-project');
     } else if (type === 'project' && !chat.messages.length && Number.isInteger(message.project) &&
         (tab.projects[message.project] || (tab.supportsTemporary && message.project === -1))) {
-      chat.project = message.project;
-      chat.model = null;
-      chat.permission = 'read-only';
+      setProject(chat, message.project);
     } else if (type === 'permission' && tab.connection === 'ready' && tab.supportsPermissions &&
         tab.pickingProject !== id && message.project === chat.project) {
       if (!['read-only', 'ask', 'auto'].includes(message.permission) &&
@@ -224,7 +223,11 @@ function fromPanel(tab, message) {
     } else if (type === 'models' && tab.supportsModels && !busy(chat)) {
       return command(tab, chat, 'models');
     } else if (type === 'model' && tab.supportsModels && !busy(chat) && message.project === chat.project) {
+      if (chat.model?.model !== message.model?.model) chat.effort = null;
       chat.model = message.model;
+    } else if (type === 'effort' && tab.supportsModels && !busy(chat) &&
+        message.project === chat.project && message.model === chat.model?.model) {
+      chat.effort = message.effort;
     } else if (type === 'send' && !busy(chat)) {
       if (tab.connection !== 'ready') throw new Error('请先连接本地 Codex。');
       if (tab.pickingProject === id) throw new Error('请先完成目录选择。');
@@ -235,7 +238,9 @@ function fromPanel(tab, message) {
       const input = question(chat, text);
       if (input.length > 128000) throw new Error('引用太长，请减少部分内容。');
       chat.runningPermission = chat.permission;
-      command(tab, chat, 'ask', { text: input, model: chat.model?.model, permission: chat.permission });
+      command(tab, chat, 'ask', {
+        text: input, model: chat.model?.model, effort: chat.effort ?? undefined, permission: chat.permission
+      });
       chat.messages.push({ role: 'user', text, references: chat.references });
       chat.references = [];
       chat.draft = '';

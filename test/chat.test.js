@@ -227,3 +227,27 @@ test('Side Chat 权限：Codex 未确认降权时不发送下一轮问题', opti
   assert.match((await next('lost')).error, /断开/);
   assert.equal((await fixture.calls(1)).filter(c => c.method === 'turn/start').length, 1);
 });
+
+test('Side Chat 思考级别：按项目和模型校验，追问时恢复线程原有级别', options, async t => {
+  const fixture = await setup(t);
+  const { send, next } = launch(t, fixture);
+  const ask = (model, effort) => {
+    send({ type: 'ask', id: 'chat', text: '分析规则', model, effort });
+    return next('done');
+  };
+  assert.match((await ask(undefined, 'low')).error, /思考级别/);
+  send({ type: 'models', id: 'picker' });
+  const { models } = await next('models');
+  assert.deepEqual(models.find(m => m.isDefault), {
+    model: 'other/large', displayName: 'Large · Other CLI', isDefault: true, efforts: ['low', 'high'], defaultEffort: 'high'
+  });
+  assert.match((await ask('other/large', 'xhigh')).error, /思考级别/);
+  assert.match((await ask(undefined, 'ultra')).error, /思考级别/);
+  assert.ok(!(await fixture.calls()).some(call => call.method === 'thread/start'));
+  for (const [model, effort] of [[undefined, 'low'], [], ['fast', 'xhigh'], ['fast'], ['other/large'], []]) {
+    assert.equal((await ask(model, effort)).status, 'completed');
+  }
+  const turns = (await fixture.calls()).filter(call => call.method === 'turn/start').map(call => call.params);
+  assert.deepEqual(turns.map(t => t.effort), ['low', 'high', 'xhigh', 'medium', 'high', 'high']);
+  assert.equal(new Set(turns.map(t => t.threadId)).size, 1);
+});

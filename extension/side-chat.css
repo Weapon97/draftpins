@@ -100,6 +100,7 @@ details:not([open]) .excerpt { display: -webkit-box; -webkit-line-clamp: 2; -web
 #agent:not(.connected) svg, #model-status:empty { display: none; }
 #agent svg, #permission .chevron { width: 14px; height: 14px; color: var(--muted); }
 #model-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#effort-name { color: var(--purple); white-space: nowrap; flex: none; margin-left: -2px; }
 #models, #permissions {
   margin: 0; inset: auto auto var(--bottom) max(12px, 50vw - 368px);
   width: min(310px, 100vw - 24px); max-height: min(360px, 100dvh - var(--bottom) - 12px);
@@ -109,6 +110,19 @@ details:not([open]) .excerpt { display: -webkit-box; -webkit-line-clamp: 2; -web
 #models button[aria-pressed=true], #permissions button[aria-pressed=true] { color: var(--purple); background: #f5f2fb; font-weight: 560; }
 #models button[aria-pressed=true]::after, #permissions button[aria-pressed=true]::after { content: '✓'; }
 #model-options:not(:empty) { border-top: 1px solid var(--line); padding-top: 4px; margin-top: 4px; }
+#models:popover-open, #effort-picker { display: flex; flex-direction: column; overflow: hidden; }
+#model-list, #effort-options { overflow-y: auto; scrollbar-width: thin; }
+#effort-row { flex: none; border-top: 1px solid var(--line); margin-top: 4px; padding-top: 4px; }
+#models #effort-toggle, #models #back-models { justify-content: flex-start; white-space: nowrap; gap: 7px; }
+#effort-toggle svg, #back-models svg { width: 16px; height: 16px; }
+#effort-toggle .chevron { width: 14px; color: var(--muted); }
+#effort-toggle:disabled .chevron { display: none; }
+#effort-value, #effort-model { margin-left: auto; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
+#back-models { font-weight: 600; }
+#effort-model, #effort-options small { font-weight: 400; color: var(--muted); font-size: 12px; }
+#effort-options { border-top: 1px solid var(--line); padding-top: 4px; margin-top: 4px; }
+#effort-options button { justify-content: flex-start; gap: 9px; }
+#effort-options button::after { margin-left: auto; }
 #project-label { color: var(--muted); display: flex; gap: 3px; align-items: center; min-width: 0; }
 #project-label svg { width: 15px; }
 #project { min-width: 0; field-sizing: content; border-radius: 5px; padding: 3px; text-overflow: ellipsis; }
@@ -131,6 +145,15 @@ details:not([open]) .excerpt { display: -webkit-box; -webkit-line-clamp: 2; -web
 #send:disabled { background: #d8d8dd; opacity: 1; }
 #send rect { fill: currentColor; }
 #send:not(.stop) rect, #send.stop path { display: none; }
+@media (max-width: 400px) {
+  .tools:has(#effort-name:not([hidden])) {
+    gap: 4px;
+    #agent { gap: 4px; padding-inline: 3px; margin-left: -3px; }
+    #project { padding-inline: 1px; }
+    #permission { width: 30px; }
+    #permission .chevron { display: none; }
+  }
+}
 footer { padding: 9px 6px 11px; display: flex; justify-content: center; align-items: center; gap: 5px; font-size: 11.5px; color: var(--muted); }
 footer svg { width: 14px; height: 14px; }
 

@@ -427,6 +427,57 @@ test('Side Chat：区分通信接口不可用和未安装，安装后自动连�
   await until(async () => !(await chat.workspaces()).length, '关闭标签页未清理临时目录');
 });
 
+test('Side Chat 思考级别：模型菜单内选择、恢复默认、切换模型和对话', { skip: !nativeSupported }, async t => {
+  const { page, worker, base, chat, enable, popup, extensionView, until } = await workspace(t, { nativeChat: true });
+  chat.install(new URL(worker.url()).host);
+  await page.goto(base + '/orders');
+  await enable();
+  const tabId = await worker.evaluate(async () => (await chrome.tabs.query({ active: true }))[0].id);
+  await (await popup()).click('side-chat');
+  const panel = await extensionView(new URL('side-chat.html?tab=' + tabId, worker.url()).href);
+  const wait = (check, reason) => until(() => panel.evaluate(check), reason);
+  const open = async () => {
+    await panel.press('#agent');
+    await wait(() => !document.querySelector('#effort-row').hidden, '模型列表未显示思考级别');
+  };
+  await wait(() => document.querySelector('#agent')?.disabled === false, '未连接本机');
+  await panel.select('project', '0');
+  await open();
+  assert.equal(await panel.evaluate(() => document.querySelector('#effort-value').innerText), '高（默认）');
+  await panel.press('#effort-toggle');
+  assert.deepEqual(await panel.evaluate(() => [...document.querySelectorAll('[data-effort]')].map(b => b.dataset.effort)),
+    ['low', 'high']);
+  await panel.press('[data-effort=low]');
+  await wait(() => document.querySelector('#effort-name').innerText === '· 低', '未设置默认模型的思考级别');
+  await open();
+  await panel.press('#model-options button');
+  await wait(() => document.querySelector('#model-name').innerText === 'Fast' &&
+    document.querySelector('#effort-name').hidden, '换模型后没有恢复默认级别');
+  await open();
+  await panel.screenshot(new URL('../test-results/side-chat-model-effort.png', import.meta.url));
+  await panel.press('#effort-toggle');
+  assert.equal(await panel.evaluate(() => document.querySelector('#effort-options [aria-pressed=true]').dataset.effort), 'medium');
+  await panel.screenshot(new URL('../test-results/side-chat-efforts.png', import.meta.url));
+  await panel.press('#back-models');
+  await panel.press('#effort-toggle');
+  await panel.press('[data-effort=xhigh]');
+  await wait(() => document.querySelector('#effort-name').innerText === '· 超高', '没有显示选择的级别');
+  await panel.type('question', '用所选级别回答');
+  await panel.press('#send');
+  await wait(() => !!document.querySelector('.assistant strong'), '选择思考级别后无法提问');
+  const turn = (await chat.calls()).find(c => c.method === 'turn/start').params;
+  assert.deepEqual([turn.model, turn.effort], ['fast', 'xhigh']);
+  await panel.press('#new');
+  await wait(() => document.querySelector('#effort-name').hidden, '新对话沿用了思考级别');
+  await panel.press('#switch');
+  await panel.press('.choice button');
+  await wait(() => document.querySelector('#effort-name').innerText === '· 超高', '切回对话后思考级别消失');
+  await open();
+  await panel.press('#effort-toggle');
+  await panel.press('[data-effort=medium]');
+  await wait(() => document.querySelector('#effort-name').hidden, '未恢复模型默认级别');
+});
+
 test('Side Chat 权限：按对话切换、人工确认、自动审核和完全访问二次确认', { skip: !nativeSupported }, async t => {
   const { page, worker, base, chat, enable, popup, extensionView, until } = await workspace(t, { nativeChat: true });
   chat.install(new URL(worker.url()).host);

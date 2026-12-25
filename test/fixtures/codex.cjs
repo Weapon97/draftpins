@@ -9,6 +9,8 @@ const calls = data => appendFileSync('calls.jsonl', JSON.stringify(data) + '\n')
 const send = data => console.log(JSON.stringify(data));
 const pending = new Map();
 const settings = new Map();
+const configuredModel = basename(process.cwd()) === 'billing' ? 'configured' : 'other/large';
+const efforts = (...values) => values.map(reasoningEffort => ({ reasoningEffort }));
 let serial = 0, delayed;
 function finish(threadId, turnId, text) {
   const item = { type: 'agentMessage', id: turnId, text };
@@ -30,15 +32,21 @@ lines.on('line', line => {
     finish(threadId, turnId, result.action ? (result.action === 'accept' ? '已创建批注。' : '没有写入。') :
       (approved ? '操作已批准。' : '操作已拒绝。'));
   } else if (method === 'config/read') {
-    reply({ config: { mcp_servers: { draftpins: {
+    reply({ config: { model: configuredModel, model_reasoning_effort: 'high', mcp_servers: { draftpins: {
       default_tools_approval_mode: 'approve', tools: { create_text_comment: { approval_mode: 'approve' } }
     } } } });
   } else if (method === 'model/list') {
     if (basename(process.cwd()) === 'persistent') return send({ id, error: { message: 'offline' } });
     reply(params.cursor === 'next' ? {
-      data: [{ model: 'other/large', displayName: 'Large · Other CLI' }], nextCursor: null
+      data: [{
+        model: 'other/large', displayName: 'Large · Other CLI', defaultReasoningEffort: 'low',
+        supportedReasoningEfforts: efforts('low', 'high')
+      }], nextCursor: null
     } : {
-      data: [{ model: 'fast', displayName: 'Fast', isDefault: true }, { model: 'internal', hidden: true }],
+      data: [{
+        model: 'fast', displayName: 'Fast', isDefault: true, defaultReasoningEffort: 'medium',
+        supportedReasoningEfforts: efforts('low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent')
+      }, { model: 'internal', hidden: true }],
       nextCursor: 'next'
     });
   } else if (method === 'thread/start') {
@@ -53,7 +61,7 @@ lines.on('line', line => {
     settings.set(threadId, { approvalsReviewer: params.approvalsReviewer });
     reply({
       cwd: params.cwd,
-      model: 'configured',
+      model: configuredModel, reasoningEffort: 'high',
       thread: { id: threadId, ephemeral: params.ephemeral && basename(process.cwd()) !== 'persistent' },
       sandbox,
       approvalPolicy: params.approvalPolicy, approvalsReviewer: params.approvalsReviewer

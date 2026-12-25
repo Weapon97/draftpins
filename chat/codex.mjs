@@ -99,6 +99,7 @@ function approvalConfig(config) {
 // One app-server per active project in this tab, one ephemeral thread per chat.
 export function startCodex(codex, cwd, send, onExit, { temporary = false } = {}) {
   const chats = new Map();
+  let configuredModel, configuredEffort;
   const rpc = appServer(codex, cwd, receive, reason => {
     for (const { id } of chats.values()) send({ id, type: 'lost', error: reason });
     chats.clear();
@@ -113,6 +114,8 @@ export function startCodex(codex, cwd, send, onExit, { temporary = false } = {})
     });
     rpc.write({ method: 'initialized', params: {} });
     const { config } = await rpc.request('config/read', { cwd });
+    configuredModel = config.model;
+    configuredEffort = config.model_reasoning_effort;
     return {
       cwd, ephemeral: true, approvalPolicy: 'on-request',
       developerInstructions: [config.developer_instructions, instructions,
@@ -129,8 +132,16 @@ export function startCodex(codex, cwd, send, onExit, { temporary = false } = {})
       let cursor;
       do {
         const page = await rpc.request('model/list', { cursor, includeHidden: false });
-        for (const { model, displayName, hidden } of page.data) {
-          if (!hidden) models.push({ model, displayName: displayName || model });
+        for (const item of page.data) {
+          if (item.hidden) continue;
+          const { model, displayName, supportedReasoningEfforts = [] } = item;
+          const isDefault = configuredModel ? configuredModel === model : !!item.isDefault;
+          const efforts = supportedReasoningEfforts.map(option => option.reasoningEffort);
+          const preferred = isDefault && efforts.includes(configuredEffort) ? configuredEffort : item.defaultReasoningEffort;
+          models.push({
+            model, displayName: displayName || model, isDefault, efforts,
+            defaultEffort: efforts.includes(preferred) ? preferred : undefined
+          });
         }
         cursor = page.nextCursor;
       } while (cursor);
@@ -159,6 +170,7 @@ export function startCodex(codex, cwd, send, onExit, { temporary = false } = {})
     chat.thread = threadId;
     chat.settings = result;
     chat.defaultModel = result.model;
+    chat.defaultEffort = result.reasoningEffort;
   }
 
   // An update acknowledges the request with {}, while the effective policy
@@ -183,7 +195,9 @@ export function startCodex(codex, cwd, send, onExit, { temporary = false } = {})
     }
   }
 
-  async function ask(id, text, model, permission) {
+  async function ask(message, selected) {
+    const { id, text, model, effort } = message;
+    const permission = message.permission ?? 'read-only';
     const policy = permissions.get(permission);
     let chat = chats.get(id);
     if (!chat) {
@@ -196,16 +210,22 @@ export function startCodex(codex, cwd, send, onExit, { temporary = false } = {})
     try {
       await chat.ready;
       if (chat.run !== run) return;
+      if (!model && effort && selected.model !== chat.defaultModel) {
+        return finish(chat, 'failed', 'Codex 实际使用的默认模型与列表不一致，请指定模型后再选思考级别。');
+      }
       if (!matchesPermission(chat.settings, policy, cwd)) {
         chat.ready = changePermission(chat, policy);
         await chat.ready;
         if (chat.run !== run) return;
       }
-      // turn/start overrides persist on this thread. Restore its actual startup
-      // model when switching back, not the catalog's recommended model.
-      chat.overridden ||= !!model;
+      // Both overrides persist across turns. Omitting effort does not clear a
+      // previous choice, so restore the thread or model default explicitly.
+      chat.overridden ||= !!model || !!effort;
+      const defaultEffort = model ? selected.defaultEffort :
+        chat.defaultEffort ?? (selected?.model === chat.defaultModel ? selected.defaultEffort : undefined);
       run.start = rpc.request('turn/start', {
         model: model || (chat.overridden ? chat.defaultModel : undefined),
+        effort: effort ?? (chat.overridden ? defaultEffort : undefined),
         threadId: chat.thread, input: [{ type: 'text', text, text_elements: [] }]
       });
       const { turn } = await run.start;
@@ -334,8 +354,9 @@ export function startCodex(codex, cwd, send, onExit, { temporary = false } = {})
 
   return {
     listModels,
-    handle({ type, id, text, model, permission, requestId, allow }) {
-      if (type === 'ask') return void ask(id, text, model, permission ?? 'read-only');
+    handle(message, selected) {
+      const { type, id, requestId, allow } = message;
+      if (type === 'ask') return void ask(message, selected);
       const chat = chats.get(id);
       if (!chat) return;
       if (type === 'close') close(chat);

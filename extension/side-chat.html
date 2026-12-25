@@ -69,6 +69,7 @@
   <div class="tools">
     <button id="agent" type="button" popovertarget="models" disabled>
       <span id="model-name">Codex</span>
+      <span id="effort-name" hidden></span>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
     </button>
     <label id="project-label" hidden>
@@ -103,10 +104,28 @@
     <span><strong>完全访问</strong><small>本地文件和网络不限，MCP 写入前询问</small></span>
   </button>
 </div>
-<div id="models" popover role="group" aria-label="选择模型">
-  <button id="default-model" type="button">Codex 默认</button>
-  <div id="model-options"></div>
-  <p id="model-status" role="status"></p>
+<div id="models" popover role="group" aria-label="选择模型和思考级别">
+  <div id="model-list">
+    <button id="default-model" type="button">Codex 默认</button>
+    <div id="model-options"></div>
+    <p id="model-status" role="status"></p>
+  </div>
+  <div id="effort-row" hidden>
+    <button type="button" id="effort-toggle">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h3m6 0h9M3 17h9m6 0h3"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg>
+      思考级别
+      <span id="effort-value"></span>
+      <svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+    </button>
+  </div>
+  <div id="effort-picker" hidden>
+    <button id="back-models" type="button" aria-label="返回模型列表">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg>
+      思考级别
+      <span id="effort-model"></span>
+    </button>
+    <div id="effort-options" role="group" aria-label="思考级别"></div>
+  </div>
 </div>
 <footer>
   <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke-dasharray="4 3"/><path d="M12 7v5l3 2"/></svg>
