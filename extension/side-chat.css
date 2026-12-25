@@ -26,12 +26,12 @@ header { display: flex; justify-content: space-between; align-items: center; pad
 #title, .choice span, .reference-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #switch .chevron { width: 15px; color: var(--muted); }
 #switch.unread::after, .choice .dot { content: ''; width: 7px; height: 7px; border-radius: 50%; background: #7b50be; flex: none; }
-#menu, dialog {
+#menu, #models, dialog {
   width: min(350px, 100vw - 24px); color: inherit; border: 1px solid var(--line); border-radius: 15px;
   box-shadow: 0 8px 30px #1c19231c,0 1px 5px #1c192309; padding: 5px;
 }
 #menu { inset: 48px auto auto max(12px, 50vw - 368px); margin: 0; max-height: calc(100dvh - 64px); }
-#menu p { padding: 7px 9px; font-size: 12px; color: var(--muted); }
+#menu p, #models p { padding: 7px 9px; font-size: 12px; color: var(--muted); }
 .choice { display: flex; gap: 2px; align-items: center; border-radius: 9px; margin-bottom: 2px; }
 .choice.current { background: #f5f2fb; color: var(--purple); }
 .choice > :first-child, #new-choice { flex: 1; min-width: 0; padding: 8px 9px; justify-content: flex-start; font-size: 13px; }
@@ -94,12 +94,24 @@ code, pre { font: 12px/1.65 ui-monospace,Menlo,monospace; }
 details:not([open]) .excerpt { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .remove { width: 24px; height: 24px; }
 .tools { margin-top: 8px; display: flex; align-items: center; gap: 10px; font-size: 12px; }
-#agent { display: flex; gap: 6px; align-items: center; font-weight: 560; }
-#agent::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: #aaaaaf; }
+#agent { min-width: 0; max-width: 54%; padding: 5px; margin-left: -5px; font-weight: 560; }
+#agent::before { content: ''; flex: none; width: 6px; height: 6px; border-radius: 50%; background: #aaaaaf; }
 #agent.connected::before { background: #198257; }
+#agent:not(.connected) svg, #model-status:empty { display: none; }
+#agent svg { width: 14px; height: 14px; color: var(--muted); }
+#model-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#models {
+  margin: 0; inset: auto auto var(--bottom) max(12px, 50vw - 368px);
+  width: min(310px, 100vw - 24px); max-height: min(360px, 100dvh - var(--bottom) - 12px);
+  overflow-y: auto; scrollbar-width: thin;
+}
+#models button { width: 100%; padding: 8px 10px; font-size: 13px; justify-content: space-between; text-align: left; overflow-wrap: anywhere; }
+#models button[aria-pressed=true] { color: var(--purple); background: #f5f2fb; font-weight: 560; }
+#models button[aria-pressed=true]::after { content: '✓'; }
+#model-options:not(:empty) { border-top: 1px solid var(--line); padding-top: 4px; margin-top: 4px; }
 #project-label { color: var(--muted); display: flex; gap: 3px; align-items: center; min-width: 0; }
 #project-label svg { width: 15px; }
-#project { min-width: 0; border-radius: 5px; padding: 3px; text-overflow: ellipsis; }
+#project { min-width: 0; field-sizing: content; border-radius: 5px; padding: 3px; text-overflow: ellipsis; }
 #project:disabled { appearance: none; opacity: 1; }
 #send { margin-left: auto; padding: 0; border-radius: 50%; }
 #send svg { stroke-width: 2.2; }

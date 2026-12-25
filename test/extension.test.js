@@ -80,7 +80,7 @@ async function workspace(t, { nativeChat = false } = {}) {
   const chat = nativeChat ? await chatFixture(temp) : null;
   const browser = await chromium.launchPersistentContext(chat?.profile ?? '', {
     channel: 'chromium', viewport: { width: 1120, height: 840 }, deviceScaleFactor: 2,
-    env: chat ? { ...process.env, HOME: chat.home, XDG_CONFIG_HOME: chat.home, CODEX_HOME: chat.home } : undefined,
+    env: chat ? { ...process.env, HOME: chat.home, XDG_CONFIG_HOME: chat.home, CODEX_HOME: chat.home, TMPDIR: chat.scratch } : undefined,
     args: ['--enable-unsafe-extension-debugging', `--disable-extensions-except=${unpacked}`, `--load-extension=${unpacked}`]
   });
   t.after(() => browser.close());
@@ -395,19 +395,36 @@ test('Side Chat：区分通信接口不可用和未安装，安装后自动连�
   await until(() => panel.evaluate(() => !document.querySelector('#copy').hidden &&
     document.querySelector('#connection').innerText.includes('首次使用')), '缺少本机程序时应显示安装操作');
   await panel.screenshot(new URL('../test-results/side-chat-setup.png', import.meta.url));
-  assert.equal(await panel.evaluate(() => document.querySelector('#install').textContent), 'node chat/install.mjs ' + id + ' .');
+  assert.equal(await panel.evaluate(() => document.querySelector('#install').textContent), 'node chat/install.mjs ' + id);
   await panel.press('#install-help summary');
   await panel.press('#chromium');
   // Don't overwrite the user's clipboard.
   await panel.evaluate(() => { navigator.clipboard.writeText = async text => { window.copied = text; }; });
   await panel.press('#copy');
-  assert.equal(await panel.evaluate(() => window.copied), 'node chat/install.mjs --chromium ' + id + ' .');
-  chat.install(id);
+  assert.equal(await panel.evaluate(() => window.copied), 'node chat/install.mjs --chromium ' + id);
+  chat.install(id, []);
   await panel.evaluate(() => window.dispatchEvent(new Event('focus')));
   await until(() => panel.evaluate(() => document.querySelector('#setup').hidden && !document.querySelector('#send').disabled),
     '返回侧栏没有自动连接');
   assert.equal(await panel.evaluate(() => document.querySelector('#question').value), '你能连 MCP 吗？');
   assert.deepEqual(await chat.calls(), [], '连接成功不能代替用户发送草稿');
+  assert.deepEqual(await chat.workspaces(), [], '只连接和编辑草稿不应创建临时目录');
+  assert.deepEqual(await panel.evaluate(() => [...document.querySelector('#project').options].map(o => o.text)),
+    ['无项目', '＋ 添加本地项目…']);
+  await panel.screenshot(new URL('../test-results/side-chat-temporary.png', import.meta.url));
+  await panel.press('#send');
+  await until(() => panel.evaluate(() => !!document.querySelector('.assistant strong')), '未注册项目时无法问答');
+  const [cwd] = await chat.workspaces();
+  const calls = (await readFile(join(cwd, 'calls.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(calls.find(call => call.method === 'thread/start').params.cwd, cwd);
+  await worker.evaluate(tabId => chrome.sidePanel.close({ tabId }), tabId);
+  await page.reload();
+  await (await popup()).click('side-chat');
+  const reopened = await extensionView(new URL('side-chat.html?tab=' + tabId, worker.url()).href);
+  await until(() => reopened.evaluate(() => !!document.querySelector('.assistant strong')), '刷新后无项目对话消失');
+  assert.deepEqual(await chat.workspaces(), [cwd], '收起侧栏、刷新网页应保留原目录');
+  await page.close();
+  await until(async () => !(await chat.workspaces()).length, '关闭标签页未清理临时目录');
 });
 
 test('Side Chat：原生连接、临时线程、写入审批、并行对话、停止和关闭标签页', { skip: !nativeSupported }, async t => {
@@ -430,9 +447,18 @@ test('Side Chat：原生连接、临时线程、写入审批、并行对话、�
   await selectText(page, '#refund');
   await press('询问 Agent');
   await wait(() => document.querySelectorAll('#references .ref').length === 2, '未显示两段原文');
+  assert.equal(await panel.evaluate(() => document.querySelector('#project').value), '-1');
   assert.deepEqual(await chat.calls(), [], '划词不应自动启动 Codex');
   await panel.select('project', '1');
   await wait(() => document.querySelector('#project').value === '1', '未切换工作目录');
+  await panel.press('#agent');
+  await wait(() => document.querySelectorAll('#model-options button').length === 2, '模型列表未按项目分页读取');
+  assert.deepEqual(await panel.evaluate(() => [...document.querySelectorAll('#model-options button')].map(b => b.textContent)),
+    ['Fast', 'Large · Other CLI']);
+  assert.ok(!(await chat.calls(1)).some(call => call.method === 'thread/start'), '查看模型不能创建对话');
+  await panel.screenshot(new URL('../test-results/side-chat-models.png', import.meta.url));
+  await panel.press('#model-options button:last-child');
+  await wait(() => document.querySelector('#model-name').textContent === 'Large · Other CLI', '没有选中模型');
   async function ask(text) {
     await panel.type('question', text);
     await panel.press('#send');
@@ -450,6 +476,9 @@ test('Side Chat：原生连接、临时线程、写入审批、并行对话、�
   assert.ok(input.includes(`"tabId":${tabId}`) && input.includes('"groupId":"personal"') && input.includes('"pageId"'));
   assert.doesNotMatch(input, /not-for-codex|这段内容不应发送/);
   await panel.screenshot(new URL('../test-results/side-chat.png', import.meta.url));
+  await panel.press('#agent');
+  await panel.press('#default-model');
+  await wait(() => document.querySelector('#model-name').textContent === 'Codex 默认', '没有恢复默认模型');
   await ask('帮我写批注');
   await wait(() => !document.querySelector('#approval').hidden, '未显示写入审批');
   assert.match(await panel.evaluate(() => document.querySelector('#approval').innerText), /create_text_comment.*请确认结算的时间点/s);
@@ -460,10 +489,17 @@ test('Side Chat：原生连接、临时线程、写入审批、并行对话、�
   await wait(() => !document.querySelector('#approval').hidden, '授权没有逐次确认');
   await panel.press('#allow');
   await wait(() => document.querySelector('#messages').innerText.includes('已创建批注。'), '批准未生效');
+  await panel.press('#agent');
+  await wait(() => document.querySelector('#model-options button')?.textContent === 'Fast', '追问时无法换模型');
+  await panel.press('#model-options button');
+  await wait(() => document.querySelector('#model-name').textContent === 'Fast', '追问时模型没有切换');
   await ask('等一下');
   await wait(() => document.querySelector('#messages').innerText.includes('正在查证…'), '未收到增量输出');
+  assert.ok(await panel.evaluate(() => document.querySelector('#agent').disabled), '回答中不应切换模型');
   await panel.click('new');
   await wait(() => !document.querySelector('#messages').children.length, '新对话继承了其他对话的记录');
+  assert.equal(await panel.evaluate(() => document.querySelector('#project').value), '-1');
+  await panel.select('project', '1');
   await ask('再问一个问题');
   await wait(() => !!document.querySelector('.assistant strong'), '另一个线程未独立回复');
   await panel.click('switch');
@@ -473,6 +509,8 @@ test('Side Chat：原生连接、临时线程、写入审批、并行对话、�
   await wait(() => document.querySelector('.notice')?.textContent === '已停止生成', '中止任务失败');
   const turns = (await chat.calls(1)).filter(call => call.method === 'turn/start');
   assert.equal(turns.length, 5);
+  assert.deepEqual(turns.map(call => call.params.model), ['other/large', 'configured', 'configured', 'fast', undefined],
+    '切换模型应在当前线程生效，恢复项目默认值且不影响其他对话');
   assert.equal(new Set(turns.slice(0, 4).map(call => call.params.threadId)).size, 1);
   assert.notEqual(turns[0].params.threadId, turns.at(-1).params.threadId);
   await worker.evaluate(tabId => chrome.sidePanel.close({ tabId }), tabId);
@@ -490,6 +528,7 @@ test('Side Chat：原生连接、临时线程、写入审批、并行对话、�
   await (await popup()).click('side-chat');
   panel = await panelFor(tabId);
   await wait(() => document.querySelector('.notice')?.textContent === '已停止生成', '重开面板未保留对话');
+  assert.equal(await panel.evaluate(() => document.querySelector('#model-name').textContent), 'Fast');
   await panel.click('switch');
   await panel.press('.choice.current .icon');
   await panel.click('end');
@@ -497,7 +536,8 @@ test('Side Chat：原生连接、临时线程、写入审批、并行对话、�
   await until(async () => (await chat.calls(1)).some(call => call.method === 'thread/unsubscribe'), '未释放线程');
   assert.ok(!JSON.stringify(await readStorage()).includes('再问一个问题'));
   await page.close();
-  await until(async () => (await chat.calls(1)).some(call => call.method === 'exit'), '关标签页后 Codex 未退出');
+  await until(async () => (await chat.calls(1)).at(-1)?.method === 'exit', '关标签页后 Codex 未退出');
+  assert.deepEqual(await chat.workspaces(), [], '仅使用本地项目不应创建临时目录');
 });
 
 test('文件网址未授权时，弹窗引导打开扩展详情', async t => {

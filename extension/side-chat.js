@@ -14,10 +14,11 @@ export function configureChatPanel(tabId, enabled) {
 function newChat(tab) {
   // The panel may have opened a blank composer while the first quote was loading.
   const current = active(tab);
-  if (current && !current.messages.length && !current.references.length && !current.draft) return current;
+  if (current && !current.messages.length && !current.references.length && !current.draft &&
+      !current.model && (!tab.supportsTemporary || current.project === -1)) return current;
   const chat = {
     id: crypto.randomUUID(), draft: '', references: [], messages: [], approvals: [],
-    project: current?.project ?? 0, status: 'idle'
+    project: tab.supportsTemporary ? -1 : (current?.project ?? 0), status: 'idle'
   };
   tab.chats.push(chat);
   tab.current = chat.id;
@@ -45,7 +46,8 @@ function saveDrafts(tab) {
 function update(tab, focus = false) {
   tab.panel?.postMessage({
     type: 'state', chat: active(tab), chats: tab.chats.map(summary), focus,
-    connection: tab.connection, projects: tab.projects
+    connection: tab.connection, projects: tab.projects, supportsModels: tab.supportsModels,
+    supportsTemporary: tab.supportsTemporary, pickingProject: tab.pickingProject === tab.current
   });
 }
 
@@ -72,12 +74,31 @@ export function appendText(chat, event) {
 function onHost(tab, event) {
   if (event.type === 'ready') {
     tab.projects = event.projects;
+    tab.supportsModels = event.supportsModels;
+    tab.supportsTemporary = event.supportsTemporary;
     tab.connection = 'ready';
-    for (const chat of tab.chats) if (!tab.projects[chat.project]) chat.project = 0;
+    for (const chat of tab.chats) {
+      if (tab.supportsTemporary) chat.project = -1;
+      else if (!tab.projects[chat.project]) chat.project = 0;
+      chat.model = null;
+    }
     void chrome.storage.session.remove(draftKey(tab.id));
     return update(tab);
   }
+  if (event.type === 'models') return tab.panel?.postMessage(event);
   const chat = tab.chats.find(item => item.id === event.id);
+  if (event.type === 'project-picked') {
+    tab.pickingProject = null;
+    if (event.error) tab.panel?.postMessage({ type: 'error', text: event.error });
+    if (event.projects) {
+      tab.projects = event.projects;
+      if (chat && !chat.messages.length) {
+        chat.project = event.project;
+        chat.model = null;
+      }
+    }
+    return update(tab);
+  }
   if (!chat || chat.status === 'ended') return;
   const viewing = tab.current === chat.id && tab.visible && tab.panel;
   if (event.type === 'lost') {
@@ -128,6 +149,7 @@ function connect(tab) {
     const error = chrome.runtime.lastError?.message;
     if (tab.native !== port) return;
     tab.native = null;
+    tab.pickingProject = null;
     tab.connection = error?.includes('forbidden') ? 'forbidden' :
       error?.includes('not found') ? 'missing' : 'offline';
     for (const chat of tab.chats) {
@@ -176,17 +198,28 @@ function fromPanel(tab, message) {
     } else if (tab.current !== id || chat.status === 'ended') return;
     else if (type === 'remove') {
       chat.references = chat.references.filter(ref => ref.id !== message.reference);
-    } else if (type === 'project' && !chat.messages.length && Number.isInteger(message.project) && tab.projects[message.project]) {
+    } else if (type === 'pick-project' && tab.connection === 'ready' && tab.supportsTemporary && !chat.messages.length) {
+      if (tab.pickingProject) throw new Error('请先完成已打开的目录选择。');
+      tab.pickingProject = id;
+      command(tab, chat, 'pick-project');
+    } else if (type === 'project' && !chat.messages.length && Number.isInteger(message.project) &&
+        (tab.projects[message.project] || (tab.supportsTemporary && message.project === -1))) {
       chat.project = message.project;
+      chat.model = null;
+    } else if (type === 'models' && tab.supportsModels && !busy(chat)) {
+      return command(tab, chat, 'models');
+    } else if (type === 'model' && tab.supportsModels && !busy(chat) && message.project === chat.project) {
+      chat.model = message.model;
     } else if (type === 'send' && !busy(chat)) {
       if (tab.connection !== 'ready') throw new Error('请先连接本地 Codex。');
+      if (tab.pickingProject === id) throw new Error('请先完成目录选择。');
       if (message.references.join() !== chat.references.map(ref => ref.id).join()) {
         throw new Error('引用已变化，请核对后重新发送。');
       }
       const text = message.text.trim();
       const input = question(chat, text);
       if (input.length > 128000) throw new Error('引用太长，请减少部分内容。');
-      command(tab, chat, 'ask', { text: input });
+      command(tab, chat, 'ask', { text: input, model: chat.model?.model });
       chat.messages.push({ role: 'user', text, references: chat.references });
       chat.references = [];
       chat.draft = '';
@@ -256,7 +289,7 @@ export function watchSideChats(pageContext) {
         saveDrafts(tab);
       }
       active(tab).unread = false;
-      // Start the host only for a verified panel. Codex starts on the first send.
+      // Only a verified panel can request models or start a conversation.
       connect(tab);
       return tab;
     }).catch(() => port.disconnect());

@@ -3,6 +3,7 @@
 import { access, chmod, constants, copyFile, mkdir, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { delimiter, isAbsolute, join } from 'node:path';
+import { isTemporary } from './temporary.mjs';
 
 const host = 'com.draftpins.chat';
 const args = process.argv.slice(2);
@@ -35,22 +36,25 @@ async function findCodex() {
 }
 
 async function main() {
-  if (!/^[a-p]{32}$/.test(id) || !paths.length || (!remove && paths.some(path => path.startsWith('--')))) {
-    throw new Error('用法：node chat/install.mjs [--chromium] <扩展 ID> <项目目录> [更多目录…] 或 <扩展 ID> --remove');
+  if (!/^[a-p]{32}$/.test(id) || (!remove && paths.some(path => path.startsWith('--')))) {
+    throw new Error('用法：node chat/install.mjs [--chromium] <扩展 ID> [项目目录…] 或 <扩展 ID> --remove');
   }
   const origin = `chrome-extension://${id}/`;
   const root = destination();
   const manifest = join(root, host + '.json');
   const dir = join(root, host);
   const launcher = join(dir, 'run');
-  const files = ['host.mjs', 'codex.mjs'];
+  const files = ['host.mjs', 'codex.mjs', 'temporary.mjs'];
   if (remove) {
     const installed = JSON.parse(await readFile(manifest, 'utf8'));
     if (installed.path !== launcher || !installed.allowed_origins?.includes(origin)) {
       throw new Error('此连接属于另一个扩展或安装目录，未移除。');
     }
     await unlink(manifest);
-    for (const file of ['run', 'config.json', ...files]) await unlink(join(dir, file));
+    for (const file of ['run', 'config.json', ...files]) {
+      try { await unlink(join(dir, file)); }
+      catch (error) { if (error.code !== 'ENOENT') throw error; }
+    }
     console.log('已移除 DraftPins Side Chat 连接。');
     return;
   }
@@ -58,6 +62,7 @@ async function main() {
   const projects = [...new Set(await Promise.all(paths.map(path => realpath(path))))];
   for (const project of projects) {
     if (!(await stat(project)).isDirectory()) throw new Error('不是项目目录：' + project);
+    if (isTemporary(project, dir)) throw new Error('不能把 Side Chat 的临时目录注册为项目。');
   }
   await mkdir(dir, { recursive: true, mode: 0o700 });
   for (const file of files) await copyFile(new URL(file, import.meta.url), join(dir, file));
@@ -70,7 +75,8 @@ async function main() {
     name: host, description: 'DraftPins Side Chat', path: launcher, type: 'stdio', allowed_origins: [origin]
   }, null, 2), { mode: 0o600 });
   console.log('已为扩展 %s 注册 Side Chat。回到侧栏重新连接即可。', id);
-  console.log('可选项目：\n' + projects.join('\n'));
+  console.log('默认使用「无项目」，关闭标签页后清理临时目录。');
+  if (projects.length) console.log('可选项目：\n' + projects.join('\n'));
 }
 
 main().catch(error => {

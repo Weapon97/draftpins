@@ -4,13 +4,14 @@ const $ = id => document.getElementById(id);
 const input = $('question');
 const log = $('messages');
 const scroll = $('scroll');
+const models = $('models');
 const key = draftKey(new URL(location.href).searchParams.get('tab'));
 const markdown = globalThis.prototypeNotesMarkdown;
 const style = new CSSStyleSheet();
 style.replaceSync(markdown.style);
 document.adoptedStyleSheets.push(style);
 
-let port, chat, connection, pendingEnd, frame, retryOnFocus = false;
+let port, chat, connection, supportsModels, pickingProject, pendingEnd, frame, retryOnFocus = false;
 const running = () => chat?.status === 'running' || chat?.status === 'stopping';
 const atEnd = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 48;
 
@@ -126,12 +127,57 @@ function showApproval() {
   $('details').scrollTop = 0;
 }
 
+function chooseModel(model) {
+  models.hidePopover();
+  post('model', { project: chat.project, model });
+  input.focus();
+}
+
+function positionModels() {
+  models.style.setProperty('--bottom', (innerHeight - $('agent').getBoundingClientRect().top + 6) + 'px');
+}
+
+function showModels(event) {
+  if (!models.matches(':popover-open') || event.project !== chat.project) return;
+  const options = $('model-options');
+  $('model-status').textContent = event.error ?? '';
+  if (event.error) {
+    options.replaceChildren(button('重新读取模型', loadModels, '', '重试'));
+    return;
+  }
+  options.replaceChildren(...event.models.map(item => {
+    const option = button(item.displayName, () => chooseModel(item), '', item.displayName);
+    option.title = item.model;
+    option.setAttribute('aria-pressed', String(chat.model?.model === item.model));
+    return option;
+  }));
+  options.querySelector('[aria-pressed=true]')?.scrollIntoView({ block: 'nearest' });
+}
+
+function loadModels() {
+  $('model-options').replaceChildren();
+  $('default-model').setAttribute('aria-pressed', String(!chat.model));
+  $('model-status').textContent = supportsModels ? '正在读取模型…' : '请重新运行本机安装命令，在新标签页中选择模型。';
+  if (supportsModels) post('models');
+}
+
+$('default-model').addEventListener('click', () => chooseModel(null));
+models.addEventListener('beforetoggle', event => {
+  if (event.newState !== 'open') return;
+  positionModels();
+  loadModels();
+});
+window.addEventListener('resize', () => {
+  if (models.matches(':popover-open')) positionModels();
+});
+
 function composer() {
   input.style.height = 'auto';
   input.style.height = input.scrollHeight + 'px';
   const send = $('send');
   send.classList.toggle('stop', running());
-  send.disabled = !port || connection !== 'ready' || chat.status === 'stopping' || (!running() && !input.value.trim());
+  send.disabled = !port || connection !== 'ready' || chat.status === 'stopping' ||
+    (!running() && (pickingProject || !input.value.trim()));
   send.title = running() ? '停止生成' : '发送 (Enter)';
   send.setAttribute('aria-label', running() ? '停止生成' : '发送');
 }
@@ -163,31 +209,48 @@ function render(state) {
   const wasRunning = running();
   const connectionChanged = connection !== state.connection;
   const connected = connectionChanged && state.connection === 'ready';
+  if (models.matches(':popover-open') && (changed || connectionChanged ||
+      chat.project !== state.chat.project || state.chat.status !== 'idle')) models.hidePopover();
   chat = state.chat;
   connection = state.connection;
+  supportsModels = state.supportsModels;
+  pickingProject = state.pickingProject;
   const ready = connection === 'ready';
   showChoices(state.chats);
   $('setup').hidden = ready || chat.status === 'ended';
   if (connectionChanged && !ready) showConnection();
   $('agent').classList.toggle('connected', ready);
+  $('agent').disabled = !ready || running() || pickingProject;
+  const modelName = chat.model?.displayName ?? (ready ? 'Codex 默认' : 'Codex');
+  $('model-name').textContent = modelName;
+  $('agent').title = '选择模型：' + modelName;
+  $('agent').setAttribute('aria-label', $('agent').title);
   $('project-label').hidden = !ready;
   const project = $('project');
-  if (connected) {
+  if (connected || (ready && project.options.length !== state.projects.length + (state.supportsTemporary ? 2 : 0))) {
     const names = state.projects.map(path => path.split('/').at(-1) || path);
     project.replaceChildren(...names.map((name, index) => {
       const path = state.projects[index];
-      const option = new Option(names.indexOf(name) === names.lastIndexOf(name) ? name : path, index);
+      const option = new Option(name !== '无项目' && names.indexOf(name) === names.lastIndexOf(name) ? name : path, index);
       option.title = path;
       return option;
     }));
+    if (state.supportsTemporary) {
+      project.prepend(new Option('无项目', '-1'));
+      const add = new Option('＋ 添加本地项目…', 'add');
+      add.title = '仅在当前标签页可用';
+      project.append(add);
+    }
   }
   project.value = chat.project;
-  project.disabled = !!chat.messages.length || state.projects.length < 2;
-  $('project-label').title = state.projects[chat.project] ?? '';
+  project.disabled = !!chat.messages.length || pickingProject || project.options.length < 2;
+  $('project-label').title = chat.project === -1 ? '使用临时目录，关闭标签页后自动清理' : state.projects[chat.project] ?? '';
   $('empty').hidden = !ready || !!chat.messages.length;
   $('intro').textContent = chat.references.length ? '想问哪一点？' : '想了解什么？';
   $('suggestions').hidden = !chat.references.length;
-  $('compare').textContent = chat.references.length > 1 ? '这几处规则有冲突吗？' : '和现有实现有什么区别？';
+  $('explain').textContent = chat.project === -1 ? '用简单的话解释一下' : '结合项目解释一下';
+  $('compare').textContent = chat.references.length > 1 ? '这几处规则有冲突吗？' :
+    chat.project === -1 ? '有哪些需要确认的地方？' : '和现有实现有什么区别？';
   if (changed || sent || chat.messages.length !== log.childElementCount || (wasRunning && !running())) {
     log.replaceChildren(...chat.messages.map(renderMessage));
   }
@@ -215,6 +278,7 @@ function attach() {
   const channel = port = chrome.runtime.connect({ name: 'side-chat' });
   port.onMessage.addListener(event => {
     if (event.type === 'state') render(event);
+    else if (event.type === 'models') showModels(event);
     else if (event.type === 'text') stream(event);
     else if (event.type === 'error') $('error').textContent = event.text;
   });
@@ -228,7 +292,7 @@ function attach() {
 
 function installCommand() {
   const flag = $('chromium').checked ? ' --chromium' : '';
-  $('install').textContent = `node chat/install.mjs${flag} ${chrome.runtime.id} .`;
+  $('install').textContent = `node chat/install.mjs${flag} ${chrome.runtime.id}`;
 }
 installCommand();
 $('chromium').addEventListener('change', () => {
@@ -264,7 +328,12 @@ for (const id of ['new', 'new-choice', 'restart']) {
 $('confirm').addEventListener('close', () => {
   if ($('confirm').returnValue === 'end') post('end', { id: pendingEnd });
 });
-$('project').addEventListener('change', () => post('project', { project: Number($('project').value) }));
+$('project').addEventListener('change', event => {
+  const select = event.target;
+  if (select.value !== 'add') return post('project', { project: Number(select.value) });
+  select.value = chat.project;
+  if (event.isTrusted) post('pick-project');
+});
 for (const id of ['decline', 'allow']) {
   $(id).addEventListener('click', event => {
     if (!event.isTrusted) return;

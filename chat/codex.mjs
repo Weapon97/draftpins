@@ -91,7 +91,7 @@ function approvalConfig(config) {
 }
 
 // One app-server per active project in this tab, one ephemeral thread per chat.
-export function startCodex(codex, cwd, send, onExit) {
+export function startCodex(codex, cwd, send, onExit, { temporary = false } = {}) {
   const chats = new Map();
   const rpc = appServer(codex, cwd, receive, reason => {
     for (const { id } of chats.values()) send({ id, type: 'lost', error: reason });
@@ -106,9 +106,30 @@ export function startCodex(codex, cwd, send, onExit) {
     const { config } = await rpc.request('config/read', { cwd });
     return {
       cwd, ephemeral: true, sandbox: 'read-only', approvalPolicy: 'on-request', approvalsReviewer: 'user',
-      developerInstructions: [config.developer_instructions, instructions].filter(Boolean).join('\n'),
+      developerInstructions: [config.developer_instructions, instructions,
+        temporary && '当前处于「无项目」模式。工作目录是临时目录，不是用户项目。请根据问题、引用和可用的 MCP 回答，不要自行搜索其他本地目录。'
+      ].filter(Boolean).join('\n'),
       config: approvalConfig(config)
     };
+  }
+
+  async function listModels() {
+    try {
+      await ready;
+      const models = [];
+      let cursor;
+      do {
+        const page = await rpc.request('model/list', { cursor, includeHidden: false });
+        for (const { model, displayName, hidden } of page.data) {
+          if (!hidden) models.push({ model, displayName: displayName || model });
+        }
+        cursor = page.nextCursor;
+      } while (cursor);
+      return models;
+    } finally {
+      // Looking at the picker alone shouldn't leave an idle app-server running.
+      if (!chats.size) rpc.close();
+    }
   }
 
   function release(threadId) {
@@ -127,9 +148,10 @@ export function startCodex(codex, cwd, send, onExit) {
       throw new Error('Codex 未确认项目目录、临时会话、只读或手动审批设置，问题未发送。请检查 CLI 版本和策略。');
     }
     chat.thread = threadId;
+    chat.defaultModel = result.model;
   }
 
-  async function ask(id, text) {
+  async function ask(id, text, model) {
     let chat = chats.get(id);
     if (!chat) {
       chat = { id, approvals: new Map() };
@@ -141,7 +163,11 @@ export function startCodex(codex, cwd, send, onExit) {
     try {
       await chat.ready;
       if (chat.run !== run) return;
+      // turn/start overrides persist on this thread. Restore its actual startup
+      // model when switching back, not the catalog's recommended model.
+      chat.overridden ||= !!model;
       run.start = rpc.request('turn/start', {
+        model: model || (chat.overridden ? chat.defaultModel : undefined),
         threadId: chat.thread, input: [{ type: 'text', text, text_elements: [] }]
       });
       const { turn } = await run.start;
@@ -263,8 +289,9 @@ export function startCodex(codex, cwd, send, onExit) {
   }
 
   return {
-    handle({ type, id, text, requestId, allow }) {
-      if (type === 'ask') return void ask(id, text);
+    listModels,
+    handle({ type, id, text, model, requestId, allow }) {
+      if (type === 'ask') return void ask(id, text, model);
       const chat = chats.get(id);
       if (!chat) return;
       if (type === 'close') close(chat);

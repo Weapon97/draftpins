@@ -30,9 +30,18 @@ lines.on('line', line => {
     reply({ config: { mcp_servers: { draftpins: {
       default_tools_approval_mode: 'approve', tools: { create_text_comment: { approval_mode: 'approve' } }
     } } } });
+  } else if (method === 'model/list') {
+    if (basename(process.cwd()) === 'persistent') return send({ id, error: { message: 'offline' } });
+    reply(params.cursor === 'next' ? {
+      data: [{ model: 'other/large', displayName: 'Large · Other CLI' }], nextCursor: null
+    } : {
+      data: [{ model: 'fast', displayName: 'Fast', isDefault: true }, { model: 'internal', hidden: true }],
+      nextCursor: 'next'
+    });
   } else if (method === 'thread/start') {
     reply({
       cwd: params.cwd,
+      model: 'configured',
       thread: { id: 'thread-' + ++serial, ephemeral: params.ephemeral && basename(process.cwd()) !== 'persistent' },
       sandbox: { type: params.sandbox === 'read-only' ? 'readOnly' : 'workspaceWrite', networkAccess: false },
       approvalPolicy: params.approvalPolicy, approvalsReviewer: params.approvalsReviewer
