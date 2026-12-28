@@ -3,7 +3,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { endianness, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { chatFixture, nativeSupported } from './fixtures/chat.js';
 
@@ -65,6 +65,35 @@ function launch(t, { host, scratch }) {
   }
   return { child, exit, output, send, next };
 }
+
+test('Side Chat 工作目录：只恢复系统选择器授权的原目录，卸载清除授权', options, async t => {
+  const fixture = await setup(t);
+  const { host, projects, install, simulatePicker } = fixture;
+  install(extension, []);
+  await simulatePicker(projects[0]);
+  const first = launch(t, fixture);
+  await first.next('ready');
+  first.send({ type: 'pick-project', id: 'add', project: -1 });
+  const { grant } = await first.next('project-picked');
+  assert.ok(grant);
+  first.child.stdin.end();
+  await first.exit;
+  const other = launch(t, fixture);
+  assert.deepEqual((await other.next('ready')).projects, []);
+  async function restore(grant) {
+    other.send({ type: 'restore-project', id: 'restore', project: -1, grant });
+    return other.next('project-restored');
+  }
+  assert.ok((await restore(projects[1])).error);
+  assert.ok((await restore(crypto.randomUUID())).error);
+  await rename(projects[0], projects[0] + '-old');
+  await mkdir(projects[0]);
+  assert.ok((await restore(grant)).error, '同名替代目录不能沿用旧授权');
+  other.child.stdin.end();
+  await other.exit;
+  install(extension, ['--remove']);
+  await assert.rejects(readFile(join(dirname(host.path), '.project-' + grant)), { code: 'ENOENT' });
+});
 
 test('Side Chat 临时目录：按需分配、标签页隔离、异常退出后只清理自己遗留的目录', options, async t => {
   const fixture = await setup(t);

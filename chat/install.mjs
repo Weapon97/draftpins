@@ -1,6 +1,6 @@
 // Run from the checkout, never from a web page. Chrome launches the installed
 // copy, so pulling a new branch doesn't change a previously trusted host.
-import { access, chmod, constants, copyFile, mkdir, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises';
+import { access, chmod, constants, copyFile, mkdir, readdir, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { delimiter, isAbsolute, join } from 'node:path';
 import { isTemporary } from './temporary.mjs';
@@ -51,7 +51,8 @@ async function main() {
       throw new Error('此连接属于另一个扩展或安装目录，未移除。');
     }
     await unlink(manifest);
-    for (const file of ['run', 'config.json', ...files]) {
+    const receipts = (await readdir(dir)).filter(file => /^\.project-[a-f0-9-]{36}$/.test(file));
+    for (const file of ['run', 'config.json', ...files, ...receipts]) {
       try { await unlink(join(dir, file)); }
       catch (error) { if (error.code !== 'ENOENT') throw error; }
     }

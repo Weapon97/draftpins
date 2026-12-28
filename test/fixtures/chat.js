@@ -30,6 +30,16 @@ export async function chatFixture(temp) {
       const install = fileURLToPath(new URL('../../chat/install.mjs', import.meta.url));
       execFileSync(process.execPath, [install, '--chromium', id, ...paths], { env, stdio: 'pipe' });
     },
+    async simulatePicker(folder) {
+      // Replace only the OS dialog executable in the disposable installation.
+      const picker = join(folder, 'choose-folder');
+      await writeFile(picker, '#!/bin/sh\n/usr/bin/dirname "$0"\n', { mode: 0o700 });
+      const file = join(profile, 'NativeMessagingHosts', 'com.draftpins.chat', 'host.mjs');
+      const source = await readFile(file, 'utf8');
+      const systemDialog = "mac ? '/usr/bin/osascript' : '/usr/bin/zenity'";
+      if (!source.includes(systemDialog)) throw new Error('未找到系统目录选择器');
+      await writeFile(file, source.replace(systemDialog, JSON.stringify(picker)));
+    },
     async calls(project = 0) {
       const log = await readFile(join(projects[project], 'calls.jsonl'), 'utf8');
       return log.trim().split('\n').filter(Boolean).map(line => JSON.parse(line));

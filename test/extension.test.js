@@ -559,6 +559,122 @@ test('Side Chat 思考级别：模型菜单内选择、恢复默认、切换模�
   await wait(() => document.querySelector('#effort-name').hidden, '未恢复模型默认级别');
 });
 
+test('Side Chat 页面偏好：关闭后按网址恢复真实项目、模型和级别，不恢复权限或对话', { skip: !nativeSupported }, async t => {
+  const { browser, page, worker, base, chat, enable, popup, extensionView, until, readStorage } =
+    await workspace(t, { nativeChat: true });
+  const id = new URL(worker.url()).host;
+  chat.install(id);
+  const url = base + '/orders?team=1#/detail';
+  const first = await browser.newPage();
+  await first.goto(url);
+  await enable('site');
+  async function open() {
+    await (await popup()).click('side-chat');
+    const tabId = await worker.evaluate(async () => (await chrome.tabs.query({ active: true }))[0].id);
+    const panel = await extensionView(new URL('side-chat.html?tab=' + tabId, worker.url()).href);
+    await until(() => panel.evaluate(() => !document.querySelector('#agent').disabled), '未恢复页面设置');
+    return panel;
+  }
+  const settings = panel => panel.evaluate(() => [
+    document.querySelector('#project').selectedOptions[0].textContent,
+    document.querySelector('#model-name').textContent, document.querySelector('#effort-name').textContent,
+    document.querySelector('#permissions [aria-pressed=true]').dataset.mode
+  ]);
+  let panel = await open();
+  await panel.select('project', '0');
+  await panel.press('#agent');
+  await panel.press('#model-options button[title=fast]');
+  await panel.press('#agent');
+  await panel.press('#effort-toggle');
+  await panel.press('[data-effort=xhigh]');
+  await panel.press('#permission');
+  await panel.press('[data-mode=auto]');
+  await panel.type('question', '仅保留在此标签页的草稿');
+  assert.deepEqual(await settings(panel), ['订单服务', 'Fast', '· 超高', 'auto']);
+  const storage = await readStorage();
+  assert.deepEqual(storage['chat-settings:' + url], { project: chat.projects[0], model: 'fast', effort: 'xhigh' });
+  assert.ok(!JSON.stringify(exportBackup(storage)).includes(chat.projects[0]));
+  await first.close();
+  chat.install(id, [chat.projects[1], chat.projects[0]]);
+  await page.goto(url);
+  panel = await open();
+  assert.deepEqual(await settings(panel), ['订单服务', 'Fast', '· 超高', 'read-only']);
+  assert.equal(await panel.evaluate(() => document.querySelector('#question').value), '');
+  await panel.type('question', '直接使用记住的参数');
+  await panel.press('#send');
+  await until(() => panel.evaluate(() => !!document.querySelector('.assistant strong')), '恢复后未打开菜单就无法发送');
+  const log = await chat.calls();
+  const thread = log.find(c => c.method === 'thread/start').params;
+  const turn = log.find(c => c.method === 'turn/start').params;
+  assert.deepEqual([thread.cwd, thread.sandbox, turn.model, turn.effort], [chat.projects[0], 'read-only', 'fast', 'xhigh']);
+  for (const address of [base + '/orders?team=2#/detail', base + '/orders?team=1#/other']) {
+    await page.goto(address);
+    assert.deepEqual(await settings(await open()), ['无项目', 'Codex 默认', '', 'read-only']);
+  }
+  for (const [route, saved, model, effort, note] of [
+    ['default', { effort: 'low' }, 'Codex 默认', '· 低', ''],
+    ['retired', { model: 'retired', effort: 'high' }, 'Codex 默认', '', '模型不可用'],
+    ['removed-level', { model: 'fast', effort: 'retired' }, 'Fast', '', '不再支持']
+  ]) {
+    const address = base + '/orders#/' + route;
+    await worker.evaluate(data => chrome.storage.local.set(data), { ['chat-settings:' + address]: saved });
+    await page.goto(address);
+    panel = await open();
+    assert.deepEqual(await settings(panel), ['无项目', model, effort, 'read-only']);
+    assert.ok((await panel.evaluate(() => document.querySelector('#settings-note').textContent)).includes(note));
+  }
+});
+
+test('Side Chat 页面偏好：系统选择的目录仅凭本机授权恢复，失效后提示重选', { skip: !nativeSupported }, async t => {
+  const { browser, page, worker, base, chat, enable, popup, extensionView, until, readStorage } =
+    await workspace(t, { nativeChat: true });
+  const id = new URL(worker.url()).host;
+  chat.install(id, []);
+  await chat.simulatePicker(chat.projects[0]);
+  const url = base + '/orders';
+  const first = await browser.newPage();
+  async function open(target) {
+    await target.goto(url);
+    if (target === first) await enable();
+    await (await popup()).click('side-chat');
+    const tabId = await worker.evaluate(async () => (await chrome.tabs.query({ active: true }))[0].id);
+    const panel = await extensionView(new URL('side-chat.html?tab=' + tabId, worker.url()).href);
+    await until(() => panel.evaluate(() => !document.querySelector('#project-label').hidden &&
+      !document.querySelector('#project').disabled), '未完成目录恢复');
+    return panel;
+  }
+  const key = 'chat-settings:' + url;
+  let panel = await open(first);
+  // The OS chooser only opens on a trusted change event.
+  await panel.evaluate(() => {
+    const project = document.querySelector('#project');
+    project.size = 2;
+    project.focus();
+  });
+  await first.keyboard.press('ArrowDown');
+  await until(() => panel.evaluate(() => {
+    const error = document.querySelector('#error').textContent;
+    if (error) throw new Error(error);
+    return document.querySelector('#project').value === '0';
+  }), '未选中本地项目');
+  const saved = (await readStorage())[key];
+  assert.deepEqual(Object.keys(saved), ['grant']);
+  const next = await browser.newPage();
+  await first.close();
+  panel = await open(next);
+  assert.equal(await panel.evaluate(() => document.querySelector('#project').selectedOptions[0].title), chat.projects[0]);
+  await next.close();
+  await rm(chat.projects[0], { recursive: true });
+  panel = await open(page);
+  await panel.type('question', '先确认项目');
+  assert.match(await panel.evaluate(() => document.querySelector('#settings-note').innerText), /重新选择项目/);
+  assert.ok(await panel.evaluate(() => document.querySelector('#send').disabled));
+  await panel.screenshot(new URL('../test-results/side-chat-missing-project.png', import.meta.url));
+  await panel.select('project', '-1');
+  await until(() => panel.evaluate(() => !document.querySelector('#send').disabled), '未恢复发送');
+  assert.ok(!(key in await readStorage()));
+});
+
 test('Side Chat 权限：按对话切换、人工确认、自动审核和完全访问二次确认', { skip: !nativeSupported }, async t => {
   const { page, worker, base, chat, enable, popup, extensionView, until } = await workspace(t, { nativeChat: true });
   chat.install(new URL(worker.url()).host);

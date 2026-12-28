@@ -70,8 +70,10 @@ code, pre { font: 12px/1.65 ui-monospace,Menlo,monospace; }
 }
 @keyframes spin { to { transform: rotate(1turn); } }
 @media (prefers-reduced-motion: reduce) { #progress::before { animation: none; } }
-#error:empty { display: none; }
-#error { padding: 4px 15px; overflow-wrap: anywhere; }
+#error:empty, #settings-note:empty { display: none; }
+#error, #settings-note { padding: 4px 15px; overflow-wrap: anywhere; }
+#settings-note { font-size: 12.5px; color: var(--muted); }
+#settings-note.warning { color: #985206; }
 .error, #error { color: var(--danger); }
 #restart { margin-top: 16px; }
 

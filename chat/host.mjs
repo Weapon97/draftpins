@@ -1,13 +1,41 @@
 import { execFile } from 'node:child_process';
-import { readFile, realpath, stat } from 'node:fs/promises';
+import { access, constants, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { endianness } from 'node:os';
 import { permissions } from './permissions.mjs';
 import { startCodex } from './codex.mjs';
 import { cleanAbandoned, createTemporary, isTemporary } from './temporary.mjs';
 
-const { origin, projects, codex } = JSON.parse(await readFile(new URL('config.json', import.meta.url), 'utf8'));
+const { origin, projects: registered, codex } = JSON.parse(await readFile(new URL('config.json', import.meta.url), 'utf8'));
 if (process.argv[2] !== origin) process.exit(1);
-cleanAbandoned(projects);
+cleanAbandoned(registered);
+
+async function directory(path) {
+  if (await realpath(path) !== path || isTemporary(path)) throw new Error('Untrusted directory');
+  const info = await stat(path, { bigint: true });
+  if (!info.isDirectory()) throw new Error('Not a directory');
+  await access(path, constants.R_OK | constants.X_OK);
+  return `${info.dev}:${info.ino}:${info.birthtimeNs}`;
+}
+
+const projects = (await Promise.all(registered.map(path => directory(path).then(() => path, () => null)))).filter(Boolean);
+const grants = new Map();
+const receipt = grant => new URL('.project-' + grant, import.meta.url);
+
+// Only the system picker can issue a receipt. A page preference is never
+// interpreted as a local path, even if browser storage has been edited.
+async function restoreProject(id, grant) {
+  try {
+    if (typeof grant !== 'string' || !/^[a-f0-9-]{36}$/.test(grant)) throw new Error('Invalid receipt');
+    const saved = JSON.parse(await readFile(receipt(grant), 'utf8'));
+    if (saved.origin !== origin || await directory(saved.path) !== saved.identity) throw new Error('Project changed');
+    if (!projects.includes(saved.path)) projects.push(saved.path);
+    const project = projects.indexOf(saved.path);
+    grants.set(project, grant);
+    send({ type: 'project-restored', id, projects, project, grant });
+  } catch {
+    send({ type: 'project-restored', id, error: '上次的工作目录不可用，请重新选择项目。' });
+  }
+}
 
 const agents = new Map();
 const catalogs = new Map();
@@ -23,11 +51,9 @@ function shutdown() {
   process.stdin.destroy();
 }
 
-// Only a native user choice can add a path. Never accept one from a web page
-// or extension message, and keep the extra grant local to this tab.
 function pickProject(id) {
   if (picker) return;
-  const title = '为当前 DraftPins 标签页选择可信项目';
+  const title = '为当前网页选择可信项目，DraftPins 将记住此目录';
   const mac = process.platform === 'darwin';
   const args = mac ? ['-e', `POSIX path of (choose folder with prompt "${title}")`]
     : ['--file-selection', '--directory', '--title=' + title];
@@ -41,9 +67,15 @@ function pickProject(id) {
       if (error) throw error;
       const path = await realpath(stdout.replace(/\n$/, ''));
       if (isTemporary(path)) return send({ type: 'project-picked', id, error: '请选择临时工作目录以外的项目。' });
-      if (!(await stat(path)).isDirectory()) throw new Error('Not a directory');
-      if (!projects.includes(path)) projects.push(path);
-      send({ type: 'project-picked', id, projects, project: projects.indexOf(path) });
+      const identity = await directory(path);
+      if (!projects.includes(path)) {
+        const grant = crypto.randomUUID();
+        await writeFile(receipt(grant), JSON.stringify({ origin, path, identity }), { flag: 'wx', mode: 0o600 });
+        grants.set(projects.length, grant);
+        projects.push(path);
+      }
+      const project = projects.indexOf(path);
+      send({ type: 'project-picked', id, projects, project, grant: grants.get(project) });
     } catch {
       send({ type: 'project-picked', id, error: '无法选择目录。可在本机安装命令末尾加上项目路径，重新注册。' });
     }
@@ -99,6 +131,7 @@ function receive(message) {
   if (typeof id !== 'string' || !id || id.length > 64 || !Number.isInteger(project) ||
       (project !== -1 && !projects[project])) return shutdown();
   if (type === 'pick-project') return pickProject(id);
+  if (type === 'restore-project') return void restoreProject(id, message.grant);
   if (type === 'models') return void listModels(project);
   if (type === 'ask') {
     if (typeof text !== 'string' || !text.trim() || text.length > 128000) return shutdown();
@@ -145,4 +178,5 @@ process.stdin.on('end', shutdown);
 process.stdout.on('error', shutdown);
 process.on('SIGTERM', shutdown);
 process.on('SIGHUP', shutdown);
-send({ type: 'ready', projects, supportsModels: true, supportsTemporary: true, supportsPermissions: true });
+send({ type: 'ready', projects, supportsModels: true, supportsTemporary: true, supportsPermissions: true,
+  supportsProjectRecall: true });

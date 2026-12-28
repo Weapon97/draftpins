@@ -138,7 +138,7 @@ function showApproval() {
 function showPermission(state) {
   const trigger = $('permission');
   trigger.hidden = connection !== 'ready';
-  trigger.disabled = pickingProject;
+  trigger.disabled = pickingProject || chat.missingProject;
   const mode = chat.permission ?? 'read-only';
   const queued = running() && chat.runningPermission !== mode;
   const note = $('permission-note');
@@ -280,7 +280,7 @@ function composer() {
   const send = $('send');
   send.classList.toggle('stop', running());
   send.disabled = !port || connection !== 'ready' || chat.status === 'stopping' ||
-    (!running() && (pickingProject || !input.value.trim()));
+    (!running() && (pickingProject || chat.missingProject || !input.value.trim()));
   send.title = running() ? '停止生成' : '发送 (Enter)';
   send.setAttribute('aria-label', running() ? '停止生成' : '发送');
 }
@@ -312,7 +312,8 @@ function render(state) {
   const wasRunning = running();
   const connectionChanged = connection !== state.connection;
   const connected = connectionChanged && state.connection === 'ready';
-  const resetPickers = changed || connectionChanged || chat.project !== state.chat.project || state.chat.status === 'ended';
+  const resetPickers = changed || connectionChanged || chat.project !== state.chat.project ||
+    chat.missingProject !== state.chat.missingProject || state.chat.status === 'ended';
   if (models.matches(':popover-open') && (resetPickers || state.chat.status !== 'idle')) models.hidePopover();
   if (resetPickers) {
     permissions.hidePopover();
@@ -321,14 +322,17 @@ function render(state) {
   chat = state.chat;
   connection = state.connection;
   supportsModels = state.supportsModels;
-  pickingProject = state.pickingProject;
+  pickingProject = state.pickingProject || state.restoring;
   const ready = connection === 'ready';
+  const note = $('settings-note');
+  note.textContent = !ready ? '' : state.restoring ? '正在恢复本页设置…' : chat.warning ?? '';
+  note.classList.toggle('warning', !!chat.warning);
   showChoices(state.chats);
   showPermission(state);
   $('setup').hidden = ready || chat.status === 'ended';
   if (connectionChanged && !ready) showConnection();
   $('agent').classList.toggle('connected', ready);
-  $('agent').disabled = !ready || running() || pickingProject;
+  $('agent').disabled = !ready || running() || pickingProject || chat.missingProject;
   const modelName = chat.model?.displayName ?? (ready ? 'Codex 默认' : 'Codex');
   $('model-name').textContent = modelName;
   $('effort-name').hidden = !chat.effort;
@@ -337,7 +341,8 @@ function render(state) {
   $('agent').setAttribute('aria-label', $('agent').title);
   $('project-label').hidden = !ready;
   const project = $('project');
-  if (connected || (ready && project.options.length !== state.projects.length + (state.supportsTemporary ? 2 : 0))) {
+  const count = state.projects.length + (state.supportsTemporary ? 2 : 0) + (chat.missingProject ? 1 : 0);
+  if (ready && (resetPickers || project.options.length !== count)) {
     const names = state.projects.map(path => path.split('/').at(-1) || path);
     project.replaceChildren(...names.map((name, index) => {
       const path = state.projects[index];
@@ -348,13 +353,19 @@ function render(state) {
     if (state.supportsTemporary) {
       project.prepend(new Option('无项目', '-1'));
       const add = new Option('＋ 添加本地项目…', 'add');
-      add.title = '仅在当前标签页可用';
+      add.title = '选择可信目录，下次打开本页时沿用';
       project.append(add);
     }
+    if (chat.missingProject) {
+      const missing = new Option('重选项目', '');
+      missing.disabled = true;
+      project.prepend(missing);
+    }
   }
-  project.value = chat.project;
+  project.value = chat.missingProject ? '' : chat.project;
   project.disabled = !!chat.messages.length || pickingProject || project.options.length < 2;
-  $('project-label').title = chat.project === -1 ? '使用临时目录，关闭标签页后自动清理' : state.projects[chat.project] ?? '';
+  $('project-label').title = chat.missingProject ? chat.warning :
+    chat.project === -1 ? '使用临时目录，关闭标签页后自动清理' : state.projects[chat.project] ?? '';
   $('empty').hidden = !ready || !!chat.messages.length;
   $('intro').textContent = chat.references.length ? '想问哪一点？' : '想了解什么？';
   $('suggestions').hidden = !chat.references.length;
@@ -447,7 +458,7 @@ $('confirm').addEventListener('close', () => {
 $('project').addEventListener('change', event => {
   const select = event.target;
   if (select.value !== 'add') return post('project', { project: Number(select.value) });
-  select.value = chat.project;
+  select.value = chat.missingProject ? '' : chat.project;
   if (event.isTrusted) post('pick-project');
 });
 for (const id of ['decline', 'allow']) {

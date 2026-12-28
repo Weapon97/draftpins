@@ -2,17 +2,19 @@ import { pageUrl } from './model.js';
 
 const path = id => `side-chat.html?tab=${id}`;
 export const draftKey = id => `side-chat:${id}`;
+const preferenceKey = url => 'chat-settings:' + url;
 const active = tab => tab.chats.find(chat => chat.id === tab.current);
 const busy = chat => chat.status === 'running' || chat.status === 'stopping';
 
 function newChat(tab) {
   // The panel may have opened a blank composer while the first quote was loading.
   const current = active(tab);
-  if (current && !current.messages.length && !current.references.length && !current.draft &&
+  if (current && current.page === tab.url && !current.preferences && !current.missingProject &&
+      !current.messages.length && !current.references.length && !current.draft &&
       !current.model && !current.effort && current.permission === 'read-only' &&
       (!tab.supportsTemporary || current.project === -1)) return current;
   const chat = {
-    id: crypto.randomUUID(), draft: '', references: [], messages: [], approvals: [],
+    id: crypto.randomUUID(), page: tab.url, draft: '', references: [], messages: [], approvals: [],
     project: tab.supportsTemporary ? -1 : (current?.project ?? 0), permission: 'read-only', status: 'idle'
   };
   tab.chats.push(chat);
@@ -22,9 +24,72 @@ function newChat(tab) {
 
 function setProject(chat, project) {
   chat.project = project;
+  chat.missingProject = false;
+  chat.warning = '';
   chat.model = null;
   chat.effort = null;
   chat.permission = 'read-only';
+}
+
+function preferences(tab, chat) {
+  const grant = tab.grants.get(chat.project);
+  const project = grant ? undefined : tab.projects[chat.project];
+  const model = chat.model?.model;
+  const effort = chat.effort ?? undefined;
+  if (project || grant || model || effort) return { project, grant, model, effort };
+}
+
+// Only explicit changes update the page defaults. Opening a tab, switching
+// conversations or pressing + must not overwrite another tab's choices.
+function remember(tab, chat) {
+  const key = preferenceKey(chat.page);
+  const saved = preferences(tab, chat);
+  const job = saved ? chrome.storage.local.set({ [key]: saved }) : chrome.storage.local.remove(key);
+  void job.catch(() => tab.panel?.postMessage({ type: 'error', text: '未能保存本页的对话设置。' }));
+}
+
+function missingProject(chat, warning = '上次的工作目录不可用，请重新选择项目或「无项目」。') {
+  chat.preferences = null;
+  chat.missingProject = true;
+  chat.warning = warning;
+}
+
+function restoreModel(tab, chat) {
+  const { model, effort } = chat.preferences;
+  if (!model && !effort) chat.preferences = null;
+  else if (tab.supportsModels) command(tab, chat, 'models');
+  else {
+    chat.preferences = null;
+    chat.warning = '请更新本机连接程序以恢复模型设置。';
+  }
+}
+
+function restorePreferences(tab, chat) {
+  const saved = chat.preferences;
+  if (!saved) return;
+  if (saved.grant) {
+    if (!tab.supportsProjectRecall) return missingProject(chat, '请更新本机连接程序以恢复目录，或重新选择项目。');
+    return command(tab, chat, 'restore-project', { grant: saved.grant });
+  }
+  if (saved.project) {
+    const index = tab.projects.indexOf(saved.project);
+    if (index < 0) return missingProject(chat);
+    setProject(chat, index);
+  }
+  restoreModel(tab, chat);
+}
+
+function applyModels(chat, event) {
+  const { model, effort } = chat.preferences;
+  chat.preferences = null;
+  const selected = event.models?.find(item => model ? item.model === model : item.isDefault);
+  if (!selected) {
+    chat.warning = event.error || '上次的模型不可用，已切回 Codex 默认。';
+    return;
+  }
+  if (model) chat.model = { model, displayName: selected.displayName };
+  if (effort && selected.efforts?.includes(effort)) chat.effort = effort;
+  else if (effort) chat.warning = '当前模型不再支持上次的思考级别，已使用默认级别。';
 }
 
 function summary(chat) {
@@ -40,14 +105,16 @@ function saveDrafts(tab) {
   if (tab.connection === 'ready') return;
   const chats = tab.chats.filter(chat => !chat.messages.length);
   const key = draftKey(tab.id);
-  const job = chats.length ? chrome.storage.session.set({ [key]: { chats, current: tab.current } })
+  const job = chats.length ? chrome.storage.session.set({ [key]: { chats, current: tab.current, url: tab.url } })
     : chrome.storage.session.remove(key);
   void job.catch(() => tab.panel?.postMessage({ type: 'error', text: '临时空间不足，收起对话可能丢失草稿。' }));
 }
 
 function update(tab, focus = false) {
-  tab.panel?.postMessage({
-    type: 'state', chat: active(tab), chats: tab.chats.map(summary), focus,
+  if (!tab.panel) return;
+  const { preferences, page, ...chat } = active(tab);
+  tab.panel.postMessage({
+    type: 'state', chat, chats: tab.chats.map(summary), focus, restoring: !!preferences,
     connection: tab.connection, projects: tab.projects, supportsModels: tab.supportsModels,
     supportsTemporary: tab.supportsTemporary, supportsPermissions: tab.supportsPermissions,
     pickingProject: tab.pickingProject === tab.current
@@ -80,21 +147,42 @@ function onHost(tab, event) {
     tab.supportsModels = event.supportsModels;
     tab.supportsTemporary = event.supportsTemporary;
     tab.supportsPermissions = event.supportsPermissions;
+    tab.supportsProjectRecall = event.supportsProjectRecall;
+    tab.grants = new Map();
     tab.connection = 'ready';
     for (const chat of tab.chats) {
+      if (chat.missingProject || chat.status === 'ended') continue;
       setProject(chat, tab.supportsTemporary ? -1 : (tab.projects[chat.project] ? chat.project : 0));
+      restorePreferences(tab, chat);
     }
     void chrome.storage.session.remove(draftKey(tab.id));
     return update(tab);
   }
-  if (event.type === 'models') return tab.panel?.postMessage(event);
+  if (event.type === 'models') {
+    const pending = tab.chats.filter(chat => chat.preferences && chat.project === event.project &&
+      (!chat.preferences.grant || chat.project !== -1));
+    for (const chat of pending) applyModels(chat, event);
+    tab.panel?.postMessage(event);
+    if (pending.length) update(tab);
+    return;
+  }
   const chat = tab.chats.find(item => item.id === event.id);
-  if (event.type === 'project-picked') {
-    tab.pickingProject = null;
-    if (event.error) tab.panel?.postMessage({ type: 'error', text: event.error });
+  if (event.type === 'project-picked' || event.type === 'project-restored') {
+    const restoring = event.type === 'project-restored';
+    if (!restoring) tab.pickingProject = null;
+    if (event.error && restoring && chat) missingProject(chat);
+    else if (event.error) tab.panel?.postMessage({ type: 'error', text: event.error });
     if (event.projects) {
       tab.projects = event.projects;
-      if (chat && !chat.messages.length) setProject(chat, event.project);
+      if (event.grant) tab.grants.set(event.project, event.grant);
+      if (chat && !chat.messages.length) {
+        setProject(chat, event.project);
+        if (restoring) restoreModel(tab, chat);
+        else {
+          remember(tab, chat);
+          if (!tab.supportsProjectRecall) chat.warning = '请更新本机连接程序，才能在下次打开时恢复新添加的目录。';
+        }
+      }
     }
     return update(tab);
   }
@@ -153,6 +241,11 @@ function connect(tab) {
     if (tab.native !== port) return;
     tab.native = null;
     tab.pickingProject = null;
+    if (tab.connection === 'ready') {
+      for (const chat of tab.chats) {
+        if (!chat.messages.length) chat.preferences ??= preferences(tab, chat);
+      }
+    }
     tab.connection = error?.includes('forbidden') ? 'forbidden' :
       error?.includes('not found') ? 'missing' : 'offline';
     for (const chat of tab.chats) {
@@ -192,7 +285,7 @@ function fromPanel(tab, message) {
     } else if (type === 'end') {
       tab.chats.splice(tab.chats.indexOf(chat), 1);
       if (id === tab.current) {
-        tab.current = tab.chats.at(-1)?.id;
+        tab.current = tab.chats.findLast(item => item.page === tab.url)?.id;
         (active(tab) ?? newChat(tab)).unread = false;
       }
       command(tab, chat, 'close');
@@ -202,14 +295,17 @@ function fromPanel(tab, message) {
     } else if (tab.current !== id || chat.status === 'ended') return;
     else if (type === 'remove') {
       chat.references = chat.references.filter(ref => ref.id !== message.reference);
-    } else if (type === 'pick-project' && tab.connection === 'ready' && tab.supportsTemporary && !chat.messages.length) {
+    } else if (chat.preferences) return;
+    else if (type === 'pick-project' && tab.connection === 'ready' && tab.supportsTemporary && !chat.messages.length) {
       if (tab.pickingProject) throw new Error('请先完成已打开的目录选择。');
       tab.pickingProject = id;
       command(tab, chat, 'pick-project');
-    } else if (type === 'project' && !chat.messages.length && Number.isInteger(message.project) &&
+    } else if (type === 'project' && tab.connection === 'ready' && !chat.messages.length && Number.isInteger(message.project) &&
         (tab.projects[message.project] || (tab.supportsTemporary && message.project === -1))) {
       setProject(chat, message.project);
-    } else if (type === 'permission' && tab.connection === 'ready' && tab.supportsPermissions &&
+      remember(tab, chat);
+    } else if (chat.missingProject) return;
+    else if (type === 'permission' && tab.connection === 'ready' && tab.supportsPermissions &&
         tab.pickingProject !== id && message.project === chat.project) {
       if (!['read-only', 'ask', 'auto'].includes(message.permission) &&
           !(message.permission === 'full' && message.confirmed === true)) return;
@@ -219,9 +315,13 @@ function fromPanel(tab, message) {
     } else if (type === 'model' && tab.supportsModels && !busy(chat) && message.project === chat.project) {
       if (chat.model?.model !== message.model?.model) chat.effort = null;
       chat.model = message.model;
+      chat.warning = '';
+      remember(tab, chat);
     } else if (type === 'effort' && tab.supportsModels && !busy(chat) &&
         message.project === chat.project && message.model === chat.model?.model) {
       chat.effort = message.effort;
+      chat.warning = '';
+      remember(tab, chat);
     } else if (type === 'send' && !busy(chat)) {
       if (tab.connection !== 'ready') throw new Error('请先连接本地 Codex。');
       if (tab.pickingProject === id) throw new Error('请先完成目录选择。');
@@ -232,6 +332,7 @@ function fromPanel(tab, message) {
       const input = question(chat, text);
       if (input.length > 128000) throw new Error('引用太长，请减少部分内容。');
       chat.runningPermission = chat.permission;
+      chat.warning = '';
       command(tab, chat, 'ask', {
         text: input, model: chat.model?.model, effort: chat.effort ?? undefined, permission: chat.permission
       });
@@ -334,12 +435,27 @@ export function watchSideChats(pageContext) {
     if (open && text !== undefined && (typeof text !== 'string' || !text.trim() || text.length > 4000)) {
       throw new Error('请选中不超过 4000 字的原文。');
     }
-    const [context, state] = await Promise.all([pageContext(tab, url), load(tab.id)]);
+    const key = preferenceKey(url);
+    const [context, state, saved] = await Promise.all([
+      pageContext(tab, url), load(tab.id), open && chrome.storage.local.get(key)
+    ]);
     if (tabs.get(tab.id) !== state) return;
     if (!open) {
       return { current: state.current, chats: state.chats.filter(item => item.status !== 'ended').map(summary) };
     }
     const frame = { tabId: tab.id, key: crypto.randomUUID() };
+    // A route change can reuse a tab. Keep the old conversation available
+    // in the menu, but never carry its working directory or approval mode over.
+    if (state.url !== url) {
+      state.url = url;
+      if (active(state)?.page !== url) state.current = state.chats.findLast(chat => chat.page === url)?.id;
+    }
+    if (!active(state) && !target) {
+      const chat = newChat(state);
+      chat.preferences = saved[key];
+      if (state.connection === 'ready') restorePreferences(state, chat);
+      saveDrafts(state);
+    }
     if (text === undefined) {
       if (active(state)) update(state, true);
       return frame;
