@@ -49,7 +49,7 @@ export function cleanAbandoned(projects) {
   }
 }
 
-// Each tab owns one native host. Wait for its Codex children to exit before
+// Each tab owns one native host. Wait for its CLI children to exit before
 // removing their cwd, even when the panel closes or switches projects earlier.
 export function createTemporary(projects) {
   const path = mkdtempSync(join(realpathSync(tmpdir()), `draftpins-chat-${process.pid}-`));

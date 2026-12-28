@@ -3,20 +3,25 @@ import { pageUrl } from './model.js';
 const path = id => `side-chat.html?tab=${id}`;
 export const draftKey = id => `side-chat:${id}`;
 const preferenceKey = url => 'chat-settings:' + url;
+const proxyKey = 'side-chat-grok-proxy';
+const restoringModels = chat => !!chat.preferences && (!chat.preferences.grant || chat.project !== -1);
 // Read-only is implicit. Full access always requires a fresh confirmation.
 const rememberedPermissions = new Set(['ask', 'auto']);
 const active = tab => tab.chats.find(chat => chat.id === tab.current);
 const busy = chat => chat.status === 'running' || chat.status === 'stopping';
 
-function newChat(tab) {
+const legacyCodex = { id: 'codex', name: 'Codex', permissions: ['read-only', 'ask', 'auto', 'full'] };
+const providerFor = (tab, id) => tab.providers.find(provider => provider.id === id);
+
+function newChat(tab, provider = tab.providers[0].id) {
   // The panel may have opened a blank composer while the first quote was loading.
   const current = active(tab);
-  if (current && current.page === tab.url && !current.preferences && !current.missingProject &&
+  if (current?.provider === provider && current.page === tab.url && !current.preferences && !current.missingProject && !current.needsModel &&
       !current.messages.length && !current.references.length && !current.draft &&
       !current.model && !current.effort && current.permission === 'read-only' &&
       (!tab.supportsTemporary || current.project === -1)) return current;
   const chat = {
-    id: crypto.randomUUID(), page: tab.url, draft: '', references: [], messages: [], approvals: [],
+    id: crypto.randomUUID(), provider, page: tab.url, draft: '', references: [], messages: [], approvals: [],
     project: tab.supportsTemporary ? -1 : (current?.project ?? 0), permission: 'read-only', status: 'idle'
   };
   tab.chats.push(chat);
@@ -39,7 +44,9 @@ function preferences(tab, chat) {
   const model = chat.model?.model;
   const effort = chat.effort ?? undefined;
   const permission = rememberedPermissions.has(chat.permission) ? chat.permission : undefined;
-  if (project || grant || model || effort || permission) return { project, grant, model, effort, permission };
+  // Entries from Codex-only installations have no provider field.
+  const provider = chat.provider === 'codex' && tab.providers.length === 1 ? undefined : chat.provider;
+  if (project || grant || model || effort || permission || provider) return { provider, project, grant, model, effort, permission };
 }
 
 // Only explicit changes update the page defaults. Opening a tab, switching
@@ -60,7 +67,8 @@ function missingProject(chat, warning = '上次的工作目录不可用，请重
 function restoreOptions(tab, chat) {
   const { model, effort, permission, project, grant } = chat.preferences;
   // Never apply a temporary workspace's permission to an older host's first project.
-  if (tab.supportsPermissions && (project || grant || chat.project === -1) && rememberedPermissions.has(permission)) {
+  if (tab.supportsPermissions && (project || grant || chat.project === -1) &&
+      rememberedPermissions.has(permission) && providerFor(tab, chat.provider).permissions.includes(permission)) {
     chat.permission = permission;
   }
   if (!model && !effort) chat.preferences = null;
@@ -73,7 +81,17 @@ function restoreOptions(tab, chat) {
 
 function restorePreferences(tab, chat) {
   const saved = chat.preferences;
+  chat.provider = tab.providers[0].id;
+  chat.needsModel = false;
   if (!saved) return;
+  const provider = saved.provider ?? 'codex';
+  if (!providerFor(tab, provider)) {
+    chat.preferences = null;
+    chat.warning = '上次的 CLI 不可用，请重新选择模型和项目。';
+    chat.needsModel = true;
+    return;
+  }
+  chat.provider = provider;
   if (saved.grant) {
     if (!tab.supportsProjectRecall) return missingProject(chat, '请更新本机连接程序以恢复目录，或重新选择项目。');
     return command(tab, chat, 'restore-project', { grant: saved.grant });
@@ -91,7 +109,7 @@ function applyModels(chat, event) {
   chat.preferences = null;
   const selected = event.models?.find(item => model ? item.model === model : item.isDefault);
   if (!selected) {
-    chat.warning = event.error || '上次的模型不可用，已切回 Codex 配置。';
+    chat.warning = event.error || '上次的模型不可用，已切回当前 CLI 配置。';
     return;
   }
   if (model) chat.model = { model, displayName: selected.displayName };
@@ -103,7 +121,7 @@ function summary(chat) {
   const source = chat.messages[0]?.text || chat.references[0]?.text || chat.draft;
   const name = source.replace(/\s+/g, ' ').trim();
   const title = name ? name.slice(0, 26) + (name.length > 26 ? '…' : '') : '新对话';
-  return { id: chat.id, title, status: chat.status, unread: chat.unread, approval: !!chat.approvals.length };
+  return { id: chat.id, provider: chat.provider, title, status: chat.status, unread: chat.unread, approval: !!chat.approvals.length };
 }
 
 // A live native port keeps the worker alive even while the panel is closed.
@@ -121,15 +139,17 @@ function update(tab, focus = false) {
   if (!tab.panel) return;
   const { preferences, page, ...chat } = active(tab);
   tab.panel.postMessage({
-    type: 'state', chat, chats: tab.chats.map(summary), focus, restoring: !!preferences,
-    connection: tab.connection, projects: tab.projects, supportsModels: tab.supportsModels,
+    type: 'state', chat, providers: tab.providers, chats: tab.chats.map(summary), focus, restoring: !!preferences,
+    connection: tab.connection, projects: tab.projects, supportsModels: tab.supportsModels, grokProxy: tab.grokProxy,
     supportsTemporary: tab.supportsTemporary, supportsPermissions: tab.supportsPermissions,
     pickingProject: tab.pickingProject === tab.current
   });
 }
 
 function command(tab, chat, type, data) {
-  tab.native?.postMessage({ type, id: chat.id, project: chat.project, ...data });
+  const message = { type, id: chat.id, provider: chat.provider, project: chat.project, ...data };
+  if (message.provider === 'grok') message.grokProxy = tab.grokProxy;
+  tab.native?.postMessage(message);
 }
 
 function lost(chat, text) {
@@ -150,6 +170,7 @@ export function appendText(chat, event) {
 
 function onHost(tab, event) {
   if (event.type === 'ready') {
+    tab.providers = event.providers ?? [legacyCodex];
     tab.projects = event.projects;
     tab.supportsModels = event.supportsModels;
     tab.supportsTemporary = event.supportsTemporary;
@@ -166,8 +187,9 @@ function onHost(tab, event) {
     return update(tab);
   }
   if (event.type === 'models') {
-    const pending = tab.chats.filter(chat => chat.preferences && chat.project === event.project &&
-      (!chat.preferences.grant || chat.project !== -1));
+    event.provider ??= 'codex';
+    if (event.grokProxy !== undefined && event.grokProxy !== tab.grokProxy) return;
+    const pending = tab.chats.filter(chat => restoringModels(chat) && chat.provider === event.provider && chat.project === event.project);
     for (const chat of pending) applyModels(chat, event);
     tab.panel?.postMessage(event);
     if (pending.length) update(tab);
@@ -285,7 +307,7 @@ function fromPanel(tab, message) {
     return update(tab);
   }
   if (type === 'new') {
-    newChat(tab);
+    newChat(tab, active(tab)?.provider);
   } else {
     const chat = tab.chats.find(item => item.id === id);
     if (!chat) return;
@@ -303,9 +325,14 @@ function fromPanel(tab, message) {
       chat.draft = message.text.slice(0, 12000);
       return saveDrafts(tab);
     } else if (tab.current !== id || chat.status === 'ended') return;
-    else if (type === 'remove') {
+    else if (type === 'grok-proxy' && tab.connection === 'ready' && providerFor(tab, 'grok')?.proxyAddress) {
+      void chrome.storage.local.set({ [proxyKey]: message.enabled === true }).catch(() => {
+        tab.panel?.postMessage({ type: 'error', text: '未能保存 Grok 代理设置。' });
+      });
+      return;
+    } else if (type === 'remove') {
       chat.references = chat.references.filter(ref => ref.id !== message.reference);
-    } else if (chat.preferences) return;
+    } else if (chat.preferences || (chat.needsModel && type !== 'models' && type !== 'model')) return;
     else if (type === 'pick-project' && tab.connection === 'ready' && tab.supportsTemporary && !chat.messages.length) {
       if (tab.pickingProject) throw new Error('请先完成已打开的目录选择。');
       tab.pickingProject = id;
@@ -317,24 +344,39 @@ function fromPanel(tab, message) {
     } else if (chat.missingProject) return;
     else if (type === 'permission' && tab.connection === 'ready' && tab.supportsPermissions &&
         tab.pickingProject !== id && message.project === chat.project) {
-      if (message.permission !== 'read-only' && !rememberedPermissions.has(message.permission) &&
-          !(message.permission === 'full' && message.confirmed === true)) return;
+      const provider = providerFor(tab, chat.provider);
+      if (!provider.permissions.includes(message.permission) || (provider.fixedPermission && chat.messages.length)) return;
+      if (message.permission === 'full' && message.confirmed !== true) return;
       chat.permission = message.permission;
       remember(tab, chat);
     } else if (type === 'models' && tab.supportsModels && (message.preview || !busy(chat))) {
-      return command(tab, chat, 'models', { preview: message.preview });
+      if (!providerFor(tab, message.provider)) return;
+      return command(tab, chat, 'models', { provider: message.provider, preview: message.preview });
     } else if (type === 'model' && tab.supportsModels && !busy(chat) && message.project === chat.project) {
-      if (chat.model?.model !== message.model?.model) chat.effort = null;
-      chat.model = message.model;
-      chat.warning = '';
-      remember(tab, chat);
+      if (!providerFor(tab, message.provider)) return;
+      let target = chat;
+      if (chat.provider !== message.provider) {
+        // Carry only the unsent input and the project. Never send history or
+        // inherit another CLI's permission, even when model IDs overlap.
+        target = newChat(tab, message.provider);
+        target.page = chat.page;
+        target.project = chat.project;
+        target.draft = chat.draft;
+        target.references = [...chat.references];
+      }
+      if (target.model?.model !== message.model?.model) target.effort = null;
+      target.model = message.model;
+      target.needsModel = false;
+      target.warning = '';
+      remember(tab, target);
     } else if (type === 'effort' && tab.supportsModels && !busy(chat) &&
         message.project === chat.project && message.model === chat.model?.model) {
       chat.effort = message.effort;
       chat.warning = '';
       remember(tab, chat);
     } else if (type === 'send' && !busy(chat)) {
-      if (tab.connection !== 'ready') throw new Error('请先连接本地 Codex。');
+      if (tab.connection !== 'ready') throw new Error('请先连接本地 CLI。');
+      if (chat.needsModel) throw new Error('请先选择可用的模型。');
       if (tab.pickingProject === id) throw new Error('请先完成目录选择。');
       if (message.references.join() !== chat.references.map(ref => ref.id).join()) {
         throw new Error('引用已变化，请核对后重新发送。');
@@ -351,7 +393,7 @@ function fromPanel(tab, message) {
       chat.references = [];
       chat.draft = '';
       chat.status = 'running';
-      chat.progress = '正在连接 Codex';
+      chat.progress = '正在连接 ' + providerFor(tab, chat.provider).name;
     } else if (type === 'stop' && chat.status === 'running') {
       command(tab, chat, 'stop');
       chat.status = 'stopping';
@@ -366,11 +408,24 @@ function fromPanel(tab, message) {
 export function watchSideChats(pageContext) {
   const tabs = new Map();
 
+  chrome.storage.local.onChanged.addListener(changes => {
+    if (!changes[proxyKey]) return;
+    for (const tab of tabs.values()) {
+      tab.grokProxy = changes[proxyKey].newValue === true;
+      if (tab.connection !== 'ready' || !providerFor(tab, 'grok')?.proxyAddress) continue;
+      for (const chat of tab.chats) {
+        if (chat.provider === 'grok' && restoringModels(chat)) command(tab, chat, 'models');
+      }
+      update(tab);
+    }
+  });
+
   function load(id) {
     if (!tabs.has(id)) {
       const key = draftKey(id);
-      const tab = { id, chats: [], connection: 'connecting', projects: [], visible: true };
-      tab.ready = chrome.storage.session.get(key).then(data => {
+      const tab = { id, chats: [], providers: [legacyCodex], connection: 'connecting', projects: [], visible: true };
+      tab.ready = Promise.all([chrome.storage.session.get(key), chrome.storage.local.get(proxyKey)]).then(([data, local]) => {
+        tab.grokProxy ??= local[proxyKey] === true;
         if (data[key]) Object.assign(tab, data[key]);
         if (!active(tab)) tab.current = tab.chats.at(-1)?.id;
         return tab;
@@ -473,7 +528,7 @@ export function watchSideChats(pageContext) {
     }
     let chat = target === 'new' ? null : target ? state.chats.find(item => item.id === target) : active(state);
     if (target && target !== 'new' && (!chat || chat.status === 'ended')) throw new Error('该对话已结束。');
-    if (!chat || chat.status === 'ended') chat = newChat(state);
+    if (!chat || chat.status === 'ended') chat = newChat(state, active(state)?.provider);
     if (!chat.references.some(ref => ref.text === text && ref.pageId === context.pageId &&
         ref.groupId === context.groupId && ref.title === context.title)) {
       if (chat.references.length >= 8) throw new Error('一次最多引用 8 段原文。');

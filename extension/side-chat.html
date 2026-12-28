@@ -25,7 +25,7 @@
 <main id="scroll">
   <section id="setup" hidden>
     <img src="icons/draftpins-48.png" alt="" width="38" height="38">
-    <h1 id="setup-title">连接本地 Codex</h1>
+    <h1 id="setup-title">连接本地 CLI</h1>
     <p id="connection" role="status"></p>
     <div class="actions" id="setup-actions">
       <button class="primary" id="copy">
@@ -36,7 +36,7 @@
     </div>
     <details id="install-help">
       <summary>查看命令与项目设置</summary>
-      <p>需要 macOS 或 Linux、Node.js 22+ 和已登录的 Codex CLI。</p>
+      <p>需要 macOS 或 Linux、Node.js 22+ 和已登录的 Codex CLI 或 Grok Build CLI。</p>
       <label><input id="chromium" type="checkbox"> 使用 Chromium 而非 Chrome</label>
       <code id="install"></code>
       <p>选择「无项目」时，关闭标签页后会清理临时目录。要保留常用项目，可在命令末尾加上可信项目路径。多个路径用空格分隔，含空格的路径请加引号。</p>
@@ -109,6 +109,12 @@
   </button>
 </div>
 <div id="models" popover role="group" aria-label="选择模型和思考级别">
+  <div id="providers" role="group" aria-label="选择本地 CLI" hidden></div>
+  <button type="button" id="grok-proxy" role="switch" aria-checked="false" hidden>
+    本机代理 <span id="proxy-address"></span>
+  </button>
+  <p id="proxy-note" hidden>已发送消息的对话沿用原连接</p>
+  <p id="switch-note" hidden>选中模型后新建对话，原对话保留</p>
   <div id="model-list">
     <button id="default-model" type="button">跟随 Codex 配置</button>
     <div id="model-options"></div>
@@ -133,7 +139,7 @@
 </div>
 <footer>
   <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke-dasharray="4 3"/><path d="M12 7v5l3 2"/></svg>
-  本页记住设置，关闭标签页后清除对话
+  <span id="retention">本页记住设置，关闭标签页后清除对话</span>
 </footer>
 <dialog id="confirm">
   <form method="dialog">

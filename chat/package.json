@@ -1,0 +1,14 @@
+{
+  "name": "draftpins-chat",
+  "version": "0.1.0",
+  "description": "Connect DraftPins Side Chat to a local Codex or Grok Build CLI.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Weapon97/draftpins.git",
+    "directory": "chat"
+  },
+  "type": "module",
+  "bin": { "draftpins-chat": "install.mjs" },
+  "files": ["*.mjs"],
+  "engines": { "node": ">=22" }
+}

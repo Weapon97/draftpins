@@ -589,6 +589,164 @@ test('Side Chat 代码块：迁移流程保留缩进，长行只在块内滚动'
   }));
 });
 
+test('Side Chat 仅 Grok：不沿用失效的 Codex 授权，单 CLI 可直接提问', { skip: !nativeSupported }, async t => {
+  const { page, worker, base, chat, enable, popup, extensionView, until } = await workspace(t, { nativeChat: true });
+  await chat.addGrok({ only: true });
+  chat.install(new URL(worker.url()).host, []);
+  const url = base + '/orders';
+  await worker.evaluate(data => chrome.storage.local.set(data), {
+    ['chat-settings:' + url]: { model: 'fast', permission: 'auto' }
+  });
+  await page.goto(url);
+  await enable('site');
+  const tabId = await worker.evaluate(async () => (await chrome.tabs.query({ active: true }))[0].id);
+  async function open() {
+    await (await popup()).click('side-chat');
+    return extensionView(new URL('side-chat.html?tab=' + tabId, worker.url()).href);
+  }
+  let panel = await open();
+  await until(() => panel.evaluate(() => document.querySelector('#settings-note').innerText.includes('CLI 不可用')), '没有提示旧 CLI 缺失');
+  await panel.type('question', '旧问题');
+  assert.ok(await panel.evaluate(() => document.querySelector('#send').disabled &&
+    document.querySelector('[data-mode=read-only]').getAttribute('aria-pressed') === 'true'));
+  await panel.press('#agent');
+  await panel.press('#default-model');
+  await until(() => panel.evaluate(() => !document.querySelector('#send').disabled), '明确选择 Grok 后仍然无法发送');
+  await page.goto(base + '/other');
+  panel = await open();
+  await until(() => panel.evaluate(() => document.querySelector('#model-name').textContent === 'Grok 4.7'), '没有读取 Grok 配置');
+  await panel.press('#agent');
+  assert.ok(await panel.evaluate(() => document.querySelector('#providers').hidden &&
+    !document.querySelector('#models').innerText.includes('Codex')));
+  await panel.press('#default-model');
+  await panel.type('question', '直接提问');
+  await panel.press('#send');
+  await until(() => panel.evaluate(() => document.querySelector('.assistant')?.innerText.includes('grok · high')), '仅 Grok 环境未回答');
+  assert.equal((await chat.grokCalls()).filter(c => c.method === 'session/prompt').length, 1);
+});
+
+test('Side Chat Grok 代理：恢复模型卡住时可切换，跨页面记住，已开始的对话不中断', { skip: !nativeSupported }, async t => {
+  const { browser, page, worker, base, chat, enable, popup, extensionView, until } = await workspace(t, { nativeChat: true });
+  await chat.addGrok();
+  chat.install(new URL(worker.url()).host);
+  const url = base + '/orders';
+  const marker = join(chat.home, 'require-proxy');
+  await writeFile(marker, '');
+  await worker.evaluate(data => chrome.storage.local.set(data), {
+    ['chat-settings:' + url]: { provider: 'grok', model: 'fast', effort: 'low', project: chat.projects[0] }
+  });
+  await page.goto(url);
+  await enable('site');
+  async function open() {
+    await (await popup()).click('side-chat');
+    const id = await worker.evaluate(async () => (await chrome.tabs.query({ active: true }))[0].id);
+    return extensionView(new URL('side-chat.html?tab=' + id, worker.url()).href);
+  }
+  const panel = await open();
+  await until(() => panel.evaluate(() => document.querySelector('#settings-note').textContent.includes('正在恢复')), '未开始恢复');
+  await panel.press('#agent');
+  assert.ok(await panel.evaluate(() => document.querySelector('#grok-proxy').getAttribute('aria-checked') === 'false' &&
+    document.querySelector('#proxy-address').textContent === '127.0.0.1:7890'));
+  await panel.press('#grok-proxy');
+  await until(() => panel.evaluate(() => document.querySelector('#model-name').textContent === 'Grok Fast' &&
+    document.querySelector('#effort-name').textContent === '· 低'), '代理未重试恢复原模型');
+  await panel.screenshot(new URL('../test-results/side-chat-grok-proxy.png', import.meta.url));
+  await panel.press('#model-options [aria-pressed=true]');
+  async function ask(text) {
+    await panel.type('question', text);
+    await panel.press('#send');
+    await until(() => panel.evaluate(() => document.querySelector('.assistant') &&
+      !document.querySelector('#agent').disabled), '代理对话未完成');
+  }
+  await ask('开始对话');
+  const next = await browser.newPage();
+  await next.goto(base + '/another');
+  const other = await open();
+  await other.press('#agent');
+  assert.ok(await other.evaluate(() => document.querySelector('#grok-proxy').hidden));
+  await other.press('[data-provider=grok]');
+  await until(() => other.evaluate(() => document.querySelector('#grok-proxy').getAttribute('aria-checked') === 'true' &&
+    document.querySelector('#model-options button')), '新标签页未沿用本机代理');
+  await other.press('#grok-proxy');
+  await until(() => other.evaluate(() => document.querySelector('#grok-proxy').getAttribute('aria-checked') === 'false' &&
+    document.querySelector('#model-status').textContent.includes('正在读取')), '关闭代理后未重新读取模型');
+  await next.close();
+  await ask('继续原对话');
+  await rm(marker);
+  await panel.press('#new');
+  await ask('不使用代理');
+  const calls = await chat.grokCalls();
+  const turns = calls.filter(c => c.method === 'session/prompt');
+  assert.deepEqual(turns.map(c => c.proxy), [true, true, false]);
+  assert.equal(turns[0].sessionId, turns[1].sessionId);
+  assert.equal(calls[0].proxy, false);
+});
+
+test('Side Chat 多 CLI：模型分组、切换保留原对话、按网址恢复 Grok 和权限', { skip: !nativeSupported }, async t => {
+  const { browser, page, worker, base, chat, enable, popup, extensionView, until, readStorage } =
+    await workspace(t, { nativeChat: true });
+  await chat.addGrok();
+  const id = new URL(worker.url()).host;
+  chat.install(id);
+  const url = base + '/orders';
+  const first = await browser.newPage();
+  async function open(target) {
+    await target.goto(url);
+    if (target === first) await enable();
+    await (await popup()).click('side-chat');
+    const tabId = await worker.evaluate(async () => (await chrome.tabs.query({ active: true }))[0].id);
+    return extensionView(new URL('side-chat.html?tab=' + tabId, worker.url()).href);
+  }
+  let panel = await open(first);
+  const wait = (check, reason) => until(() => panel.evaluate(check), reason);
+  await panel.select('project', '0');
+  await panel.press('#agent');
+  await panel.press('#model-options button[title=fast]');
+  await panel.press('#permission');
+  await panel.press('[data-mode=auto]');
+  await panel.type('question', '仅发给 Codex');
+  await panel.press('#send');
+  await wait(() => !!document.querySelector('.assistant strong'), 'Codex 未完成回答');
+  await panel.type('question', '下一条草稿');
+  assert.equal((await readStorage())['chat-settings:' + url].provider, 'codex');
+  await panel.press('#agent');
+  await panel.press('[data-provider=grok]');
+  await wait(() => document.querySelector('#model-options button[title=fast]')?.textContent === 'Grok Fast', '列表未按 CLI 隔离');
+  await panel.screenshot(new URL('../test-results/side-chat-providers.png', import.meta.url));
+  await panel.press('#model-options button[title=fast]');
+  await wait(() => document.querySelector('#model-name').textContent === 'Grok Fast', '未切到 Grok');
+  assert.ok(await panel.evaluate(() => document.querySelector('#question').value === '下一条草稿' &&
+    !document.querySelector('#messages').childElementCount && document.querySelector('#project').value === '0' &&
+    document.querySelector('[data-mode=read-only]').getAttribute('aria-pressed') === 'true' &&
+    document.querySelector('[data-mode=full]').hidden));
+  await panel.press('#agent');
+  await panel.press('#effort-toggle');
+  await panel.press('[data-effort=low]');
+  await panel.press('#permission');
+  await panel.press('[data-mode=ask]');
+  await panel.press('#send');
+  await wait(() => document.querySelector('.assistant')?.textContent.includes('fast · low'), 'Grok 未使用所选模型和级别');
+  assert.ok(await panel.evaluate(() => document.querySelector('.assistant h2').textContent === 'Grok Build' &&
+    document.querySelector('[data-mode=auto]').disabled && document.querySelector('#retention').textContent.includes('输入历史')));
+  await panel.screenshot(new URL('../test-results/side-chat-grok.png', import.meta.url));
+  const prompts = (await chat.grokCalls()).filter(c => c.method === 'session/prompt');
+  assert.deepEqual(prompts.map(c => c.params.prompt[0].text), ['下一条草稿']);
+  assert.deepEqual((await readStorage())['chat-settings:' + url],
+    { provider: 'grok', project: chat.projects[0], model: 'fast', effort: 'low', permission: 'ask' });
+  await panel.press('#switch');
+  await panel.press('.choice button');
+  await wait(() => document.querySelector('.assistant h2')?.textContent === 'Codex', '原对话丢失');
+  assert.ok(await panel.evaluate(() => document.querySelector('#messages').textContent.includes('仅发给 Codex') &&
+    document.querySelector('[data-mode=auto]').getAttribute('aria-pressed') === 'true'));
+  await first.close();
+  panel = await open(page);
+  await wait(() => document.querySelector('#model-name').textContent === 'Grok Fast' &&
+    document.querySelector('#effort-name').textContent === '· 低', '未按网址恢复 Grok');
+  assert.ok(await panel.evaluate(() => document.querySelector('#project').value === '0' &&
+    document.querySelector('[data-mode=ask]').getAttribute('aria-pressed') === 'true' &&
+    !document.querySelector('#messages').childElementCount));
+});
+
 test('Side Chat 页面偏好：按网址恢复项目、模型、思考级别和自动审核，不恢复对话', { skip: !nativeSupported }, async t => {
   const { browser, page, worker, base, chat, enable, popup, extensionView, until, readStorage } =
     await workspace(t, { nativeChat: true });
@@ -977,7 +1135,7 @@ test('本地 HTML：按文件启用，刷新恢复批注，修改后记录新版
   assert.deepEqual(exportBackup(await readStorage()).pages, []);
   await press('问 Agent');
   const chat = await until(() => page.frames().find(f => f.url().includes('side-chat.html')), '本地 HTML 未打开对话');
-  await chat.locator('#setup-title').filter({ hasText: '连接本地 Codex' }).waitFor({ timeout: 3000 });
+  await chat.locator('#setup-title').filter({ hasText: '连接本地 CLI' }).waitFor({ timeout: 3000 });
   await chat.locator('#minimize').click();
   await press('写批注');
   await show('点一下要批注的位置');

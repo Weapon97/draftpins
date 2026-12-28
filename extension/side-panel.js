@@ -7,6 +7,12 @@ const scroll = $('scroll');
 const models = $('models');
 const permissions = $('permissions');
 const modes = new Map([...permissions.querySelectorAll('button')].map(option => [option.dataset.mode, option]));
+const descriptions = new Map([...modes].map(([name, option]) => [name, option.querySelector('small').textContent]));
+const grokDescriptions = {
+  'read-only': '使用 Grok 只读沙箱，拒绝额外授权',
+  ask: '使用工作区沙箱，由你处理 Grok 的审批请求',
+  auto: '使用工作区沙箱，由 Grok 自动审核操作'
+};
 const modeName = mode => modes.get(mode).querySelector('strong').textContent;
 const key = draftKey(new URL(location.href).searchParams.get('tab'));
 const markdown = globalThis.prototypeNotesMarkdown;
@@ -15,6 +21,9 @@ style.replaceSync(markdown.style);
 document.adoptedStyleSheets.push(style);
 
 let port, frameKey, chat, connection, supportsModels, pickingProject, pendingEnd, frame, retryOnFocus = false;
+let providers = [], browsing, grokProxy = false, restoring = false;
+const providerFor = id => providers.find(item => item.id === id);
+const providerName = id => providerFor(id)?.name ?? (id === 'grok' ? 'Grok Build' : 'Codex');
 const running = () => chat?.status === 'running' || chat?.status === 'stopping';
 const atEnd = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 48;
 
@@ -58,7 +67,7 @@ function renderMessage(message) {
     for (const ref of message.references) row.append(reference(ref, false));
     row.append(element('p', '', message.text));
   } else if (message.role === 'assistant') {
-    const heading = element('h2', '', 'Codex');
+    const heading = element('h2', '', providerName(chat.provider));
     const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     icon.setAttribute('viewBox', '0 0 24 24');
     icon.setAttribute('aria-hidden', 'true');
@@ -103,6 +112,7 @@ function showChoices(chats) {
     });
     choose.setAttribute('aria-pressed', String(selected));
     choose.append(element('span', '', item.title));
+    if (providers.length > 1) choose.append(element('small', '', providerName(item.provider)));
     if (item.approval) choose.append(element('small', '', '待确认'));
     else if (item.status === 'ended') choose.append(element('small', '', '已断开'));
     else if (item.status !== 'idle') choose.append(element('small', '', '回答中'));
@@ -138,7 +148,7 @@ function showApproval() {
 function showPermission(state) {
   const trigger = $('permission');
   trigger.hidden = connection !== 'ready';
-  trigger.disabled = pickingProject || chat.missingProject;
+  trigger.disabled = pickingProject || chat.missingProject || chat.needsModel;
   const mode = chat.permission ?? 'read-only';
   const queued = running() && chat.runningPermission !== mode;
   const note = $('permission-note');
@@ -148,12 +158,20 @@ function showPermission(state) {
   trigger.setAttribute('aria-label', trigger.title);
   trigger.classList.toggle('full', mode === 'full' || (queued && chat.runningPermission === 'full'));
   $('permission-icon').setAttribute('href', '#' + modes.get(mode).querySelector('path').id);
+  const provider = providerFor(chat.provider);
+  const locked = provider?.fixedPermission && chat.messages.length;
+  const grok = chat.provider === 'grok';
   for (const [name, option] of modes) {
+    option.hidden = !provider?.permissions.includes(name);
     option.setAttribute('aria-pressed', String(name === mode));
-    option.disabled = !state.supportsPermissions;
+    if (option.hidden) continue;
+    option.querySelector('small').textContent = grok ? grokDescriptions[name] : descriptions.get(name);
+    option.disabled = !state.supportsPermissions || !!locked;
   }
   const hint = $('permission-hint');
   hint.textContent = !state.supportsPermissions ? '当前仅支持只读。请重新运行本机安装命令，并在新标签页中使用。' :
+    locked ? '要更改 Grok 权限，请点「＋」新建对话' :
+    grok ? '本页记住所选权限，发送后本对话权限固定' :
     running() ? '更改从下次发送起生效' : '本页会记住所选权限，「完全访问」除外';
 }
 
@@ -179,7 +197,7 @@ $('enable-full').addEventListener('click', event => {
 
 function chooseModel(model) {
   models.hidePopover();
-  post('model', { project: chat.project, model: model && { model: model.model, displayName: model.displayName } });
+  post('model', { provider: browsing, project: chat.project, model: model && { model: model.model, displayName: model.displayName } });
   input.focus();
 }
 
@@ -189,14 +207,15 @@ const effortNames = new Map([
 ]);
 const effortName = value => effortNames.get(value) ?? value;
 const catalogs = new Map();
+const catalogKey = (provider = chat.provider, project = chat.project) => provider + ':' + project;
 
 // Inherited values are display data, not overrides to persist or send.
 // Once a thread exists, its settings take precedence over the CLI preview.
 function modelSettings() {
-  const catalog = catalogs.get(chat.project);
+  const catalog = catalogs.get(catalogKey());
   const id = chat.model?.model ?? chat.threadModel ?? catalog?.configuredModel;
   const model = catalog?.models?.find(item => id ? item.model === id : item.isDefault);
-  const name = model?.displayName ?? chat.model?.displayName ?? id ?? 'Codex';
+  const name = chat.needsModel ? '请选择模型' : model?.displayName ?? chat.model?.displayName ?? id ?? providerName(chat.provider);
   const inherited = chat.model ? model?.defaultEffort :
     chat.threadEffort ?? model?.defaultEffort ?? catalog?.configuredEffort;
   return { model, name, inherited, effort: chat.effort ?? inherited };
@@ -204,13 +223,13 @@ function modelSettings() {
 
 function showModelLabel() {
   const { name, effort, model } = modelSettings();
-  const connected = connection === 'ready' && !chat.missingProject;
-  const loading = catalogs.get(chat.project) === null;
+  const connected = connection === 'ready' && !chat.missingProject && !chat.needsModel;
+  const loading = catalogs.get(catalogKey()) === null;
   const level = effortName(effort) ?? (loading ? '读取中…' : model?.efforts?.length === 0 ? '不可调节' : '未提供');
   $('model-name').textContent = name;
   $('effort-name').hidden = !connected;
   $('effort-name').textContent = connected ? '· ' + level : '';
-  $('agent').title = '选择模型：' + name + (connected ? ' · 思考级别：' + level : '');
+  $('agent').title = '选择模型：' + (providers.length > 1 ? providerName(chat.provider) + ' · ' : '') + name + (connected ? ' · 思考级别：' + level : '');
   $('agent').setAttribute('aria-label', $('agent').title);
 }
 
@@ -242,6 +261,8 @@ function showEfforts() {
 }
 
 function toggleEfforts(open) {
+  $('providers').hidden = open || providers.length < 2;
+  showProxy(open);
   $('model-list').hidden = $('effort-row').hidden = open;
   $('effort-picker').hidden = !open;
   if (open) {
@@ -259,34 +280,67 @@ function positionPicker(picker) {
   picker.style.setProperty('--bottom', (innerHeight - $('agent').getBoundingClientRect().top + 6) + 'px');
 }
 
-function showModels(event) {
-  catalogs.set(event.project, event);
+function showModels(event, opening = false) {
+  catalogs.set(catalogKey(event.provider, event.project), event);
   if (event.project !== chat.project) return;
-  showModelLabel();
-  if (!models.matches(':popover-open')) return;
+  if (event.provider === chat.provider) showModelLabel();
+  if (event.provider !== browsing || (!opening && !models.matches(':popover-open')) || !$('effort-picker').hidden) return;
   const options = $('model-options');
+  const current = browsing === chat.provider;
   $('model-status').textContent = event.error ?? '';
   if (event.error) {
-    options.replaceChildren(button('重新读取模型', loadModels, '', '重试'));
+    options.replaceChildren(button('重新读取模型', () => loadModels(browsing), '', '重试'));
     return;
   }
   options.replaceChildren(...event.models.map(item => {
     const option = button(item.displayName, () => chooseModel(item), '', item.displayName);
     option.title = item.model;
-    option.setAttribute('aria-pressed', String(chat.model?.model === item.model));
+    option.setAttribute('aria-pressed', String(current && chat.model?.model === item.model));
     return option;
   }));
-  showEfforts();
+  if (current && !chat.needsModel) showEfforts();
   options.querySelector('[aria-pressed=true]')?.scrollIntoView({ block: 'nearest' });
 }
 
-function loadModels() {
+function showProxy(effortsOpen) {
+  const address = providerFor('grok')?.proxyAddress;
+  const toggle = $('grok-proxy');
+  toggle.hidden = effortsOpen || browsing !== 'grok' || !address;
+  toggle.setAttribute('aria-checked', String(grokProxy));
+  $('proxy-address').textContent = address ?? '';
+  $('proxy-note').hidden = toggle.hidden || chat.provider !== 'grok' || !chat.messages.length;
+}
+
+$('grok-proxy').addEventListener('click', event => {
+  if (event.isTrusted) post('grok-proxy', { enabled: !grokProxy });
+});
+
+function loadModels(provider = chat.provider) {
+  browsing = provider;
+  showProxy(false);
+  const groups = $('providers');
+  groups.hidden = providers.length < 2;
+  groups.replaceChildren(...providers.map(({ id, name }) => {
+    const group = button(name, () => loadModels(id), '', name);
+    group.disabled = restoring;
+    group.dataset.provider = id;
+    group.setAttribute('aria-pressed', String(provider === id));
+    return group;
+  }));
   $('effort-picker').hidden = $('effort-row').hidden = true;
   $('model-list').hidden = false;
+  $('model-list').scrollTop = 0;
   $('model-options').replaceChildren();
-  $('default-model').setAttribute('aria-pressed', String(!chat.model));
+  const follow = $('default-model');
+  follow.disabled = restoring;
+  follow.textContent = '跟随 ' + providerName(provider) + ' 配置';
+  follow.setAttribute('aria-pressed', String(provider === chat.provider && !chat.model && !chat.needsModel));
   $('model-status').textContent = supportsModels ? '正在读取模型…' : '请重新运行本机安装命令，在新标签页中选择模型。';
-  if (supportsModels) post('models');
+  $('switch-note').hidden = provider === chat.provider;
+  if (!supportsModels || restoring) return;
+  const catalog = catalogs.get(catalogKey(provider));
+  if (catalog?.models) showModels(catalog, true);
+  else if (catalog !== null) post('models', { provider, preview: true });
 }
 
 $('default-model').addEventListener('click', () => chooseModel(null));
@@ -307,7 +361,7 @@ function composer() {
   const send = $('send');
   send.classList.toggle('stop', running());
   send.disabled = !port || connection !== 'ready' || chat.status === 'stopping' ||
-    (!running() && (pickingProject || chat.missingProject || !input.value.trim()));
+    (!running() && (pickingProject || chat.missingProject || chat.needsModel || !input.value.trim()));
   send.title = running() ? '停止生成' : '发送 (Enter)';
   send.setAttribute('aria-label', running() ? '停止生成' : '发送');
 }
@@ -317,11 +371,11 @@ function showConnection() {
   const unavailable = connection === 'unavailable';
   const retryFirst = unavailable || connection === 'offline';
   const [title, hint] = {
-    connecting: ['正在连接本地 Codex…', ''],
+    connecting: ['正在连接本地 CLI…', ''],
     unavailable: ['本机通信不可用', '请先复制草稿，再到 chrome://extensions 重新加载 DraftPins，确认本机通信权限后再打开对话。'],
-    missing: ['连接本地 Codex', '首次使用时，在终端进入 DraftPins 仓库根目录，粘贴并运行一次安装命令。'],
+    missing: ['连接本地 CLI', '首次使用时，在终端进入 DraftPins 仓库根目录，粘贴并运行一次安装命令。'],
     forbidden: ['需要重新注册', '当前扩展没有连接权限。请在 DraftPins 仓库根目录运行新的安装命令。'],
-    offline: ['本地连接已断开', '请重试。若仍无法连接，请检查 Node.js 和 Codex CLI，再重新安装本地连接程序。']
+    offline: ['本地连接已断开', '请重试。若仍无法连接，请检查 Node.js 和本地 CLI，再重新安装本地连接程序。']
   }[connection];
   $('setup-title').textContent = title;
   $('connection').textContent = hint;
@@ -347,6 +401,15 @@ function render(state) {
     $('full-access').close();
   }
   chat = state.chat;
+  providers = state.providers;
+  const proxyChanged = grokProxy !== state.grokProxy;
+  const restored = restoring && !state.restoring;
+  restoring = state.restoring;
+  grokProxy = state.grokProxy;
+  if (proxyChanged) {
+    for (const key of catalogs.keys()) if (key.startsWith('grok:')) catalogs.delete(key);
+  }
+  $('retention').textContent = chat.provider === 'grok' ? 'Grok 的输入历史可能保留问题和引用' : '本页记住设置，关闭标签页后清除对话';
   connection = state.connection;
   if (connectionChanged) catalogs.clear();
   supportsModels = state.supportsModels;
@@ -360,11 +423,14 @@ function render(state) {
   $('setup').hidden = ready || chat.status === 'ended';
   if (connectionChanged && !ready) showConnection();
   $('agent').classList.toggle('connected', ready);
-  $('agent').disabled = !ready || running() || pickingProject || chat.missingProject;
-  if (ready && supportsModels && !state.restoring && !chat.missingProject && !catalogs.has(chat.project)) {
-    catalogs.set(chat.project, null);
-    post('models', { preview: true });
+  // The proxy must be reachable even if loading the saved model has stalled.
+  const canRetry = restoring && chat.provider === 'grok' && providerFor('grok')?.proxyAddress;
+  $('agent').disabled = !ready || running() || (pickingProject && !canRetry) || chat.missingProject;
+  if (ready && supportsModels && !state.restoring && !chat.missingProject && !catalogs.has(catalogKey())) {
+    catalogs.set(catalogKey(), null);
+    post('models', { preview: true, provider: chat.provider });
   }
+  if ((restored || (proxyChanged && browsing === 'grok')) && models.matches(':popover-open')) loadModels(browsing);
   showModelLabel();
   $('project-label').hidden = !ready;
   const project = $('project');
@@ -390,7 +456,7 @@ function render(state) {
     }
   }
   project.value = chat.missingProject ? '' : chat.project;
-  project.disabled = !!chat.messages.length || pickingProject || project.options.length < 2;
+  project.disabled = !!chat.messages.length || chat.needsModel || pickingProject || project.options.length < 2;
   $('project-label').title = chat.missingProject ? chat.warning :
     chat.project === -1 ? '使用临时目录，关闭标签页后自动清理' : state.projects[chat.project] ?? '';
   $('empty').hidden = !ready || !!chat.messages.length;

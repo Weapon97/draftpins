@@ -280,3 +280,48 @@ test('Side Chat 思考级别：按项目和模型校验，追问时恢复线程�
   assert.deepEqual(turns.map(t => t.effort), ['low', 'high', 'xhigh', 'medium', 'high', 'high']);
   assert.equal(new Set(turns.map(t => t.threadId)).size, 1);
 });
+
+test('Side Chat Grok 单独安装：ACP 多轮、权限隔离、取消和会话清理', options, async t => {
+  const fixture = await setup(t);
+  await fixture.addGrok({ only: true });
+  fixture.install(extension);
+  const { next, send, child, exit } = launch(t, fixture);
+  assert.deepEqual((await next('ready')).providers.map(p => p.id), ['grok']);
+  const base = { provider: 'grok', id: 'a' };
+  const ask = (text, permission = 'ask', id = 'a') => send({ ...base, type: 'ask', text, permission, id });
+  send({ ...base, type: 'models' });
+  const list = await next('models');
+  assert.equal(list.configuredModel, 'grok');
+  assert.equal(list.configuredEffort, 'high');
+  ask('不能使用完全访问', 'full');
+  assert.match((await next('done')).error, /权限/);
+  ask('执行');
+  const approval = await next('approval');
+  assert.match(approval.details, /npm test/);
+  send({ ...base, type: 'decide', requestId: approval.requestId, allow: true });
+  assert.equal((await next('text')).text, 'Grok：');
+  assert.equal((await next('text')).text, '已允许');
+  assert.equal((await next('done')).status, 'completed');
+  ask('不应切换权限', 'auto');
+  assert.match((await next('done')).error, /新建对话/);
+  ask('等待');
+  send({ ...base, type: 'stop' });
+  assert.equal((await next('done')).status, 'interrupted');
+  ask('执行', 'read-only', 'b');
+  assert.equal((await next('text')).text, 'Grok：');
+  assert.equal((await next('text')).text, '未允许');
+  await next('done');
+  ask('新问题', 'auto', 'c');
+  assert.equal((await next('done')).status, 'completed');
+  child.stdin.end();
+  await exit;
+  const calls = await fixture.grokCalls();
+  const sessions = calls.filter(c => c.method === 'session/new');
+  assert.deepEqual(sessions.map(c => c.args[1]), ['workspace', 'read-only', 'workspace']);
+  assert.deepEqual(sessions.map(c => c.params._meta.autoMode), [false, false, true]);
+  assert.ok(sessions.every(c => c.params._meta.yoloMode === false && c.args.includes('--no-memory')));
+  assert.deepEqual(calls.filter(c => c.method === 'delete').map(c => c.sessionId).sort(),
+    sessions.map(c => c.sessionId).sort());
+  assert.equal(calls.filter(c => c.method === 'session/prompt').length, 4);
+  assert.ok(calls.some(c => c.method === 'session/cancel'));
+});

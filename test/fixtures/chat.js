@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { chmod, copyFile, mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, readFile, readdir, realpath, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -29,6 +29,16 @@ export async function chatFixture(temp) {
     install(id, paths = projects) {
       const install = fileURLToPath(new URL('../../chat/install.mjs', import.meta.url));
       execFileSync(process.execPath, [install, '--chromium', id, ...paths], { env, stdio: 'pipe' });
+    },
+    async addGrok({ only = false } = {}) {
+      const grok = join(home, 'grok');
+      await copyFile(new URL('grok.cjs', import.meta.url), grok);
+      await chmod(grok, 0o700);
+      if (only) await unlink(codex);
+    },
+    async grokCalls() {
+      const log = await readFile(join(home, 'grok.jsonl'), 'utf8');
+      return log.trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
     },
     async simulatePicker(folder) {
       // Replace only the OS dialog executable in the disposable installation.

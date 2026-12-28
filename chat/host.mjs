@@ -2,12 +2,29 @@ import { execFile } from 'node:child_process';
 import { access, constants, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { endianness } from 'node:os';
 import { permissions } from './permissions.mjs';
+import { startGrok, cleanGrokSessions, proxyAddress } from './grok.mjs';
 import { startCodex } from './codex.mjs';
 import { cleanAbandoned, createTemporary, isTemporary } from './temporary.mjs';
 
-const { origin, projects: registered, codex } = JSON.parse(await readFile(new URL('config.json', import.meta.url), 'utf8'));
+const { origin, projects: registered, codex, grok } = JSON.parse(await readFile(new URL('config.json', import.meta.url), 'utf8'));
 if (process.argv[2] !== origin) process.exit(1);
 cleanAbandoned(registered);
+
+async function available(executable) {
+  return executable && access(executable, constants.X_OK).then(() => true, () => false);
+}
+
+const providers = new Map();
+if (await available(codex)) providers.set('codex', {
+  name: 'Codex', executable: codex, start: startCodex, permissions: [...permissions.keys()]
+});
+if (await available(grok)) providers.set('grok', {
+  name: 'Grok Build', executable: grok, start: startGrok, permissions: ['read-only', 'ask', 'auto'], fixedPermission: true,
+  proxyAddress
+});
+
+if (!providers.size) process.exit(1);
+if (providers.has('grok')) cleanGrokSessions(grok);
 
 async function directory(path) {
   if (await realpath(path) !== path || isTemporary(path)) throw new Error('Untrusted directory');
@@ -99,53 +116,68 @@ function send(message) {
   process.stdout.write(Buffer.concat([header, body]));
 }
 
-function agentFor(project) {
-  if (!agents.has(project)) {
-    if (project === -1 && !temporary) temporary = createTemporary(projects);
+function agentFor(provider, project, preview = false) {
+  const metadataOnly = preview && project === -1 && !temporary;
+  const key = provider + ':' + (metadataOnly ? 'preview' : project);
+  if (!agents.has(key)) {
+    if (project === -1 && !metadataOnly && !temporary) temporary = createTemporary(projects);
     const cwd = project === -1 ? temporary : projects[project];
-    agents.set(project, startCodex(codex, cwd, send, () => agents.delete(project), { temporary: project === -1 }));
+    const { start, executable } = providers.get(provider);
+    const agent = start(executable, cwd, send, () => agents.delete(key), { temporary: project === -1 });
+    agents.set(key, agent);
   }
-  return agents.get(project);
+  return agents.get(key);
 }
 
-async function listModels(project, preview) {
-  if (catalogs.has(project)) {
-    const catalog = catalogs.get(project);
-    if (catalog) send({ type: 'models', project, ...catalog });
+async function listModels(provider, project, preview, proxy) {
+  const key = provider + ':' + project;
+  const response = { type: 'models', provider, project };
+  if (provider === 'grok') response.grokProxy = proxy;
+  const previous = catalogs.get(key);
+  if (previous?.proxy === proxy) {
+    if (!previous.loading) send({ ...response, ...previous.catalog });
     return;
   }
-  catalogs.set(project, null);
+  // Existing conversations still validate their model against the last
+  // successful list while a new connection is being tried.
+  const entry = { proxy, loading: true, catalog: previous?.catalog };
+  catalogs.set(key, entry);
   try {
-    // Keep the metadata-only process separate: a question sent while it
-    // starts must still get a real, isolated working directory.
-    let agent;
-    if (preview && project === -1 && !temporary) {
-      agent = startCodex(codex, undefined, send, () => agents.delete('preview'));
-      agents.set('preview', agent);
-    } else agent = agentFor(project);
-    const catalog = await agent.listModels();
+    const catalog = await agentFor(provider, project, preview).listModels(proxy);
+    if (catalogs.get(key) !== entry) return;
     if (!catalog.models.length) throw new Error('No visible models');
-    catalogs.set(project, catalog);
-    send({ type: 'models', project, ...catalog });
+    entry.catalog = catalog;
+    entry.loading = false;
+    send({ ...response, ...catalog });
   } catch {
-    catalogs.delete(project);
-    send({ type: 'models', project, error: '无法读取模型列表，请检查 Codex 登录状态后重试。' });
+    if (catalogs.get(key) !== entry) return;
+    if (entry.catalog) catalogs.set(key, { catalog: entry.catalog });
+    else catalogs.delete(key);
+    const error = proxy ? '无法读取模型列表，请检查本机代理和 Grok 登录状态。' :
+      '无法读取模型列表，请检查 ' + providers.get(provider).name + ' 的版本和登录状态后重试。';
+    send({ ...response, error });
   }
 }
 
 function receive(message) {
-  const { type, id, project, text, model, effort } = message;
+  const { type, id, project, text, model, effort, provider = 'codex' } = message;
   if (typeof id !== 'string' || !id || id.length > 64 || !Number.isInteger(project) ||
       (project !== -1 && !projects[project])) return shutdown();
   if (type === 'pick-project') return pickProject(id);
   if (type === 'restore-project') return void restoreProject(id, message.grant);
-  if (type === 'models') return void listModels(project, message.preview);
+  if (!providers.has(provider)) {
+    const error = '未安装所选 CLI，请重新注册本地连接。';
+    if (type === 'models') return send({ type, provider, project, error });
+    return send({ type: 'done', id, status: 'failed', error });
+  }
+  if (type === 'models') return void listModels(provider, project, message.preview, provider === 'grok' && message.grokProxy === true);
+  const key = provider + ':' + project;
   if (type === 'ask') {
     if (typeof text !== 'string' || !text.trim() || text.length > 128000) return shutdown();
-    if (!permissions.has(message.permission ?? 'read-only')) {
+    if (!providers.get(provider).permissions.includes(message.permission ?? 'read-only')) {
       return send({ type: 'done', id, status: 'failed', error: '请重新选择对话权限。' });
     }
-    const selected = catalogs.get(project)?.models.find(item => model === undefined ? item.isDefault : item.model === model);
+    const selected = catalogs.get(key)?.catalog?.models.find(item => model === undefined ? item.isDefault : item.model === model);
     if (model !== undefined && !selected) {
       return send({ type: 'done', id, status: 'failed', error: '请重新选择当前项目可用的模型。' });
     }
@@ -153,13 +185,13 @@ function receive(message) {
       return send({ type: 'done', id, status: 'failed', error: '请重新选择当前模型支持的思考级别。' });
     }
     let agent;
-    try { agent = agentFor(project); }
+    try { agent = agentFor(provider, project); }
     catch {
       return send({ type: 'done', id, status: 'failed', error: '无法准备工作目录，请检查目录权限和可用空间。' });
     }
     return agent.handle(message, selected);
   }
-  agents.get(project)?.handle(message);
+  agents.get(key)?.handle(message);
 }
 
 // read(n) waits for exactly n bytes. Headers, UTF-8 characters and multiple
@@ -186,4 +218,7 @@ process.stdout.on('error', shutdown);
 process.on('SIGTERM', shutdown);
 process.on('SIGHUP', shutdown);
 send({ type: 'ready', projects, supportsModels: true, supportsTemporary: true, supportsPermissions: true,
-  supportsProjectRecall: true });
+  supportsProjectRecall: true,
+  providers: [...providers].map(([id, { name, permissions, fixedPermission, proxyAddress }]) =>
+    ({ id, name, permissions, fixedPermission, proxyAddress }))
+});
