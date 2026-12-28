@@ -3,6 +3,8 @@ import { pageUrl } from './model.js';
 const path = id => `side-chat.html?tab=${id}`;
 export const draftKey = id => `side-chat:${id}`;
 const preferenceKey = url => 'chat-settings:' + url;
+// Read-only is implicit. Full access always requires a fresh confirmation.
+const rememberedPermissions = new Set(['ask', 'auto']);
 const active = tab => tab.chats.find(chat => chat.id === tab.current);
 const busy = chat => chat.status === 'running' || chat.status === 'stopping';
 
@@ -36,7 +38,8 @@ function preferences(tab, chat) {
   const project = grant ? undefined : tab.projects[chat.project];
   const model = chat.model?.model;
   const effort = chat.effort ?? undefined;
-  if (project || grant || model || effort) return { project, grant, model, effort };
+  const permission = rememberedPermissions.has(chat.permission) ? chat.permission : undefined;
+  if (project || grant || model || effort || permission) return { project, grant, model, effort, permission };
 }
 
 // Only explicit changes update the page defaults. Opening a tab, switching
@@ -54,8 +57,12 @@ function missingProject(chat, warning = '上次的工作目录不可用，请重
   chat.warning = warning;
 }
 
-function restoreModel(tab, chat) {
-  const { model, effort } = chat.preferences;
+function restoreOptions(tab, chat) {
+  const { model, effort, permission, project, grant } = chat.preferences;
+  // Never apply a temporary workspace's permission to an older host's first project.
+  if (tab.supportsPermissions && (project || grant || chat.project === -1) && rememberedPermissions.has(permission)) {
+    chat.permission = permission;
+  }
   if (!model && !effort) chat.preferences = null;
   else if (tab.supportsModels) command(tab, chat, 'models');
   else {
@@ -76,7 +83,7 @@ function restorePreferences(tab, chat) {
     if (index < 0) return missingProject(chat);
     setProject(chat, index);
   }
-  restoreModel(tab, chat);
+  restoreOptions(tab, chat);
 }
 
 function applyModels(chat, event) {
@@ -177,7 +184,7 @@ function onHost(tab, event) {
       if (event.grant) tab.grants.set(event.project, event.grant);
       if (chat && !chat.messages.length) {
         setProject(chat, event.project);
-        if (restoring) restoreModel(tab, chat);
+        if (restoring) restoreOptions(tab, chat);
         else {
           remember(tab, chat);
           if (!tab.supportsProjectRecall) chat.warning = '请更新本机连接程序，才能在下次打开时恢复新添加的目录。';
@@ -310,9 +317,10 @@ function fromPanel(tab, message) {
     } else if (chat.missingProject) return;
     else if (type === 'permission' && tab.connection === 'ready' && tab.supportsPermissions &&
         tab.pickingProject !== id && message.project === chat.project) {
-      if (!['read-only', 'ask', 'auto'].includes(message.permission) &&
+      if (message.permission !== 'read-only' && !rememberedPermissions.has(message.permission) &&
           !(message.permission === 'full' && message.confirmed === true)) return;
       chat.permission = message.permission;
+      remember(tab, chat);
     } else if (type === 'models' && tab.supportsModels && (message.preview || !busy(chat))) {
       return command(tab, chat, 'models', { preview: message.preview });
     } else if (type === 'model' && tab.supportsModels && !busy(chat) && message.project === chat.project) {

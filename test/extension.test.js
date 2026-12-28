@@ -589,7 +589,7 @@ test('Side Chat 代码块：迁移流程保留缩进，长行只在块内滚动'
   }));
 });
 
-test('Side Chat 页面偏好：关闭后按网址恢复真实项目、模型和级别，不恢复权限或对话', { skip: !nativeSupported }, async t => {
+test('Side Chat 页面偏好：按网址恢复项目、模型、思考级别和自动审核，不恢复对话', { skip: !nativeSupported }, async t => {
   const { browser, page, worker, base, chat, enable, popup, extensionView, until, readStorage } =
     await workspace(t, { nativeChat: true });
   const id = new URL(worker.url()).host;
@@ -623,13 +623,15 @@ test('Side Chat 页面偏好：关闭后按网址恢复真实项目、模型和�
   await panel.type('question', '仅保留在此标签页的草稿');
   assert.deepEqual(await settings(panel), ['订单服务', 'Fast', '· 超高', 'auto']);
   const storage = await readStorage();
-  assert.deepEqual(storage['chat-settings:' + url], { project: chat.projects[0], model: 'fast', effort: 'xhigh' });
+  assert.deepEqual(storage['chat-settings:' + url], {
+    project: chat.projects[0], model: 'fast', effort: 'xhigh', permission: 'auto'
+  });
   assert.ok(!JSON.stringify(exportBackup(storage)).includes(chat.projects[0]));
   await first.close();
   chat.install(id, [chat.projects[1], chat.projects[0]]);
   await page.goto(url);
   panel = await open();
-  assert.deepEqual(await settings(panel), ['订单服务', 'Fast', '· 超高', 'read-only']);
+  assert.deepEqual(await settings(panel), ['订单服务', 'Fast', '· 超高', 'auto']);
   assert.equal(await panel.evaluate(() => document.querySelector('#question').value), '');
   await panel.type('question', '直接使用记住的参数');
   await panel.press('#send');
@@ -637,13 +639,14 @@ test('Side Chat 页面偏好：关闭后按网址恢复真实项目、模型和�
   const log = await chat.calls();
   const thread = log.find(c => c.method === 'thread/start').params;
   const turn = log.find(c => c.method === 'turn/start').params;
-  assert.deepEqual([thread.cwd, thread.sandbox, turn.model, turn.effort], [chat.projects[0], 'read-only', 'fast', 'xhigh']);
+  assert.deepEqual([thread.cwd, thread.sandbox, thread.approvalsReviewer, turn.model, turn.effort],
+    [chat.projects[0], 'workspace-write', 'auto_review', 'fast', 'xhigh']);
   for (const address of [base + '/orders?team=2#/detail', base + '/orders?team=1#/other']) {
     await page.goto(address);
     assert.deepEqual(await settings(await open()), ['无项目', 'Large · Other CLI', '· 高', 'read-only']);
   }
   for (const [route, saved, model, effort, note] of [
-    ['default', { effort: 'low' }, 'Large · Other CLI', '· 低', ''],
+    ['default', { effort: 'low', permission: 'full' }, 'Large · Other CLI', '· 低', ''],
     ['retired', { model: 'retired', effort: 'high' }, 'Large · Other CLI', '· 高', '模型不可用'],
     ['removed-level', { model: 'fast', effort: 'retired' }, 'Fast', '· 中', '不再支持']
   ]) {
@@ -654,6 +657,54 @@ test('Side Chat 页面偏好：关闭后按网址恢复真实项目、模型和�
     assert.deepEqual(await settings(panel), ['无项目', model, effort, 'read-only']);
     assert.ok((await panel.evaluate(() => document.querySelector('#settings-note').textContent)).includes(note));
   }
+});
+
+test('Side Chat 页面偏好：无项目时可单独记住权限，改回只读或开启完全访问后不再沿用', { skip: !nativeSupported }, async t => {
+  const { browser, page, worker, base, chat, enable, popup, extensionView, until, readStorage } =
+    await workspace(t, { nativeChat: true });
+  chat.install(new URL(worker.url()).host);
+  const url = base + '/orders';
+  const key = 'chat-settings:' + url;
+  const first = await browser.newPage();
+  const mode = panel => panel.evaluate(() => document.querySelector('#permissions [aria-pressed=true]').dataset.mode);
+  async function open(target) {
+    await target.goto(url);
+    if (target === first) await enable();
+    await (await popup()).click('side-chat');
+    const tabId = await worker.evaluate(async () => (await chrome.tabs.query({ active: true }))[0].id);
+    const panel = await extensionView(new URL('side-chat.html?tab=' + tabId, worker.url()).href);
+    await until(() => panel.evaluate(() => !document.querySelector('#permission').hidden &&
+      !document.querySelector('#permission').disabled), '未完成权限恢复');
+    return panel;
+  }
+  async function choose(panel, name) {
+    await panel.press('#permission');
+    await panel.press('[data-mode="' + name + '"]');
+    if (name === 'full') await panel.press('#enable-full');
+    await until(async () => await mode(panel) === name, '未切换权限：' + name);
+  }
+  let panel = await open(first);
+  await choose(panel, 'ask');
+  assert.deepEqual((await readStorage())[key], { permission: 'ask' });
+  await first.close();
+  const next = await browser.newPage();
+  panel = await open(next);
+  assert.equal(await mode(panel), 'ask');
+  await choose(panel, 'read-only');
+  assert.ok(!(key in await readStorage()));
+  await choose(panel, 'auto');
+  await choose(panel, 'full');
+  assert.ok(!(key in await readStorage()));
+  await panel.press('#agent');
+  await panel.press('#model-options button[title=fast]');
+  await until(async () => (await readStorage())[key]?.model === 'fast', '未保存模型');
+  assert.deepEqual((await readStorage())[key], { model: 'fast' });
+  await next.close();
+  panel = await open(page);
+  assert.equal(await mode(panel), 'read-only');
+  await panel.press('#permission');
+  await panel.press('[data-mode=full]');
+  assert.ok(await panel.evaluate(() => document.querySelector('#full-access').open));
 });
 
 test('Side Chat 页面偏好：系统选择的目录仅凭本机授权恢复，失效后提示重选', { skip: !nativeSupported }, async t => {
@@ -688,16 +739,21 @@ test('Side Chat 页面偏好：系统选择的目录仅凭本机授权恢复，�
     if (error) throw new Error(error);
     return document.querySelector('#project').value === '0';
   }), '未选中本地项目');
+  await panel.press('#permission');
+  await panel.press('[data-mode=ask]');
+  await until(async () => (await readStorage())[key]?.permission === 'ask', '未保存目录的权限设置');
   const saved = (await readStorage())[key];
-  assert.deepEqual(Object.keys(saved), ['grant']);
+  assert.deepEqual(Object.keys(saved).sort(), ['grant', 'permission']);
   const next = await browser.newPage();
   await first.close();
   panel = await open(next);
   assert.equal(await panel.evaluate(() => document.querySelector('#project').selectedOptions[0].title), chat.projects[0]);
+  assert.equal(await panel.evaluate(() => document.querySelector('#permissions [aria-pressed=true]').dataset.mode), 'ask');
   await next.close();
   await rm(chat.projects[0], { recursive: true });
   panel = await open(page);
   await panel.type('question', '先确认项目');
+  assert.equal(await panel.evaluate(() => document.querySelector('#permissions [aria-pressed=true]').dataset.mode), 'read-only');
   assert.match(await panel.evaluate(() => document.querySelector('#settings-note').innerText), /重新选择项目/);
   assert.ok(await panel.evaluate(() => document.querySelector('#send').disabled));
   await panel.screenshot(new URL('../test-results/side-chat-missing-project.png', import.meta.url));

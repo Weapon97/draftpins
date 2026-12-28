@@ -153,8 +153,8 @@ function showPermission(state) {
     option.disabled = !state.supportsPermissions;
   }
   const hint = $('permission-hint');
-  hint.hidden = state.supportsPermissions && !running();
-  hint.textContent = state.supportsPermissions ? '更改从下次发送起生效' : '当前仅支持只读。请重新运行本机安装命令，并在新标签页中使用。';
+  hint.textContent = !state.supportsPermissions ? '当前仅支持只读。请重新运行本机安装命令，并在新标签页中使用。' :
+    running() ? '更改从下次发送起生效' : '本页会记住所选权限，「完全访问」除外';
 }
 
 function choosePermission(permission, confirmed = false) {
