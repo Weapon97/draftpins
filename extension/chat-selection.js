@@ -1,10 +1,18 @@
-// Injected only on enabled pages. Stay in DraftPins' existing closed shadow
-// root so neither the page nor a second overlay owns any conversation UI.
+// Injected only on enabled pages. Keep both entry points in DraftPins'
+// existing closed shadow root and the conversation in an extension frame.
 (() => {
   const entry = globalThis.prototypeNotesEntry;
   if (entry.hideSelection) return;
   const sheet = new CSSStyleSheet();
   sheet.replaceSync(`
+    .chat-window{position:fixed;z-index:10;right:16px;margin:0;padding:0;
+      width:min(400px,100vw - 32px);height:612px;
+      background:white;border:1px solid #dfdce4;border-radius:20px;box-sizing:border-box;
+      box-shadow:0 16px 56px #201c1926,0 3px 12px #201c1914;pointer-events:auto;color-scheme:light}
+    @media(prefers-reduced-motion:no-preference){
+      .chat-window{animation:chat-open .16s ease-out;transform-origin:bottom right}
+      @keyframes chat-open{from{opacity:0;transform:translateY(6px) scale(.98)}}
+    }
     .quote-actions,.quote-menu{background:#fff;color:#242425;border:1px solid #e4e2e7;
       box-shadow:0 4px 20px #1c19231a,0 1px 4px #1c192312;font:13px/1.5 system-ui,"PingFang SC","Microsoft YaHei",sans-serif;
       border-radius:12px;padding:4px;pointer-events:auto;box-sizing:border-box}
@@ -33,6 +41,76 @@
     bar = null;
   }
   entry.hideSelection = hide;
+
+  let panel;
+  entry.placeChat = () => {
+    if (!panel) return;
+    const { frame, trigger } = panel;
+    const bar = trigger.parentElement;
+    const rect = bar.getBoundingClientRect();
+    const above = rect.top >= innerHeight - rect.bottom;
+    const gap = Math.round(12 + (above ? innerHeight - rect.top : rect.bottom));
+    frame.style.bottom = above ? gap + 'px' : 'auto';
+    frame.style.top = above ? 'auto' : gap + 'px';
+    frame.style.maxHeight = 'calc(100dvh - ' + (gap + 16) + 'px)';
+    if (bar.classList.contains('quick-tools')) {
+      const right = Math.min(innerWidth - frame.offsetWidth - 16, innerWidth - rect.right);
+      frame.style.right = Math.max(16, Math.round(right)) + 'px';
+    }
+  };
+  window.addEventListener('resize', entry.placeChat);
+
+  entry.closeChat = () => {
+    if (!panel) return;
+    panel.frame.remove();
+    panel.trigger.setAttribute('aria-expanded', 'false');
+    panel = null;
+  };
+
+  // Only this content script knows which frame it mounted. Do not put the
+  // credential in a frame URL, page DOM attribute or page-wide message.
+  chrome.runtime.onMessage.addListener((message, sender, respond) => {
+    if (sender.id !== chrome.runtime.id || !panel || panel.key !== message.key) return;
+    if (message.type === 'chat:verify') {
+      respond(panel.frame.isConnected && panel.frame.getRootNode() === entry.chatRoot());
+    } else if (message.type === 'chat:minimize') {
+      panel.trigger.focus({ preventScroll: true });
+      entry.closeChat();
+      respond(true);
+    }
+  });
+
+  entry.openChat = async (data = {}) => {
+    const url = entry.address();
+    const reply = await chrome.runtime.sendMessage({ type: 'chat:open', url, ...data });
+    if (reply.error) throw new Error(reply.error);
+    const root = entry.chatRoot();
+    if (!root || url !== entry.address()) throw new Error('页面已切换，请重新打开对话。');
+    if (panel?.frame.isConnected) return;
+    const { tabId, key } = reply.data;
+    if (!root.adoptedStyleSheets.includes(sheet)) root.adoptedStyleSheets.push(sheet);
+    const trigger = root.querySelector('.quick-chat, .chat-trigger');
+    const frame = document.createElement('iframe');
+    frame.className = 'chat-window';
+    frame.title = 'DraftPins · 询问 Agent';
+    frame.allow = 'clipboard-write';
+    frame.referrerPolicy = 'no-referrer';
+    frame.src = chrome.runtime.getURL('side-chat.html?tab=' + tabId);
+    frame.addEventListener('load', () => {
+      if (panel?.frame === frame) frame.contentWindow.postMessage({ key }, chrome.runtime.getURL(''));
+    });
+    panel = { frame, key, trigger };
+    trigger.setAttribute('aria-expanded', 'true');
+    (trigger.closest('.ui') ?? root).append(frame);
+    entry.placeChat();
+  };
+  entry.toggleChat = event => {
+    if (!event.isTrusted) return;
+    event.stopPropagation();
+    if (panel?.frame.isConnected) return entry.closeChat();
+    const trigger = event.currentTarget;
+    void entry.openChat().catch(error => { trigger.title = error.message; });
+  };
 
   function button(label, action, className = '') {
     const node = document.createElement('button');
@@ -97,7 +175,7 @@
       return result.data;
     }
     function ask(target) {
-      void send('chat:open', { text, target }).then(() => {
+      void entry.openChat({ text, target }).then(() => {
         if (bar !== actions) return;
         hide();
         window.getSelection()?.removeAllRanges();
@@ -133,7 +211,7 @@
     const divider = document.createElement('span');
     divider.className = 'divider';
     const main = button('询问 Agent', () => ask(), 'ask');
-    main.prepend(icon('M10 3c1 7.6 1.5 8.2 8.5 9.5-7 1.2-7.5 1.9-8.5 9.5-1.2-7.6-1.8-8.3-8.5-9.5C8.2 11.2 8.8 10.6 10 3ZM19 1v6m-3-3h6', 16));
+    main.prepend(icon(entry.sparkPath, 16));
     main.title = '引用到当前对话，不会自动发送';
     const arrow = button('', choices, 'choices');
     arrow.append(icon('M6 9l6 6 6-6', 14));

@@ -24,12 +24,14 @@
     .quick-tools button{display:flex;align-items:center;gap:7px;height:34px;padding:0 11px;cursor:pointer;border:0;
       background:none;color:#fff;font:600 13px/1.4 system-ui,"PingFang SC","Microsoft YaHei",sans-serif;touch-action:none}
     .quick-write{border-radius:18px 0 0 18px}
-    .quick-group{border-radius:0 18px 18px 0}
+    .quick-chat{border-radius:0 18px 18px 0}
     .quick-tools button:hover{background:#393633}
     .quick-tools button:focus-visible{outline:2px solid #1456f0;outline-offset:2px}
-    .quick-tools::before{content:'';width:1px;height:15px;background:#ffffff45}
-    .quick-tools .quick-write{order:-1}
-    .quick-write svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+    .quick-tools button+button{position:relative}
+    .quick-tools button+button::before{content:'';position:absolute;left:0;width:1px;height:15px;background:#ffffff45}
+    .quick-tools .quick-chat[aria-expanded=true]{background:#503583}
+    .quick-tools svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+    .quick-chat svg{color:#d8c0ff}
   `);
   root.adoptedStyleSheets = [sheet];
   const button = document.createElement('button');
@@ -47,12 +49,23 @@
   group.className = 'quick-group';
   group.textContent = '分组';
   group.title = '将当前页面加入分组';
+  const chat = document.createElement('button');
+  chat.type = 'button';
+  chat.className = 'quick-chat';
+  chat.setAttribute('aria-expanded', 'false');
+  const spark = svg.cloneNode(true);
+  const sparkPath = 'M10 3c1 7.6 1.5 8.2 8.5 9.5-7 1.2-7.5 1.9-8.5 9.5-1.2-7.6-1.8-8.3-8.5-9.5C8.2 11.2 8.8 10.6 10 3ZM19 1v6m-3-3h6';
+  spark.firstChild.setAttribute('d', sparkPath);
+  chat.append(spark, '问 Agent');
+  chat.addEventListener('click', event => globalThis.prototypeNotesEntry.toggleChat(event));
   const tools = document.createElement('div');
   tools.className = 'quick-tools';
-  tools.append(button, group);
+  tools.append(button, group, chat);
   root.append(tools);
   group.addEventListener('click', event => {
-    if (!event.isTrusted || group.popoverTargetElement) return;
+    if (!event.isTrusted) return;
+    globalThis.prototypeNotesEntry.closeChat();
+    if (group.popoverTargetElement) return;
     event.preventDefault();
     void open('groups').catch(failed);
   });
@@ -74,6 +87,7 @@
     const x = Math.max(8, Math.min(innerWidth - rect.width - 8, rect.left + dx));
     const y = Math.max(8, Math.min(innerHeight - rect.height - 8, rect.top + dy));
     host.style.setProperty('--draftpins-position', 'min(' + y + 'px, 100vh - 44px) auto auto min(' + x + 'px, 100vw - ' + (rect.width + 8) + 'px)', 'important');
+    globalThis.prototypeNotesEntry.placeChat();
   });
   button.addEventListener('lostpointercapture', () => { drag = null; });
   button.addEventListener('click', event => {
@@ -95,6 +109,7 @@
   }
   function hide() {
     globalThis.prototypeNotesEntry.hideSelection?.();
+    globalThis.prototypeNotesEntry.closeChat?.();
     dialogs.disconnect();
     host.remove();
   }
@@ -154,7 +169,11 @@
     button.title = error.message;
   }
   globalThis.prototypeNotesEntry = {
-    address, show,
+    address, show, sparkPath,
+    chatRoot() {
+      if (mode !== 'quick' && mode !== 'tracked') return;
+      return host.isConnected ? root : this.workspaceRoot?.();
+    },
     selectionRoot() {
       if (mode !== 'quick' && mode !== 'tracked') return;
       return host.isConnected ? root : this.workspaceSelectionRoot?.();
@@ -203,6 +222,12 @@
       return;
     }
     if (message.type !== 'workspace:open') return;
+    if (message.intent === 'chat') {
+      const entry = globalThis.prototypeNotesEntry;
+      const ready = entry.chatRoot() ? Promise.resolve() : open();
+      ready.then(() => entry.openChat()).then(() => respond({ ok: true }), error => respond({ error: error.message }));
+      return true;
+    }
     open(message.intent).then(ok => respond({ ok }), error => respond({ error: error.message }));
     return true;
   });

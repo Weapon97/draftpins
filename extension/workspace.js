@@ -36,7 +36,7 @@
   const areaPath = 'M9 3H5a2 2 0 0 0-2 2v4M15 3h4a2 2 0 0 1 2 2v4M21 15v4a2 2 0 0 1-2 2h-4M9 21H5a2 2 0 0 1-2-2v-4';
   const pencilPath = 'M15 5l4 4M4 16 16.5 3.5a2.83 2.83 0 0 1 4 4L8 20l-5 1z';
   let writeButton, listButton, listLabel, listCount, returnButton, pickHint, pickCancel;
-  let markerControls, eyeButton, markerMenu, groups, groupPagesButton;
+  let markerControls, eyeButton, markerMenu, groups, groupPagesButton, chatButton;
   let memos, memoButton, memoCount, stickyButton, stickyLayer;
   let grip, previousButton, nextButton, reviewButton, movingToolbar, toolbarToggle;
   let toolbarCollapsed = false;
@@ -247,6 +247,7 @@
     hidePreview();
     setIssue('');
     if (!host) return;
+    globalThis.prototypeNotesEntry.closeChat();
     shadow.querySelector('.report-preview')?.close();
     if (markerMenu.matches(':popover-open')) markerMenu.hidePopover();
     launcher.querySelector('.jump-hint')?.remove();
@@ -377,6 +378,7 @@
   globalThis.prototypeNotesEntry.status = () => ({
     pageId: page?.id, groupId: page?.groupId, version, loading: Boolean(!page || refreshing), failed: Boolean(issue && !version)
   });
+  globalThis.prototypeNotesEntry.workspaceRoot = () => host?.isConnected ? shadow : null;
   globalThis.prototypeNotesEntry.workspaceSelectionRoot = () =>
     host?.isConnected && !pick && !compose && !panel && !revealing && !linking ? shadow : null;
   globalThis.prototypeNotesEntry.writeSelection = range => {
@@ -584,6 +586,10 @@
     grip.addEventListener('keydown', moveToolbarByKey);
     const bubblePath = 'M12 3h1a8 8 0 0 1 0 16H8l-3 2v-9a9 9 0 0 1 7-9Z';
     writeButton = toolbarButton('写批注', bubblePath, writeComment, true);
+    const entry = globalThis.prototypeNotesEntry;
+    chatButton = toolbarButton('问 Agent', entry.sparkPath, entry.toggleChat);
+    chatButton.classList.add('chat-trigger');
+    chatButton.setAttribute('aria-expanded', 'false');
     listButton = toolbarButton('', 'M9 6h11M9 12h11M9 18h11M4 6h.2M4 12h.2M4 18h.2', openPageComments);
     listLabel = el('span', '', layerListLabel());
     listCount = el('span', 'list-count');
@@ -631,7 +637,7 @@
     pickLink = button('选择位置', () => startPick(), 'launcher-action primary');
     linkBar.append(iconFor(chainPath), linkHint, pickLink, button('取消', cancelLink, 'launcher-action'));
     launcher.append(grip, groups.trigger, groups.menu, groupPagesButton, writeButton, previousButton, listButton,
-      nextButton, stickyButton, memoButton, reviewButton, markerControls, toolbarToggle, returnButton, picker, linkBar);
+      nextButton, stickyButton, memoButton, chatButton, reviewButton, markerControls, toolbarToggle, returnButton, picker, linkBar);
     composer = el('section', 'composer');
     composer.setAttribute('aria-label', '新批注');
     status = el('div', 'status');
@@ -692,6 +698,7 @@
     }
     if (markerMenu.matches(':popover-open')) positionMarkerMenu();
     groups.position();
+    globalThis.prototypeNotesEntry.placeChat();
   }
 
   function toolbarPoint(left, top) {
@@ -1716,7 +1723,8 @@
       pickLink.hidden = here;
       pickLink.disabled = !version;
     }
-    writeButton.hidden = listButton.hidden = memoButton.hidden = markerControls.hidden = hideTools;
+    writeButton.hidden = listButton.hidden = memoButton.hidden = chatButton.hidden = markerControls.hidden = hideTools;
+    if (panel || compose || pick || revealing || linking) globalThis.prototypeNotesEntry.closeChat();
     if ((markerControls.hidden || launcher.hidden) && markerMenu.matches(':popover-open')) markerMenu.hidePopover();
     groups.update(page);
     groups.trigger.hidden = !page.id || hideTools;

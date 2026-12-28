@@ -14,7 +14,7 @@ const style = new CSSStyleSheet();
 style.replaceSync(markdown.style);
 document.adoptedStyleSheets.push(style);
 
-let port, chat, connection, supportsModels, pickingProject, pendingEnd, frame, retryOnFocus = false;
+let port, frameKey, chat, connection, supportsModels, pickingProject, pendingEnd, frame, retryOnFocus = false;
 const running = () => chat?.status === 'running' || chat?.status === 'stopping';
 const atEnd = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 48;
 
@@ -291,7 +291,7 @@ function showConnection() {
   const retryFirst = unavailable || connection === 'offline';
   const [title, hint] = {
     connecting: ['正在连接本地 Codex…', ''],
-    unavailable: ['本机通信不可用', '请先复制草稿，再到 chrome://extensions 重新加载 DraftPins，确认本机通信权限后再打开侧栏。'],
+    unavailable: ['本机通信不可用', '请先复制草稿，再到 chrome://extensions 重新加载 DraftPins，确认本机通信权限后再打开对话。'],
     missing: ['连接本地 Codex', '首次使用时，在终端进入 DraftPins 仓库根目录，粘贴并运行一次安装命令。'],
     forbidden: ['需要重新注册', '当前扩展没有连接权限。请在 DraftPins 仓库根目录运行新的安装命令。'],
     offline: ['本地连接已断开', '请重试。若仍无法连接，请检查 Node.js 和 Codex CLI，再重新安装本地连接程序。']
@@ -385,7 +385,7 @@ function render(state) {
 }
 
 function attach() {
-  const channel = port = chrome.runtime.connect({ name: 'side-chat' });
+  const channel = port = chrome.runtime.connect({ name: 'side-chat:' + frameKey });
   port.onMessage.addListener(event => {
     if (event.type === 'state') render(event);
     else if (event.type === 'models') showModels(event);
@@ -395,7 +395,7 @@ function attach() {
   port.onDisconnect.addListener(() => {
     if (port !== channel) return;
     port = null;
-    if (!chat || connection === 'ready') $('error').textContent = '侧栏连接中断，请重新打开。';
+    if (!chat || connection === 'ready') $('error').textContent = '对话连接中断，请重新打开。';
     $('send').disabled = true;
   });
 }
@@ -418,7 +418,7 @@ function reconnect() {
 $('copy').addEventListener('click', async () => {
   try {
     await navigator.clipboard.writeText($('install').textContent);
-    $('connection').textContent = '已复制。在 DraftPins 仓库根目录运行命令，回到侧栏后会自动连接。';
+    $('connection').textContent = '已复制。在 DraftPins 仓库根目录运行命令，回到对话后会自动连接。';
   } catch {
     $('install-help').open = true;
     $('connection').textContent = '请手动复制下方命令，在 DraftPins 仓库根目录运行。';
@@ -426,6 +426,12 @@ $('copy').addEventListener('click', async () => {
   retryOnFocus = true;
 });
 $('connect').addEventListener('click', reconnect);
+$('minimize').addEventListener('click', () => post('minimize'));
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !event.isComposing && !document.querySelector('dialog[open], :popover-open')) {
+    post('minimize');
+  }
+});
 window.addEventListener('focus', () => {
   if (retryOnFocus && connection !== 'ready') reconnect();
 });
@@ -480,4 +486,12 @@ document.addEventListener('visibilitychange', () => post('visible', { visible: !
 chrome.storage.session.onChanged.addListener(changes => {
   if (!port && chat && changes[key]?.newValue) attach();
 });
-attach();
+if (window === parent) {
+  $('error').textContent = '请从网页上的「问 Agent」打开对话。';
+} else {
+  window.addEventListener('message', event => {
+    if (frameKey || event.source !== parent || typeof event.data?.key !== 'string' || !event.data.key) return;
+    frameKey = event.data.key;
+    attach();
+  });
+}

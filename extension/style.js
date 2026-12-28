@@ -37,9 +37,13 @@ button.link:hover:enabled{text-decoration:underline}
 .launcher .pending-button{font-size:13px;color:#8c4708;background:#fff0d8;gap:6px;padding-inline:10px;min-height:32px}
 .launcher .pending-button::before{content:'';width:7px;height:7px;border-radius:50%;background:#da7d11}
 .launcher .pending-button:enabled:hover{background:#ffe4ba}
-@media(max-width:500px){
+.launcher .chat-trigger{color:#6842a3}
+.launcher .chat-trigger[aria-expanded=true]{background:#eee8f8}
+@media(max-width:780px){
   .launcher{gap:2px}
   .launcher-action{padding-inline:8px;gap:4px}
+}
+@media(max-width:500px){
   .launcher.has-navigation .launcher-action:has(.list-count){min-width:86px}
   .launcher-action:has(.list-count) svg{display:none}
 }

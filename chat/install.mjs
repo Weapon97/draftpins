@@ -74,7 +74,7 @@ async function main() {
   await writeFile(manifest, JSON.stringify({
     name: host, description: 'DraftPins Side Chat', path: launcher, type: 'stdio', allowed_origins: [origin]
   }, null, 2), { mode: 0o600 });
-  console.log('已为扩展 %s 注册 Side Chat。回到侧栏重新连接即可。', id);
+  console.log('已为扩展 %s 注册 Side Chat。回到聊天浮窗，若未自动连接，请点「重新连接」。', id);
   console.log('默认使用「无项目」，关闭标签页后清理临时目录。');
   if (projects.length) console.log('可选项目：\n' + projects.join('\n'));
 }

@@ -9,7 +9,7 @@ import { exportBackup, restoreBackup } from './backup.js';
 import { availability, isPaused, setAvailability } from './availability.js';
 import { agentLink } from './agent-link.js';
 import { watchAgentTabs } from './agent-tabs.js';
-import { configureChatPanel, watchSideChats } from './side-chat.js';
+import { watchSideChats } from './side-chat.js';
 import { memoIndex, runMemo } from './memos.js';
 import { runTool } from './agent-tools.js';
 import { describePosition, discussion, discussionKey, expandPage, linkThread,
@@ -241,8 +241,7 @@ async function dispatch(message, sender) {
   if (message.type === 'prepare') {
     const { mode } = await availability(url, route);
     if (mode !== 'tracked' && mode !== 'quick') return mode;
-    await configureChatPanel(sender.tab.id, true);
-    const files = message.chatLoaded || !chrome.sidePanel ? [] : ['chat-selection.js'];
+    const files = message.chatLoaded ? [] : ['chat-selection.js'];
     if (!message.loaded && (mode === 'tracked' || message.intent)) files.push(...workspaceFiles);
     if (files.length) {
       await chrome.scripting.executeScript({

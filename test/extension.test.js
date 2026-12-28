@@ -106,6 +106,19 @@ async function workspace(t, { nativeChat = false } = {}) {
   }
 
   async function extensionView(url) {
+    if (new URL(url).pathname === '/side-chat.html') {
+      const frame = await until(() => browser.pages().flatMap(page => page.frames()).find(frame =>
+        frame.parentFrame() && frame.url() === url), '未打开页内对话：' + url);
+      await frame.waitForLoadState();
+      return {
+        evaluate: (fn, arg) => frame.evaluate(fn, arg),
+        type: (id, text) => frame.locator('#' + id).fill(text, { timeout: 3000 }),
+        select: (id, value) => frame.locator('#' + id).selectOption(value, { timeout: 3000 }),
+        press: selector => frame.locator(selector).first().click({ timeout: 3000 }),
+        click: id => frame.evaluate(id => document.getElementById(id).click(), id),
+        screenshot: output => frame.locator('body').screenshot({ path: fileURLToPath(output), scale: 'css', timeout: 3000 })
+      };
+    }
     const target = await until(async () =>
       (await cdp.send('Target.getTargets')).targetInfos.find(item => item.url === url), '未打开 ' + url);
     const { sessionId } = await cdp.send('Target.attachToTarget', { targetId: target.targetId, flatten: false });
@@ -319,10 +332,79 @@ async function selectText(page, selector) {
   await page.mouse.up();
 }
 
-test('Side Chat：划词打开标签页专属侧栏，跨段引用、切换对话、收起后恢复草稿', async t => {
+test('Side Chat 浮窗：快捷入口不挤压页面，收起重开保留草稿，网页自建的同址框架无权接管', { skip: !nativeSupported }, async t => {
+  const { page, worker, base, site, chat, enable, quickEntry, ui, press, until, extensionView, popup } =
+    await workspace(t, { nativeChat: true });
+  chat.install(new URL(worker.url()).host);
+  site.source = fixture('订单退款规则', '<p>已结算订单不允许退款。</p><p>结算以财务入账为准。</p>');
+  await page.goto(base + '/orders');
+  const box = await page.locator('main').boundingBox();
+  await enable();
+  await quickEntry();
+  const tabId = await worker.evaluate(async () => (await chrome.tabs.query({ active: true }))[0].id);
+  const url = new URL('side-chat.html?tab=' + tabId, worker.url()).href;
+  const closed = () => until(() => !page.frames().some(frame => frame.url() === url), '未收起浮窗');
+  async function preview(name) {
+    await ui(async function () {
+      await Promise.all(this.querySelector('.chat-window').getAnimations().map(animation => animation.finished));
+    });
+    await page.screenshot({ path: 'test-results/side-chat-' + name + '.png', scale: 'css' });
+  }
+  assert.deepEqual(await ui(function () {
+    return [...this.querySelectorAll('.quick-tools button')].map(button => button.textContent);
+  }), ['写批注', '分组', '问 Agent']);
+  await press('问 Agent');
+  let panel = await extensionView(url);
+  await until(() => panel.evaluate(() => !document.querySelector('#empty').hidden), '未连接到本机');
+  assert.deepEqual(await page.locator('main').boundingBox(), box);
+  assert.equal(await page.locator('iframe').count(), 0, '对话框应位于封闭的 shadow root');
+  await preview('floating');
+  await panel.type('question', '确认一下结算条件');
+  await press('问 Agent');
+  await closed();
+  await press('问 Agent');
+  panel = await extensionView(url);
+  await until(() => panel.evaluate(() => document.querySelector('#question').value === '确认一下结算条件'), '丢失草稿');
+
+  // The frame URL alone is public, but does not grant access to this tab.
+  await page.evaluate(url => {
+    const copy = document.createElement('iframe');
+    copy.src = url;
+    copy.onload = () => copy.contentWindow.postMessage({ key: 'not-the-owned-frame' }, '*');
+    document.body.append(copy);
+  }, url);
+  const copy = page.frameLocator('body > iframe');
+  await copy.locator('#error').filter({ hasText: '连接中断' }).waitFor({ timeout: 3000 });
+  assert.equal(await copy.locator('#question').inputValue(), '');
+  assert.equal(await copy.locator('#project option, .choice').count(), 0);
+  await page.locator('body > iframe').evaluate(frame => frame.remove());
+  await panel.press('#send');
+  await until(() => panel.evaluate(() => !!document.querySelector('.assistant strong')), '网页自建框架挤掉了原对话');
+  await page.setViewportSize({ width: 375, height: 667 });
+  await preview('mobile');
+  assert.ok(await ui(function () {
+    const box = this.querySelector('.chat-window').getBoundingClientRect();
+    const bar = this.querySelector('.quick-tools').getBoundingClientRect();
+    return box.left >= 0 && box.right <= innerWidth && box.top >= 0 && box.bottom < bar.top;
+  }), '窄屏对话应在可视区域内，且不遮挡快捷入口');
+  await panel.press('#question');
+  await page.keyboard.press('Escape');
+  await closed();
+  await page.setViewportSize({ width: 1120, height: 840 });
+  await (await popup()).click('track');
+  await press('问 Agent', '.launcher button');
+  panel = await extensionView(url);
+  await until(() => panel.evaluate(() => !!document.querySelector('.assistant strong')), '加入页面后原对话丢失');
+  await preview('toolbar');
+  await panel.press('#minimize');
+  await closed();
+});
+
+test('Side Chat：划词打开标签页专属浮窗，跨段引用、切换对话、收起后恢复草稿', async t => {
   const { page, worker, base, site, enable, quickEntry, ui, press, show, until, extensionView, popup, readStorage } = await workspace(t);
-  site.requirements = fixture('订单规则', `<p id="first">已结算订单不允许退款。</p>
-    <p id="second">退款到账后通知客户。</p><p id="third">结算以财务入账为准。</p>`);
+  site.requirements = '<!doctype html><html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="frame-src \'none\'">' +
+    `<title>订单规则</title><p id="first">已结算订单不允许退款。</p>
+    <p id="second">退款到账后通知客户。</p><p id="third">结算以财务入账为准。</p>`;
   await page.goto(base + '/requirements');
   const tabId = await worker.evaluate(async () => (await chrome.tabs.query({ active: true }))[0].id);
   await selectText(page, '#first');
@@ -330,10 +412,7 @@ test('Side Chat：划词打开标签页专属侧栏，跨段引用、切换对�
   await page.evaluate(() => getSelection().removeAllRanges());
   await enable();
   await quickEntry();
-  const options = await worker.evaluate(tabId => chrome.sidePanel.getOptions({ tabId }), tabId);
-  assert.ok(options.enabled);
-  assert.equal(options.path, `side-chat.html?tab=${tabId}`);
-  const url = new URL(options.path, worker.url()).href;
+  const url = new URL('side-chat.html?tab=' + tabId, worker.url()).href;
   await selectText(page, '#first');
   assert.equal(await page.evaluate(() => getSelection().toString()), '已结算订单不允许退款。');
   await press('询问 Agent');
@@ -356,7 +435,8 @@ test('Side Chat：划词打开标签页专属侧栏，跨段引用、切换对�
   await press('已结算订单不允许退款。', '.quote-menu button');
   await until(async () => (await quotes()).length === 3, '未引用到指定对话');
   assert.equal(await panel.evaluate(() => document.querySelector('#question').value), '这里有冲突吗？');
-  await worker.evaluate(tabId => chrome.sidePanel.close({ tabId }), tabId);
+  await panel.press('#minimize');
+  await until(() => !page.frames().some(f => f.url().includes('side-chat.html')), '没有收起对话');
   await page.reload();
   await quickEntry();
   const tool = await popup();
@@ -405,7 +485,7 @@ test('Side Chat：区分通信接口不可用和未安装，安装后自动连�
   chat.install(id, []);
   await panel.evaluate(() => window.dispatchEvent(new Event('focus')));
   await until(() => panel.evaluate(() => document.querySelector('#setup').hidden && !document.querySelector('#send').disabled),
-    '返回侧栏没有自动连接');
+    '返回浮窗没有自动连接');
   assert.equal(await panel.evaluate(() => document.querySelector('#question').value), '你能连 MCP 吗？');
   assert.deepEqual(await chat.calls(), [], '连接成功不能代替用户发送草稿');
   assert.deepEqual(await chat.workspaces(), [], '只连接和编辑草稿不应创建临时目录');
@@ -417,12 +497,13 @@ test('Side Chat：区分通信接口不可用和未安装，安装后自动连�
   const [cwd] = await chat.workspaces();
   const calls = (await readFile(join(cwd, 'calls.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
   assert.equal(calls.find(call => call.method === 'thread/start').params.cwd, cwd);
-  await worker.evaluate(tabId => chrome.sidePanel.close({ tabId }), tabId);
+  await panel.press('#minimize');
+  await until(() => !page.frames().some(f => f.url().includes('side-chat.html')), '没有收起对话');
   await page.reload();
   await (await popup()).click('side-chat');
   const reopened = await extensionView(new URL('side-chat.html?tab=' + tabId, worker.url()).href);
   await until(() => reopened.evaluate(() => !!document.querySelector('.assistant strong')), '刷新后无项目对话消失');
-  assert.deepEqual(await chat.workspaces(), [cwd], '收起侧栏、刷新网页应保留原目录');
+  assert.deepEqual(await chat.workspaces(), [cwd], '收起浮窗、刷新网页应保留原目录');
   await page.close();
   await until(async () => !(await chat.workspaces()).length, '关闭标签页未清理临时目录');
 });
@@ -625,11 +706,12 @@ test('Side Chat：原生连接、临时线程、写入审批、并行对话、�
     '切换模型应在当前线程生效，恢复项目默认值且不影响其他对话');
   assert.equal(new Set(turns.slice(0, 4).map(call => call.params.threadId)).size, 1);
   assert.notEqual(turns[0].params.threadId, turns.at(-1).params.threadId);
-  await worker.evaluate(tabId => chrome.sidePanel.close({ tabId }), tabId);
+  await panel.press('#minimize');
+  await until(() => !page.frames().some(f => f.url().includes('side-chat.html')), '没有收起对话');
   const other = await browser.newPage();
   await other.goto(new URL(`side-chat.html?tab=${tabId}`, worker.url()).href);
   await other.waitForFunction(() => !!document.querySelector('#error').textContent, null, { timeout: 3000 });
-  assert.equal(await other.locator('.choice, #project option, #messages > *').count(), 0, '普通标签页不能接管侧栏');
+  assert.equal(await other.locator('.choice, #project option, #messages > *').count(), 0, '普通标签页不能接管对话');
   await other.goto(page.url());
   await (await popup()).click('side-chat');
   const another = await panelFor(await current());
@@ -685,6 +767,10 @@ test('本地 HTML：按文件启用，刷新恢复批注，修改后记录新版
   await quickEntry();
   await tool.evaluate(() => window.close());
   assert.deepEqual(exportBackup(await readStorage()).pages, []);
+  await press('问 Agent');
+  const chat = await until(() => page.frames().find(f => f.url().includes('side-chat.html')), '本地 HTML 未打开对话');
+  await chat.locator('#setup-title').filter({ hasText: '连接本地 Codex' }).waitFor({ timeout: 3000 });
+  await chat.locator('#minimize').click();
   await press('写批注');
   await show('点一下要批注的位置');
   await page.locator('#refund').click();
@@ -1916,7 +2002,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   });
   const normalDock = await dockState();
   assert.deepEqual([normalDock.center, normalDock.bottom, normalDock.labels],
-    [360, 22, ['移动工具栏', '未分组', '写批注', '本页批注 1', '贴便签', '备忘录', '隐藏批注标记', '批注标记样式', '收起工具栏']], '本页批注按对话计数，回复不单独计数');
+    [360, 22, ['移动工具栏', '未分组', '写批注', '本页批注 1', '贴便签', '备忘录', '问 Agent', '隐藏批注标记', '批注标记样式', '收起工具栏']], '本页批注按对话计数，回复不单独计数');
   await press('收起工具栏');
   assert.deepEqual((await dockState()).labels, ['展开工具栏']);
   await page.reload();

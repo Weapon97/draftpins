@@ -5,12 +5,6 @@ export const draftKey = id => `side-chat:${id}`;
 const active = tab => tab.chats.find(chat => chat.id === tab.current);
 const busy = chat => chat.status === 'running' || chat.status === 'stopping';
 
-// Register ahead of time: sidePanel.open must run in the original click,
-// before any storage reads, script injection or the annotation write queue.
-export function configureChatPanel(tabId, enabled) {
-  return chrome.sidePanel?.setOptions({ tabId, path: path(tabId), enabled }).catch(() => {});
-}
-
 function newChat(tab) {
   // The panel may have opened a blank composer while the first quote was loading.
   const current = active(tab);
@@ -48,7 +42,7 @@ function saveDrafts(tab) {
   const key = draftKey(tab.id);
   const job = chats.length ? chrome.storage.session.set({ [key]: { chats, current: tab.current } })
     : chrome.storage.session.remove(key);
-  void job.catch(() => tab.panel?.postMessage({ type: 'error', text: '临时空间不足，收起侧栏可能丢失草稿。' }));
+  void job.catch(() => tab.panel?.postMessage({ type: 'error', text: '临时空间不足，收起对话可能丢失草稿。' }));
 }
 
 function update(tab, focus = false) {
@@ -70,7 +64,7 @@ function lost(chat, text) {
   chat.messages.push({ role: 'error', text });
 }
 
-// The worker keeps the full reply, but the open panel receives only deltas.
+// The worker keeps the full reply, but the floating window receives only deltas.
 export function appendText(chat, event) {
   let message = chat.messages.at(-1);
   if (message?.role !== 'assistant' || message.item !== event.item) {
@@ -287,22 +281,21 @@ export function watchSideChats(pageContext) {
   chrome.tabs.onRemoved.addListener(remove);
   chrome.tabs.onReplaced.addListener((_, previous) => remove(previous));
   chrome.runtime.onConnect.addListener(port => {
-    if (port.name !== 'side-chat') return;
+    if (!port.name.startsWith('side-chat:')) return;
+    const key = port.name.slice('side-chat:'.length);
     const sender = port.sender;
-    if (sender?.id !== chrome.runtime.id || !sender.url || sender.tab) return port.disconnect();
-    const id = Number(sender.url.slice(chrome.runtime.getURL(path('')).length));
-    if (!Number.isSafeInteger(id) || id < 0 || sender.url !== chrome.runtime.getURL(path(id))) return port.disconnect();
+    const id = sender?.tab?.id;
+    if (!key || sender?.id !== chrome.runtime.id || !id || sender.tab.incognito || !(sender.frameId > 0) ||
+        sender.url !== chrome.runtime.getURL(path(id))) return port.disconnect();
     let closed = false;
-    // A panel sender can lack documentId. Match its exact URL against Chrome's
-    // live panels and reject normal tabs even if they navigate to that URL.
-    const attached = Promise.all([
-      chrome.tabs.get(id),
-      chrome.runtime.getContexts({ contextTypes: ['SIDE_PANEL'], documentUrls: [sender.url] })
-    ]).then(async ([source, [context]]) => {
+    // The HTML can be framed by any site. Verify this exact instance with
+    // our isolated top-frame script before sending drafts or starting Codex.
+    const attached = chrome.tabs.sendMessage(id, { type: 'chat:verify', key }, { frameId: 0 }).then(async valid => {
       if (closed) return;
-      if (source.incognito || !context || context.incognito) return port.disconnect();
+      if (valid !== true) return port.disconnect();
       const tab = await load(id);
       if (closed || tabs.get(id) !== tab) return;
+      tab.panel?.disconnect();
       tab.panel = port;
       tab.visible = true;
       if (!active(tab)) {
@@ -322,6 +315,9 @@ export function watchSideChats(pageContext) {
     port.onMessage.addListener(async message => {
       const tab = await attached;
       if (tab?.panel !== port) return;
+      if (message.type === 'minimize') {
+        return chrome.tabs.sendMessage(id, { type: 'chat:minimize', key }, { frameId: 0 }).catch(() => {});
+      }
       try { fromPanel(tab, message); }
       catch (error) { port.postMessage({ type: 'error', text: error.message }); }
     });
@@ -335,15 +331,18 @@ export function watchSideChats(pageContext) {
     }
     const { text, target } = message;
     const open = message.type === 'chat:open';
-    if (open && (typeof text !== 'string' || !text.trim() || text.length > 4000)) {
+    if (open && text !== undefined && (typeof text !== 'string' || !text.trim() || text.length > 4000)) {
       throw new Error('请选中不超过 4000 字的原文。');
     }
-    const [, context, state] = await Promise.all([
-      open && chrome.sidePanel.open({ tabId: tab.id }), pageContext(tab, url), load(tab.id)
-    ]);
+    const [context, state] = await Promise.all([pageContext(tab, url), load(tab.id)]);
     if (tabs.get(tab.id) !== state) return;
     if (!open) {
       return { current: state.current, chats: state.chats.filter(item => item.status !== 'ended').map(summary) };
+    }
+    const frame = { tabId: tab.id, key: crypto.randomUUID() };
+    if (text === undefined) {
+      if (active(state)) update(state, true);
+      return frame;
     }
     let chat = target === 'new' ? null : target ? state.chats.find(item => item.id === target) : active(state);
     if (target && target !== 'new' && (!chat || chat.status === 'ended')) throw new Error('该对话已结束。');
@@ -357,5 +356,6 @@ export function watchSideChats(pageContext) {
     chat.unread = false;
     saveDrafts(state);
     update(state, true);
+    return frame;
   };
 }

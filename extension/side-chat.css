@@ -21,7 +21,7 @@ svg { flex: none; width: 18px; height: 18px; stroke: currentColor; stroke-width:
 .primary:enabled:hover { background: #414146; }
 
 header { display: flex; justify-content: space-between; align-items: center; padding: 10px 12px; gap: 8px; border-bottom: 1px solid var(--line); }
-#switch { min-width: 0; font-weight: 640; padding: 6px; gap: 8px; }
+#switch { min-width: 0; font-weight: 640; padding: 6px; gap: 8px; margin-right: auto; }
 #switch > svg:first-child { color: var(--purple); }
 #title, .choice span, .reference-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #switch .chevron { width: 15px; color: var(--muted); }
