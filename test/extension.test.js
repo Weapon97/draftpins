@@ -355,7 +355,8 @@ test('Side Chat 浮窗：快捷入口不挤压页面，收起重开保留草稿�
   }), ['写批注', '分组', '问 Agent']);
   await press('问 Agent');
   let panel = await extensionView(url);
-  await until(() => panel.evaluate(() => !document.querySelector('#empty').hidden), '未连接到本机');
+  await until(() => panel.evaluate(() => !document.querySelector('#empty').hidden &&
+    document.querySelector('#effort-name').textContent === '· 高'), '未显示本机的思考级别');
   assert.deepEqual(await page.locator('main').boundingBox(), box);
   assert.equal(await page.locator('iframe').count(), 0, '对话框应位于封闭的 shadow root');
   await preview('floating');
@@ -521,10 +522,14 @@ test('Side Chat 思考级别：模型菜单内选择、恢复默认、切换模�
     await panel.press('#agent');
     await wait(() => !document.querySelector('#effort-row').hidden, '模型列表未显示思考级别');
   };
-  await wait(() => document.querySelector('#agent')?.disabled === false, '未连接本机');
+  await wait(() => document.querySelector('#model-name').textContent === 'Large · Other CLI' &&
+    document.querySelector('#effort-name').textContent === '· 高', '打开后未显示本机模型和级别');
+  assert.deepEqual(await chat.workspaces(), [], '只显示模型和级别不应创建工作目录');
+  assert.equal(await panel.evaluate(() => document.querySelector('#agent').title), '选择模型：Large · Other CLI · 思考级别：高');
   await panel.select('project', '0');
   await open();
-  assert.equal(await panel.evaluate(() => document.querySelector('#effort-value').innerText), '高（默认）');
+  assert.equal(await panel.evaluate(() => document.querySelector('#effort-value').innerText), '高');
+  assert.doesNotMatch(await panel.evaluate(() => document.querySelector('#models').textContent), /默认/);
   await panel.press('#effort-toggle');
   assert.deepEqual(await panel.evaluate(() => [...document.querySelectorAll('[data-effort]')].map(b => b.dataset.effort)),
     ['low', 'high']);
@@ -533,7 +538,7 @@ test('Side Chat 思考级别：模型菜单内选择、恢复默认、切换模�
   await open();
   await panel.press('#model-options button');
   await wait(() => document.querySelector('#model-name').innerText === 'Fast' &&
-    document.querySelector('#effort-name').hidden, '换模型后没有恢复默认级别');
+    document.querySelector('#effort-name').innerText === '· 中', '换模型后没有显示新模型的思考级别');
   await open();
   await panel.screenshot(new URL('../test-results/side-chat-model-effort.png', import.meta.url));
   await panel.press('#effort-toggle');
@@ -549,14 +554,14 @@ test('Side Chat 思考级别：模型菜单内选择、恢复默认、切换模�
   const turn = (await chat.calls()).find(c => c.method === 'turn/start').params;
   assert.deepEqual([turn.model, turn.effort], ['fast', 'xhigh']);
   await panel.press('#new');
-  await wait(() => document.querySelector('#effort-name').hidden, '新对话沿用了思考级别');
+  await wait(() => document.querySelector('#effort-name').innerText === '· 高', '新对话没有恢复本机的思考级别');
   await panel.press('#switch');
   await panel.press('.choice button');
   await wait(() => document.querySelector('#effort-name').innerText === '· 超高', '切回对话后思考级别消失');
   await open();
   await panel.press('#effort-toggle');
   await panel.press('[data-effort=medium]');
-  await wait(() => document.querySelector('#effort-name').hidden, '未恢复模型默认级别');
+  await wait(() => document.querySelector('#effort-name').innerText === '· 中', '切回模型原有级别后未显示具体档位');
 });
 
 test('Side Chat 代码块：迁移流程保留缩进，长行只在块内滚动', { skip: !nativeSupported }, async t => {
@@ -597,7 +602,8 @@ test('Side Chat 页面偏好：关闭后按网址恢复真实项目、模型和�
     await (await popup()).click('side-chat');
     const tabId = await worker.evaluate(async () => (await chrome.tabs.query({ active: true }))[0].id);
     const panel = await extensionView(new URL('side-chat.html?tab=' + tabId, worker.url()).href);
-    await until(() => panel.evaluate(() => !document.querySelector('#agent').disabled), '未恢复页面设置');
+    await until(() => panel.evaluate(() => !document.querySelector('#agent').disabled &&
+      document.querySelector('#model-name').textContent !== 'Codex'), '未恢复页面设置');
     return panel;
   }
   const settings = panel => panel.evaluate(() => [
@@ -634,12 +640,12 @@ test('Side Chat 页面偏好：关闭后按网址恢复真实项目、模型和�
   assert.deepEqual([thread.cwd, thread.sandbox, turn.model, turn.effort], [chat.projects[0], 'read-only', 'fast', 'xhigh']);
   for (const address of [base + '/orders?team=2#/detail', base + '/orders?team=1#/other']) {
     await page.goto(address);
-    assert.deepEqual(await settings(await open()), ['无项目', 'Codex 默认', '', 'read-only']);
+    assert.deepEqual(await settings(await open()), ['无项目', 'Large · Other CLI', '· 高', 'read-only']);
   }
   for (const [route, saved, model, effort, note] of [
-    ['default', { effort: 'low' }, 'Codex 默认', '· 低', ''],
-    ['retired', { model: 'retired', effort: 'high' }, 'Codex 默认', '', '模型不可用'],
-    ['removed-level', { model: 'fast', effort: 'retired' }, 'Fast', '', '不再支持']
+    ['default', { effort: 'low' }, 'Large · Other CLI', '· 低', ''],
+    ['retired', { model: 'retired', effort: 'high' }, 'Large · Other CLI', '· 高', '模型不可用'],
+    ['removed-level', { model: 'fast', effort: 'retired' }, 'Fast', '· 中', '不再支持']
   ]) {
     const address = base + '/orders#/' + route;
     await worker.evaluate(data => chrome.storage.local.set(data), { ['chat-settings:' + address]: saved });
@@ -784,11 +790,14 @@ test('Side Chat：原生连接、临时线程、写入审批、并行对话、�
   assert.equal(await panel.evaluate(() => document.querySelector('#project').value), '-1');
   assert.deepEqual(await chat.calls(), [], '划词不应自动启动 Codex');
   await panel.select('project', '1');
-  await wait(() => document.querySelector('#project').value === '1', '未切换工作目录');
+  await wait(() => document.querySelector('#project').value === '1' &&
+    document.querySelector('#model-name').textContent === 'configured' &&
+    document.querySelector('#effort-name').textContent === '· 高', '未显示项目配置中未列入菜单的模型和级别');
   await panel.press('#agent');
   await wait(() => document.querySelectorAll('#model-options button').length === 2, '模型列表未按项目分页读取');
   assert.deepEqual(await panel.evaluate(() => [...document.querySelectorAll('#model-options button')].map(b => b.textContent)),
     ['Fast', 'Large · Other CLI']);
+  assert.match(await panel.evaluate(() => document.querySelector('#effort-value').textContent), /^高/);
   assert.ok(!(await chat.calls(1)).some(call => call.method === 'thread/start'), '查看模型不能创建对话');
   await panel.screenshot(new URL('../test-results/side-chat-models.png', import.meta.url));
   await panel.press('#model-options button:last-child');
@@ -812,7 +821,8 @@ test('Side Chat：原生连接、临时线程、写入审批、并行对话、�
   await panel.screenshot(new URL('../test-results/side-chat.png', import.meta.url));
   await panel.press('#agent');
   await panel.press('#default-model');
-  await wait(() => document.querySelector('#model-name').textContent === 'Codex 默认', '没有恢复默认模型');
+  await wait(() => document.querySelector('#model-name').textContent === 'configured' &&
+    document.querySelector('#effort-name').textContent === '· 中', '没有恢复对话实际使用的模型和思考级别');
   await ask('帮我写批注');
   await wait(() => !document.querySelector('#approval').hidden, '未显示写入审批');
   assert.match(await panel.evaluate(() => document.querySelector('#approval').innerText), /create_text_comment.*请确认结算的时间点/s);
@@ -845,6 +855,7 @@ test('Side Chat：原生连接、临时线程、写入审批、并行对话、�
   assert.equal(turns.length, 5);
   assert.deepEqual(turns.map(call => call.params.model), ['other/large', 'configured', 'configured', 'fast', undefined],
     '切换模型应在当前线程生效，恢复项目默认值且不影响其他对话');
+  assert.equal(turns[1].params.effort, 'medium', '切回 Codex 配置后，实际请求应与显示的级别一致');
   assert.equal(new Set(turns.slice(0, 4).map(call => call.params.threadId)).size, 1);
   assert.notEqual(turns[0].params.threadId, turns.at(-1).params.threadId);
   await panel.press('#minimize');

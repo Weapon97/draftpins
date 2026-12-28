@@ -99,6 +99,8 @@ details:not([open]) .excerpt { display: -webkit-box; -webkit-line-clamp: 2; -web
 #agent { min-width: 0; max-width: 54%; padding: 5px; margin-left: -5px; font-weight: 560; }
 #agent::before { content: ''; flex: none; width: 6px; height: 6px; border-radius: 50%; background: #aaaaaf; }
 #agent.connected::before { background: #198257; }
+#agent.connected:disabled { opacity: 1; }
+#agent.connected:disabled svg { visibility: hidden; }
 #agent:not(.connected) svg, #model-status:empty { display: none; }
 #agent svg, #permission .chevron { width: 14px; height: 14px; color: var(--muted); }
 #model-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

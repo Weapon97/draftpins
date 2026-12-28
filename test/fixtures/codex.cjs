@@ -61,7 +61,8 @@ lines.on('line', line => {
     settings.set(threadId, { approvalsReviewer: params.approvalsReviewer });
     reply({
       cwd: params.cwd,
-      model: configuredModel, reasoningEffort: 'high',
+      // The thread can resolve a different level from config/read.
+      model: configuredModel, reasoningEffort: configuredModel === 'configured' ? 'medium' : 'high',
       thread: { id: threadId, ephemeral: params.ephemeral && basename(process.cwd()) !== 'persistent' },
       sandbox,
       approvalPolicy: params.approvalPolicy, approvalsReviewer: params.approvalsReviewer

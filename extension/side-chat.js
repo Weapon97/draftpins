@@ -84,12 +84,12 @@ function applyModels(chat, event) {
   chat.preferences = null;
   const selected = event.models?.find(item => model ? item.model === model : item.isDefault);
   if (!selected) {
-    chat.warning = event.error || '上次的模型不可用，已切回 Codex 默认。';
+    chat.warning = event.error || '上次的模型不可用，已切回 Codex 配置。';
     return;
   }
   if (model) chat.model = { model, displayName: selected.displayName };
   if (effort && selected.efforts?.includes(effort)) chat.effort = effort;
-  else if (effort) chat.warning = '当前模型不再支持上次的思考级别，已使用默认级别。';
+  else if (effort) chat.warning = '当前模型不再支持上次的思考级别，已按模型配置调整。';
 }
 
 function summary(chat) {
@@ -191,7 +191,10 @@ function onHost(tab, event) {
   if (event.type === 'lost') {
     lost(chat, event.error);
   } else if (!busy(chat)) return;
-  else if (event.type === 'text') {
+  else if (event.type === 'thread-model') {
+    chat.threadModel = event.model;
+    chat.threadEffort = event.effort;
+  } else if (event.type === 'text') {
     appendText(chat, event);
     chat.progress = '正在回答';
     if (tab.current === chat.id) tab.panel?.postMessage(event);
@@ -310,8 +313,8 @@ function fromPanel(tab, message) {
       if (!['read-only', 'ask', 'auto'].includes(message.permission) &&
           !(message.permission === 'full' && message.confirmed === true)) return;
       chat.permission = message.permission;
-    } else if (type === 'models' && tab.supportsModels && !busy(chat)) {
-      return command(tab, chat, 'models');
+    } else if (type === 'models' && tab.supportsModels && (message.preview || !busy(chat))) {
+      return command(tab, chat, 'models', { preview: message.preview });
     } else if (type === 'model' && tab.supportsModels && !busy(chat) && message.project === chat.project) {
       if (chat.model?.model !== message.model?.model) chat.effort = null;
       chat.model = message.model;

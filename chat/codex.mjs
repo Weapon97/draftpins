@@ -100,7 +100,9 @@ function approvalConfig(config) {
 export function startCodex(codex, cwd, send, onExit, { temporary = false } = {}) {
   const chats = new Map();
   let configuredModel, configuredEffort;
-  const rpc = appServer(codex, cwd, receive, reason => {
+  // A model preview without a project reads global settings only. It has
+  // no conversation and must not use Chrome's inherited working directory.
+  const rpc = appServer(codex, cwd ?? import.meta.dirname, receive, reason => {
     for (const { id } of chats.values()) send({ id, type: 'lost', error: reason });
     chats.clear();
     onExit();
@@ -145,7 +147,7 @@ export function startCodex(codex, cwd, send, onExit, { temporary = false } = {})
         }
         cursor = page.nextCursor;
       } while (cursor);
-      return models;
+      return { models, configuredModel, configuredEffort };
     } finally {
       // Looking at the picker alone shouldn't leave an idle app-server running.
       if (!chats.size) rpc.close();
@@ -171,6 +173,7 @@ export function startCodex(codex, cwd, send, onExit, { temporary = false } = {})
     chat.settings = result;
     chat.defaultModel = result.model;
     chat.defaultEffort = result.reasoningEffort;
+    send({ type: 'thread-model', id: chat.id, model: result.model, effort: result.reasoningEffort });
   }
 
   // An update acknowledges the request with {}, while the effective policy
@@ -211,7 +214,7 @@ export function startCodex(codex, cwd, send, onExit, { temporary = false } = {})
       await chat.ready;
       if (chat.run !== run) return;
       if (!model && effort && selected.model !== chat.defaultModel) {
-        return finish(chat, 'failed', 'Codex 实际使用的默认模型与列表不一致，请指定模型后再选思考级别。');
+        return finish(chat, 'failed', 'Codex 实际使用的模型与列表不一致，请指定模型后再选思考级别。');
       }
       if (!matchesPermission(chat.settings, policy, cwd)) {
         chat.ready = changePermission(chat, policy);

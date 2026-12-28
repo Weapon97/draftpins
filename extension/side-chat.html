@@ -39,7 +39,7 @@
       <p>需要 macOS 或 Linux、Node.js 22+ 和已登录的 Codex CLI。</p>
       <label><input id="chromium" type="checkbox"> 使用 Chromium 而非 Chrome</label>
       <code id="install"></code>
-      <p>默认使用「无项目」，关闭标签页后清理临时目录。要保留常用项目，可在命令末尾加上可信项目路径。多个路径用空格分隔，含空格的路径请加引号。</p>
+      <p>选择「无项目」时，关闭标签页后会清理临时目录。要保留常用项目，可在命令末尾加上可信项目路径。多个路径用空格分隔，含空格的路径请加引号。</p>
     </details>
   </section>
   <section id="empty" hidden>
@@ -110,7 +110,7 @@
 </div>
 <div id="models" popover role="group" aria-label="选择模型和思考级别">
   <div id="model-list">
-    <button id="default-model" type="button">Codex 默认</button>
+    <button id="default-model" type="button">跟随 Codex 配置</button>
     <div id="model-options"></div>
     <p id="model-status" role="status"></p>
   </div>

@@ -108,18 +108,25 @@ function agentFor(project) {
   return agents.get(project);
 }
 
-async function listModels(project) {
+async function listModels(project, preview) {
   if (catalogs.has(project)) {
-    const models = catalogs.get(project);
-    if (models) send({ type: 'models', project, models });
+    const catalog = catalogs.get(project);
+    if (catalog) send({ type: 'models', project, ...catalog });
     return;
   }
   catalogs.set(project, null);
   try {
-    const models = await agentFor(project).listModels();
-    if (!models.length) throw new Error('No visible models');
-    catalogs.set(project, models);
-    send({ type: 'models', project, models });
+    // Keep the metadata-only process separate: a question sent while it
+    // starts must still get a real, isolated working directory.
+    let agent;
+    if (preview && project === -1 && !temporary) {
+      agent = startCodex(codex, undefined, send, () => agents.delete('preview'));
+      agents.set('preview', agent);
+    } else agent = agentFor(project);
+    const catalog = await agent.listModels();
+    if (!catalog.models.length) throw new Error('No visible models');
+    catalogs.set(project, catalog);
+    send({ type: 'models', project, ...catalog });
   } catch {
     catalogs.delete(project);
     send({ type: 'models', project, error: '无法读取模型列表，请检查 Codex 登录状态后重试。' });
@@ -132,13 +139,13 @@ function receive(message) {
       (project !== -1 && !projects[project])) return shutdown();
   if (type === 'pick-project') return pickProject(id);
   if (type === 'restore-project') return void restoreProject(id, message.grant);
-  if (type === 'models') return void listModels(project);
+  if (type === 'models') return void listModels(project, message.preview);
   if (type === 'ask') {
     if (typeof text !== 'string' || !text.trim() || text.length > 128000) return shutdown();
     if (!permissions.has(message.permission ?? 'read-only')) {
       return send({ type: 'done', id, status: 'failed', error: '请重新选择对话权限。' });
     }
-    const selected = catalogs.get(project)?.find(item => model === undefined ? item.isDefault : item.model === model);
+    const selected = catalogs.get(project)?.models.find(item => model === undefined ? item.isDefault : item.model === model);
     if (model !== undefined && !selected) {
       return send({ type: 'done', id, status: 'failed', error: '请重新选择当前项目可用的模型。' });
     }

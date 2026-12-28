@@ -188,29 +188,53 @@ const effortNames = new Map([
   ['xhigh', '超高'], ['max', '最高'], ['ultra', 'Ultra'], ['persistent', '持续']
 ]);
 const effortName = value => effortNames.get(value) ?? value;
+const catalogs = new Map();
 
-function showEfforts(model) {
+// Inherited values are display data, not overrides to persist or send.
+// Once a thread exists, its settings take precedence over the CLI preview.
+function modelSettings() {
+  const catalog = catalogs.get(chat.project);
+  const id = chat.model?.model ?? chat.threadModel ?? catalog?.configuredModel;
+  const model = catalog?.models?.find(item => id ? item.model === id : item.isDefault);
+  const name = model?.displayName ?? chat.model?.displayName ?? id ?? 'Codex';
+  const inherited = chat.model ? model?.defaultEffort :
+    chat.threadEffort ?? model?.defaultEffort ?? catalog?.configuredEffort;
+  return { model, name, inherited, effort: chat.effort ?? inherited };
+}
+
+function showModelLabel() {
+  const { name, effort, model } = modelSettings();
+  const connected = connection === 'ready' && !chat.missingProject;
+  const loading = catalogs.get(chat.project) === null;
+  const level = effortName(effort) ?? (loading ? '读取中…' : model?.efforts?.length === 0 ? '不可调节' : '未提供');
+  $('model-name').textContent = name;
+  $('effort-name').hidden = !connected;
+  $('effort-name').textContent = connected ? '· ' + level : '';
+  $('agent').title = '选择模型：' + name + (connected ? ' · 思考级别：' + level : '');
+  $('agent').setAttribute('aria-label', $('agent').title);
+}
+
+function showEfforts() {
+  const { model, inherited, effort } = modelSettings();
   $('effort-row').hidden = false;
   $('effort-toggle').disabled = !model?.efforts?.length;
   if ($('effort-toggle').disabled) {
-    $('effort-value').textContent = !model ? '请先指定模型' : model.efforts ? '不可调节' : '请更新本机连接程序';
+    const reason = !model ? '请先指定模型' : model.efforts ? '不可调节' : '请更新本机连接程序';
+    $('effort-value').textContent = effort ? effortName(effort) + '（' + reason + '）' : reason;
     return;
   }
-  const current = chat.effort ?? model.defaultEffort;
-  $('effort-value').textContent = current ? effortName(current) + (chat.effort ? '' : '（默认）') : '默认';
+  $('effort-value').textContent = effortName(effort) ?? '未提供';
   $('effort-model').textContent = model.displayName;
   $('effort-options').replaceChildren(...model.efforts.map(value => {
     const name = effortName(value);
-    const isDefault = value === model.defaultEffort;
-    const option = button(name + (isDefault ? '（默认）' : ''), () => {
+    const option = button(name, () => {
       models.hidePopover();
-      post('effort', { project: chat.project, model: chat.model?.model, effort: isDefault ? null : value });
+      post('effort', { project: chat.project, model: chat.model?.model, effort: value === inherited ? null : value });
       input.focus();
     }, '', name);
     option.title = value;
     option.dataset.effort = value;
-    option.setAttribute('aria-pressed', String(current === value));
-    if (isDefault) option.append(element('small', '', '默认'));
+    option.setAttribute('aria-pressed', String(effort === value));
     if (value === 'ultra') option.append(element('small', '', '可自动分派子任务'));
     if (value === 'persistent') option.append(element('small', '', '适合长时间任务'));
     return option;
@@ -236,7 +260,10 @@ function positionPicker(picker) {
 }
 
 function showModels(event) {
-  if (!models.matches(':popover-open') || event.project !== chat.project) return;
+  catalogs.set(event.project, event);
+  if (event.project !== chat.project) return;
+  showModelLabel();
+  if (!models.matches(':popover-open')) return;
   const options = $('model-options');
   $('model-status').textContent = event.error ?? '';
   if (event.error) {
@@ -249,7 +276,7 @@ function showModels(event) {
     option.setAttribute('aria-pressed', String(chat.model?.model === item.model));
     return option;
   }));
-  showEfforts(event.models.find(item => chat.model ? item.model === chat.model.model : item.isDefault));
+  showEfforts();
   options.querySelector('[aria-pressed=true]')?.scrollIntoView({ block: 'nearest' });
 }
 
@@ -321,6 +348,7 @@ function render(state) {
   }
   chat = state.chat;
   connection = state.connection;
+  if (connectionChanged) catalogs.clear();
   supportsModels = state.supportsModels;
   pickingProject = state.pickingProject || state.restoring;
   const ready = connection === 'ready';
@@ -333,12 +361,11 @@ function render(state) {
   if (connectionChanged && !ready) showConnection();
   $('agent').classList.toggle('connected', ready);
   $('agent').disabled = !ready || running() || pickingProject || chat.missingProject;
-  const modelName = chat.model?.displayName ?? (ready ? 'Codex 默认' : 'Codex');
-  $('model-name').textContent = modelName;
-  $('effort-name').hidden = !chat.effort;
-  $('effort-name').textContent = chat.effort ? '· ' + effortName(chat.effort) : '';
-  $('agent').title = '选择模型：' + modelName + ' · 思考级别：' + (effortName(chat.effort) ?? '默认');
-  $('agent').setAttribute('aria-label', $('agent').title);
+  if (ready && supportsModels && !state.restoring && !chat.missingProject && !catalogs.has(chat.project)) {
+    catalogs.set(chat.project, null);
+    post('models', { preview: true });
+  }
+  showModelLabel();
   $('project-label').hidden = !ready;
   const project = $('project');
   const count = state.projects.length + (state.supportsTemporary ? 2 : 0) + (chat.missingProject ? 1 : 0);
