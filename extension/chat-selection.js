@@ -70,7 +70,15 @@
   // Only this content script knows which frame it mounted. Do not put the
   // credential in a frame URL, page DOM attribute or page-wide message.
   chrome.runtime.onMessage.addListener((message, sender, respond) => {
-    if (sender.id !== chrome.runtime.id || !panel || panel.key !== message.key) return;
+    if (sender.id !== chrome.runtime.id) return;
+    if (message.type === 'chat:read') {
+      const root = entry.chatRoot();
+      if (!root || entry.address() !== message.url) return;
+      const layer = globalThis.prototypeNotesAnchors.activeModal(root.host);
+      respond(globalThis.prototypeNotesDocumentText.readPage(layer, message.options));
+      return;
+    }
+    if (!panel || panel.key !== message.key) return;
     if (message.type === 'chat:verify') {
       respond(panel.frame.isConnected && panel.frame.getRootNode() === entry.chatRoot());
     } else if (message.type === 'chat:minimize') {

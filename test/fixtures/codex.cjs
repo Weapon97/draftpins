@@ -28,6 +28,7 @@ lines.on('line', line => {
   if (pending.has(id)) {
     const { threadId, turnId } = pending.get(id);
     pending.delete(id);
+    if (result.contentItems) return finish(threadId, turnId, result.contentItems[0].text);
     const approved = result.decision === 'accept' || Object.keys(result.permissions ?? {}).length;
     finish(threadId, turnId, result.action ? (result.action === 'accept' ? '已创建批注。' : '没有写入。') :
       (approved ? '操作已批准。' : '操作已拒绝。'));
@@ -91,6 +92,13 @@ lines.on('line', line => {
     reply({ turn });
     send({ method: 'turn/started', params: { threadId, turn } });
     const itemId = 'item-' + serial;
+    if (text.startsWith('读取当前页面')) {
+      const id = 'page-' + serial;
+      pending.set(id, { threadId, turnId });
+      return send({ id, method: 'item/tool/call', params: {
+        threadId, turnId, callId: id, tool: 'read_current_page', arguments: JSON.parse(text.slice(6) || '{}')
+      } });
+    }
     if (text === '展示迁移流程') {
       const flow = ['订单系统 V1（旧系统）', 'DTS（采集数据库变更）', 'CKafka（暂存、传递数据）',
         '迁移服务（清洗、转换数据）', '订单系统 V2（新系统）'].join('\n    ↓\n');

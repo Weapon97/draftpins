@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { access, constants, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { endianness } from 'node:os';
+import { pageResult } from './page.mjs';
 import { permissions } from './permissions.mjs';
 import { startGrok, cleanGrokSessions, proxyAddress } from './grok.mjs';
 import { startCodex } from './codex.mjs';
@@ -163,6 +164,7 @@ function receive(message) {
   const { type, id, project, text, model, effort, provider = 'codex' } = message;
   if (typeof id !== 'string' || !id || id.length > 64 || !Number.isInteger(project) ||
       (project !== -1 && !projects[project])) return shutdown();
+  if (type === 'page-result') return pageResult(message);
   if (type === 'pick-project') return pickProject(id);
   if (type === 'restore-project') return void restoreProject(id, message.grant);
   if (!providers.has(provider)) {
@@ -218,7 +220,7 @@ process.stdout.on('error', shutdown);
 process.on('SIGTERM', shutdown);
 process.on('SIGHUP', shutdown);
 send({ type: 'ready', projects, supportsModels: true, supportsTemporary: true, supportsPermissions: true,
-  supportsProjectRecall: true,
+  supportsProjectRecall: true, supportsPage: true,
   providers: [...providers].map(([id, { name, permissions, fixedPermission, proxyAddress }]) =>
     ({ id, name, permissions, fixedPermission, proxyAddress }))
 });

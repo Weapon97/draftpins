@@ -37,6 +37,27 @@
     return { title: '', key: 'instance', value: unnamedLayers.get(layer) };
   }
 
+  const modalSelector = 'dialog:modal,[role="dialog"][aria-modal="true"],[role="alertdialog"][aria-modal="true"]';
+  function activeModal(host) {
+    const layers = [...document.querySelectorAll(modalSelector)].filter(node => {
+      if (node.closest('[inert],[aria-hidden="true"]') || getComputedStyle(node).visibility !== 'visible') return false;
+      const rect = node.getBoundingClientRect();
+      return rect.width && rect.height && rect.right > 0 && rect.bottom > 0 &&
+        rect.left < innerWidth && rect.top < innerHeight;
+    });
+    if (layers.length <= 1) return layers[0] ?? null;
+
+    // Paint order, not DOM order, determines which layer gets the pointer.
+    for (const layer of layers.toReversed()) {
+      const rect = layer.getBoundingClientRect();
+      const x = (Math.max(0, rect.left) + Math.min(innerWidth, rect.right)) / 2;
+      const y = (Math.max(0, rect.top) + Math.min(innerHeight, rect.bottom)) / 2;
+      const foreground = document.elementsFromPoint(x, y).find(node => node !== host)?.closest(modalSelector);
+      if (layers.includes(foreground)) return foreground;
+    }
+    return layers.at(-1);
+  }
+
   function belongsTo(node, layer) {
     return layer === undefined || node.closest(modalBoundary) === layer;
   }
@@ -364,5 +385,5 @@
   }
 
   globalThis.prototypeNotesAnchors = { label, identify, textIndex, quoteFrom, quoteMatch, quoteAt, elementMatch, visibleAt,
-    areaFrom, areaMatch, stickyPoint, layerIdentity, modalBoundary };
+    areaFrom, areaMatch, stickyPoint, layerIdentity, modalBoundary, activeModal };
 })();

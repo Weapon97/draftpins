@@ -564,6 +564,75 @@ test('Side Chat 思考级别：模型菜单内选择、恢复默认、切换模�
   await wait(() => document.querySelector('#effort-name').innerText === '· 中', '切回模型原有级别后未显示具体档位');
 });
 
+test('Side Chat 当前页面：按需读取动态文字，按网址记住开关，关闭后仍能划词', { skip: !nativeSupported }, async t => {
+  const { page, worker, base, site, chat, enable, press, extensionView, until, quickEntry } = await workspace(t, { nativeChat: true });
+  chat.install(new URL(worker.url()).host);
+  site.source = fixture('订单规则', `<p id="quote">退货流程</p><h2>费用</h2><p id="price">旧金额</p>
+    <textarea>私密备注</textarea><input value="私密账号"><div contenteditable>私密草稿</div>
+    <p hidden>私密字段</p><span style="display:none">私密标签</span><h2>例外</h2><p>特殊情况</p>`);
+  const url = base + '/orders?private=not-for-agent';
+  await page.goto(url);
+  await enable('site');
+  const id = await worker.evaluate(async () => (await chrome.tabs.query({ active: true }))[0].id);
+  let panel;
+  const enabled = () => panel.evaluate(() => document.querySelector('#page-context').getAttribute('aria-pressed'));
+  async function open() {
+    await quickEntry();
+    await press('问 Agent');
+    panel = await extensionView(new URL('side-chat.html?tab=' + id, worker.url()).href);
+    await until(() => panel.evaluate(() => !document.querySelector('#page-context').hidden), '未显示页面开关');
+  }
+  async function ask(text) {
+    const count = await panel.evaluate(() => document.querySelectorAll('.assistant').length);
+    await panel.type('question', text);
+    await panel.press('#send');
+    await until(() => panel.evaluate(n => document.querySelectorAll('.assistant').length > n &&
+      document.querySelector('#progress').hidden, count), '未完成问答');
+    return (await chat.calls()).at(-1);
+  }
+  await open();
+  assert.equal(await enabled(), 'true');
+  assert.match(await panel.evaluate(() => document.querySelector('#page-context').title), /订单规则/);
+  await panel.select('project', '0');
+  await ask('普通问题');
+  const calls = await chat.calls();
+  assert.equal(calls.find(c => c.method === 'thread/start').params.dynamicTools[0].name, 'read_current_page');
+  assert.doesNotMatch(JSON.stringify(calls), /旧金额|退货流程|not-for-agent/);
+  await page.locator('#price').evaluate(p => p.textContent = '运费为 123 元');
+  const result = await ask('读取当前页面');
+  assert.match(result.result.contentItems[0].text, /运费为 123 元/);
+  assert.doesNotMatch(result.result.contentItems[0].text, /私密|not-for-agent|旧金额/);
+  assert.match(await panel.evaluate(() => document.querySelector('.notice').innerText), /已读取当前页面/);
+  const section = await ask('读取当前页面{"section":"费用","query":"运费"}');
+  assert.match(section.result.contentItems[0].text, /运费为 123 元/);
+  assert.doesNotMatch(section.result.contentItems[0].text, /特殊情况|退货流程/);
+  await panel.press('#page-context');
+  await until(async () => (await enabled()) === 'false', '未关闭页面读取');
+  assert.equal((await ask('读取当前页面')).result.success, false);
+  await page.reload();
+  await open();
+  assert.equal(await enabled(), 'false');
+  await selectText(page, '#quote');
+  await press('询问 Agent');
+  await until(() => panel.evaluate(() => !!document.querySelector('#references .ref')), '关闭后不能引用');
+  await ask('说明一下');
+  const input = (await chat.calls()).findLast(c => c.method === 'turn/start').params.input[0].text;
+  assert.match(input, /退货流程/);
+  assert.doesNotMatch(input, /旧金额/);
+  await panel.press('#page-context');
+  await page.locator('main').evaluate(main => main.append('长文'.repeat(4500) + '全文末尾'));
+  const first = JSON.parse((await ask('读取当前页面')).result.contentItems[0].text);
+  assert.equal(first.text.length, 8000);
+  const second = JSON.parse((await ask('读取当前页面' + JSON.stringify({ offset: first.nextOffset }))).result.contentItems[0].text);
+  assert.equal(second.nextOffset, null);
+  assert.match(second.text, /全文末尾$/);
+  await panel.press('#page-context');
+  await until(async () => (await enabled()) === 'false', '未恢复关闭状态');
+  await page.goto(base + '/other');
+  await open();
+  assert.equal(await enabled(), 'true');
+});
+
 test('Side Chat 代码块：迁移流程保留缩进，长行只在块内滚动', { skip: !nativeSupported }, async t => {
   const { page, worker, base, chat, enable, press, extensionView, until } = await workspace(t, { nativeChat: true });
   chat.install(new URL(worker.url()).host);
@@ -623,6 +692,16 @@ test('Side Chat 仅 Grok：不沿用失效的 Codex 授权，单 CLI 可直接�
   await panel.press('#send');
   await until(() => panel.evaluate(() => document.querySelector('.assistant')?.innerText.includes('grok · high')), '仅 Grok 环境未回答');
   assert.equal((await chat.grokCalls()).filter(c => c.method === 'session/prompt').length, 1);
+  await panel.type('question', '读取当前页面');
+  await panel.press('#send');
+  await until(() => panel.evaluate(() => document.querySelector('.assistant:last-child')?.innerText.includes('订单原型')),
+    'Grok 未能在只读模式下读取页面目录');
+  assert.doesNotMatch(await panel.evaluate(() => document.querySelector('.assistant:last-child').innerText), /已结算/);
+  await panel.press('#page-context');
+  await panel.type('question', '读取当前页面');
+  await panel.press('#send');
+  await until(() => panel.evaluate(() => document.querySelector('.assistant:last-child')?.innerText.includes('未授权')),
+    'Grok 未遵守本轮读取开关');
 });
 
 test('Side Chat Grok 代理：恢复模型卡住时可切换，跨页面记住，已开始的对话不中断', { skip: !nativeSupported }, async t => {

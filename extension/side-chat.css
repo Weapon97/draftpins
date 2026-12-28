@@ -45,6 +45,7 @@ header { display: flex; justify-content: space-between; align-items: center; pad
 #setup { margin-top: clamp(0px, 4vh, 40px); padding-inline: 4px; }
 #setup p, #empty p, dialog p { color: var(--muted); font-size: 13px; line-height: 1.7; margin-top: 9px; }
 #empty { max-width: 247px; text-align: center; }
+#empty p { text-wrap: balance; }
 #empty > svg { width: 42px; height: 42px; padding: 8px; background: #f3eefb; color: var(--purple); border-radius: 13px; margin-bottom: 6px; }
 #suggestions { display: flex; flex-wrap: wrap; margin-top: 18px; gap: 7px; justify-content: center; }
 #suggestions button { font-size: 12px; color: var(--purple); border: 1px solid #e8e2f4; border-radius: 20px; padding: 6px 12px; }
@@ -79,6 +80,16 @@ code, pre { font: 12px/1.65 ui-monospace,Menlo,monospace; }
 
 #composer, #approval { margin: 6px 12px 0; padding: 12px; border: 1px solid #dcdce0; border-radius: 17px; box-shadow: 0 2px 7px #21183008; }
 #composer:focus-within { border-color: #ab99ce; box-shadow: 0 0 0 3px #8564c10c; }
+#page-context {
+  margin-bottom: 9px; padding: 4px 9px; gap: 5px; border-radius: 99px; font-size: 12px; font-weight: 550;
+  color: var(--muted); background: var(--soft);
+}
+#page-context svg { width: 14px; height: 14px; }
+#page-context svg:last-child { stroke-width: 2.4; }
+#page-context:hover { background: #ebebef; }
+#page-context[aria-pressed=true] { background: #f2edfb; color: var(--purple); }
+#page-context[aria-pressed=true]:hover { background: #eae2f9; }
+#page-context[aria-pressed=true] .add, #page-context[aria-pressed=false] .check { display: none; }
 #question {
   resize: none; width: 100%; display: block; padding: 0 2px; line-height: 1.6; outline: 0;
   max-height: min(22vh, 156px); min-height: 2.8em; scrollbar-width: thin;

@@ -1,3 +1,4 @@
+import { pageTool, readPage } from './page.mjs';
 import { instructions, stdioRpc } from './stdio.mjs';
 import { approvalRequest, matchesPermission, permissions } from './permissions.mjs';
 
@@ -54,6 +55,7 @@ export function startCodex(codex, cwd, send, onExit, { temporary = false } = {})
     configuredEffort = config.model_reasoning_effort;
     return {
       cwd, ephemeral: true, approvalPolicy: 'on-request',
+      dynamicTools: [{ type: 'function', ...pageTool, deferLoading: false }],
       developerInstructions: [config.developer_instructions, instructions,
         temporary && '当前处于「无项目」模式。工作目录是临时目录，不是用户项目。请根据问题、引用和可用的 MCP 回答，不要自行搜索其他本地目录。'
       ].filter(Boolean).join('\n'),
@@ -143,7 +145,7 @@ export function startCodex(codex, cwd, send, onExit, { temporary = false } = {})
       chat.ready = startThread(chat, policy);
     }
     if (chat.run) return;
-    const run = chat.run = { permission, patches: new Map() };
+    const run = chat.run = { permission, pageToken: message.pageToken, patches: new Map() };
     try {
       await chat.ready;
       if (chat.run !== run) return;
@@ -227,6 +229,13 @@ export function startCodex(codex, cwd, send, onExit, { temporary = false } = {})
   function receive(message) {
     const { method, params = {} } = message;
     const chat = params.threadId && [...chats.values()].find(item => item.thread === params.threadId);
+    if (message.id != null && method === 'item/tool/call' && params.tool === pageTool.name) {
+      const run = chat?.run;
+      const token = run?.turnId && run.turnId === params.turnId && !run.stopping && run.pageToken;
+      return void readPage(send, chat?.id, token, params.arguments).then(({ success, text }) => {
+        rpc.write({ id: message.id, result: { success, contentItems: [{ type: 'inputText', text }] } });
+      });
+    }
     if (message.id != null) return approval(chat, message);
     if (!chat) return;
     const { id, run } = chat;

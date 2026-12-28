@@ -78,6 +78,32 @@ globalThis.prototypeNotesDocumentText = (() => {
     return { ...stream, blocks, hits };
   }
 
+  // Rebuild on demand so a later question sees edits and newly rendered rows.
+  function readPage(layer, { outline, section, query, offset }) {
+    const { blocks } = index(layer);
+    const lines = [];
+    const keyword = query.trim().toLowerCase();
+    const heading = section.trim().toLowerCase();
+    const limit = 8000;
+    let length = 0;
+    for (const { level, text, context } of blocks) {
+      if (outline && !level) continue;
+      if (heading && !context.section?.toLowerCase().includes(heading)) continue;
+      const position = keyword ? text.toLowerCase().indexOf(keyword) : 0;
+      if (position < 0) continue;
+      const labels = [keyword && context.section, context.row, context.column].filter(label => label && label !== text);
+      const prefix = labels.length ? '[' + labels.join(' · ') + '] ' : '';
+      const body = keyword ? text.slice(Math.max(0, position - 160), position + keyword.length + 240) : text;
+      const line = prefix + (level ? '#'.repeat(level) + ' ' : '') + body;
+      lines.push(line);
+      length += line.length + 1;
+      if (length > offset + limit + 1) break;
+    }
+    const result = lines.join('\n');
+    const end = offset + limit;
+    return { text: result.slice(offset, end), nextOffset: result.length > end ? end : null };
+  }
+
   function session(inViewport) {
     const handles = new Map();
     const ids = new WeakMap();
@@ -164,5 +190,5 @@ globalThis.prototypeNotesDocumentText = (() => {
     return { handle };
   }
 
-  return { index, session };
+  return { index, session, readPage };
 })();

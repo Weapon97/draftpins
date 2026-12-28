@@ -459,6 +459,14 @@ function render(state) {
   project.disabled = !!chat.messages.length || chat.needsModel || pickingProject || project.options.length < 2;
   $('project-label').title = chat.missingProject ? chat.warning :
     chat.project === -1 ? '使用临时目录，关闭标签页后自动清理' : state.projects[chat.project] ?? '';
+  const page = $('page-context');
+  page.hidden = !ready;
+  page.disabled = !state.supportsPage;
+  page.setAttribute('aria-pressed', String(!!state.pageEnabled));
+  page.title = !state.supportsPage ? '请更新本机连接程序以读取页面' : state.pageTitle + '\n' +
+    (state.pageEnabled ? '允许模型按需读取页面文字。点击关闭，已读内容仍留在对话中。' : '点击允许模型从下一次提问起按需读取页面文字。');
+  $('page-hint').textContent = state.pageEnabled ? '模型可按需读取本页文字。划词后点「询问 Agent」可引用原文。' :
+    '划词后点「询问 Agent」可添加多段引用。发送时，问题和引用会交给所选模型。';
   $('empty').hidden = !ready || !!chat.messages.length;
   $('intro').textContent = chat.references.length ? '想问哪一点？' : '想了解什么？';
   $('suggestions').hidden = !chat.references.length;
@@ -530,6 +538,11 @@ $('copy').addEventListener('click', async () => {
   retryOnFocus = true;
 });
 $('connect').addEventListener('click', reconnect);
+$('page-context').addEventListener('click', event => {
+  if (!event.isTrusted) return;
+  post('page-context', { enabled: event.currentTarget.getAttribute('aria-pressed') !== 'true' });
+  input.focus();
+});
 $('minimize').addEventListener('click', () => post('minimize'));
 document.addEventListener('keydown', event => {
   if (event.key === 'Escape' && !event.isComposing && !document.querySelector('dialog[open], :popover-open')) {
@@ -582,7 +595,10 @@ $('composer').addEventListener('submit', event => {
   event.preventDefault();
   if ($('send').disabled) return;
   if (running()) post('stop');
-  else post('send', { text: input.value, references: chat.references.map(ref => ref.id) });
+  else post('send', {
+    text: input.value, references: chat.references.map(ref => ref.id),
+    pageEnabled: $('page-context').getAttribute('aria-pressed') === 'true'
+  });
 });
 document.addEventListener('visibilitychange', () => post('visible', { visible: !document.hidden }));
 // Before the native host is installed Chrome can suspend the worker. A new

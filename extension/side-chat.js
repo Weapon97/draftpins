@@ -3,6 +3,7 @@ import { pageUrl } from './model.js';
 const path = id => `side-chat.html?tab=${id}`;
 export const draftKey = id => `side-chat:${id}`;
 const preferenceKey = url => 'chat-settings:' + url;
+const pageAccessKey = url => 'chat-page:' + url;
 const proxyKey = 'side-chat-grok-proxy';
 const restoringModels = chat => !!chat.preferences && (!chat.preferences.grant || chat.project !== -1);
 // Read-only is implicit. Full access always requires a fresh confirmation.
@@ -142,6 +143,7 @@ function update(tab, focus = false) {
     type: 'state', chat, providers: tab.providers, chats: tab.chats.map(summary), focus, restoring: !!preferences,
     connection: tab.connection, projects: tab.projects, supportsModels: tab.supportsModels, grokProxy: tab.grokProxy,
     supportsTemporary: tab.supportsTemporary, supportsPermissions: tab.supportsPermissions,
+    supportsPage: tab.supportsPage, pageTitle: tab.pageTitle, pageEnabled: tab.supportsPage && tab.pageEnabled,
     pickingProject: tab.pickingProject === tab.current
   });
 }
@@ -168,10 +170,42 @@ export function appendText(chat, event) {
   message.text = event.replace ? event.text : message.text + event.text;
 }
 
+function setPageEnabled(tab, enabled) {
+  tab.pageEnabled = enabled;
+  if (!enabled) tab.readers.clear();
+}
+
+// Access is scoped to one send and its exact top-level document. Never
+// resolve a late tool call against a new page, even at the same URL.
+async function readPage(tab, chat, event) {
+  const reader = tab.readers.get(chat.id);
+  const port = tab.native;
+  const allowed = () => reader && reader.token === event.pageToken && tab.readers.get(chat.id) === reader &&
+    chat.status === 'running' && tab.pageEnabled && reader.url === tab.url && reader.documentId === tab.documentId;
+  let data;
+  if (allowed()) {
+    chat.progress = '正在读取当前页面';
+    update(tab);
+    data = await chrome.tabs.sendMessage(tab.id, {
+      type: 'chat:read', url: reader.url, options: event.options
+    }, { documentId: reader.documentId }).catch(() => null);
+  }
+  if (tab.native !== port) return;
+  if (!allowed() || !data) return command(tab, chat, 'page-result', { requestId: event.requestId });
+  command(tab, chat, 'page-result', { requestId: event.requestId, data: { title: tab.pageTitle, ...data } });
+  if (!reader.notified) {
+    reader.notified = true;
+    chat.messages.push({ role: 'notice', text: '已读取当前页面' });
+  }
+  chat.progress = '正在继续回答';
+  update(tab);
+}
+
 function onHost(tab, event) {
   if (event.type === 'ready') {
     tab.providers = event.providers ?? [legacyCodex];
     tab.projects = event.projects;
+    tab.supportsPage = event.supportsPage && !!tab.documentId;
     tab.supportsModels = event.supportsModels;
     tab.supportsTemporary = event.supportsTemporary;
     tab.supportsPermissions = event.supportsPermissions;
@@ -217,6 +251,8 @@ function onHost(tab, event) {
   }
   if (!chat || chat.status === 'ended') return;
   const viewing = tab.current === chat.id && tab.visible && tab.panel;
+  if (event.type === 'read-page') return void readPage(tab, chat, event);
+  if (event.type === 'lost' || event.type === 'done') tab.readers.delete(chat.id);
   if (event.type === 'lost') {
     lost(chat, event.error);
   } else if (!busy(chat)) return;
@@ -272,6 +308,7 @@ function connect(tab) {
     const error = chrome.runtime.lastError?.message;
     if (tab.native !== port) return;
     tab.native = null;
+    tab.readers.clear();
     tab.pickingProject = null;
     if (tab.connection === 'ready') {
       for (const chat of tab.chats) {
@@ -320,12 +357,19 @@ function fromPanel(tab, message) {
         tab.current = tab.chats.findLast(item => item.page === tab.url)?.id;
         (active(tab) ?? newChat(tab)).unread = false;
       }
+      tab.readers.delete(id);
       command(tab, chat, 'close');
     } else if (type === 'draft') {
       chat.draft = message.text.slice(0, 12000);
       return saveDrafts(tab);
     } else if (tab.current !== id || chat.status === 'ended') return;
-    else if (type === 'grok-proxy' && tab.connection === 'ready' && providerFor(tab, 'grok')?.proxyAddress) {
+    else if (type === 'page-context' && tab.supportsPage) {
+      const enabled = message.enabled === true;
+      setPageEnabled(tab, enabled);
+      const key = pageAccessKey(tab.url);
+      const job = enabled ? chrome.storage.local.remove(key) : chrome.storage.local.set({ [key]: false });
+      void job.catch(() => tab.panel?.postMessage({ type: 'error', text: '未能保存本页的读取设置。' }));
+    } else if (type === 'grok-proxy' && tab.connection === 'ready' && providerFor(tab, 'grok')?.proxyAddress) {
       void chrome.storage.local.set({ [proxyKey]: message.enabled === true }).catch(() => {
         tab.panel?.postMessage({ type: 'error', text: '未能保存 Grok 代理设置。' });
       });
@@ -386,7 +430,10 @@ function fromPanel(tab, message) {
       if (input.length > 128000) throw new Error('引用太长，请减少部分内容。');
       chat.runningPermission = chat.permission;
       chat.warning = '';
+      const pageToken = tab.supportsPage && tab.pageEnabled && message.pageEnabled ? crypto.randomUUID() : undefined;
+      if (pageToken) tab.readers.set(id, { token: pageToken, documentId: tab.documentId, url: tab.url });
       command(tab, chat, 'ask', {
+        pageToken,
         text: input, model: chat.model?.model, effort: chat.effort ?? undefined, permission: chat.permission
       });
       chat.messages.push({ role: 'user', text, references: chat.references });
@@ -395,6 +442,7 @@ function fromPanel(tab, message) {
       chat.status = 'running';
       chat.progress = '正在连接 ' + providerFor(tab, chat.provider).name;
     } else if (type === 'stop' && chat.status === 'running') {
+      tab.readers.delete(id);
       command(tab, chat, 'stop');
       chat.status = 'stopping';
     } else if (type === 'decide' && chat.status === 'running' && chat.approvals.length && chat.approvals[0].requestId === message.requestId) {
@@ -409,8 +457,13 @@ export function watchSideChats(pageContext) {
   const tabs = new Map();
 
   chrome.storage.local.onChanged.addListener(changes => {
-    if (!changes[proxyKey]) return;
     for (const tab of tabs.values()) {
+      const page = changes[pageAccessKey(tab.url)];
+      if (page && tab.pageEnabled !== (page.newValue !== false)) {
+        setPageEnabled(tab, page.newValue !== false);
+        update(tab);
+      }
+      if (!changes[proxyKey]) continue;
       tab.grokProxy = changes[proxyKey].newValue === true;
       if (tab.connection !== 'ready' || !providerFor(tab, 'grok')?.proxyAddress) continue;
       for (const chat of tab.chats) {
@@ -423,7 +476,7 @@ export function watchSideChats(pageContext) {
   function load(id) {
     if (!tabs.has(id)) {
       const key = draftKey(id);
-      const tab = { id, chats: [], providers: [legacyCodex], connection: 'connecting', projects: [], visible: true };
+      const tab = { id, readers: new Map(), chats: [], providers: [legacyCodex], connection: 'connecting', projects: [], visible: true };
       tab.ready = Promise.all([chrome.storage.session.get(key), chrome.storage.local.get(proxyKey)]).then(([data, local]) => {
         tab.grokProxy ??= local[proxyKey] === true;
         if (data[key]) Object.assign(tab, data[key]);
@@ -503,12 +556,16 @@ export function watchSideChats(pageContext) {
     }
     const key = preferenceKey(url);
     const [context, state, saved] = await Promise.all([
-      pageContext(tab, url), load(tab.id), open && chrome.storage.local.get(key)
+      pageContext(tab, url), load(tab.id), open && chrome.storage.local.get([key, pageAccessKey(url)])
     ]);
     if (tabs.get(tab.id) !== state) return;
     if (!open) {
       return { current: state.current, chats: state.chats.filter(item => item.status !== 'ended').map(summary) };
     }
+    if (state.documentId !== sender.documentId || state.url !== url) state.readers.clear();
+    state.documentId = sender.documentId;
+    state.pageTitle = context.title;
+    setPageEnabled(state, saved[pageAccessKey(url)] !== false);
     const frame = { tabId: tab.id, key: crypto.randomUUID() };
     // A route change can reuse a tab. Keep the old conversation available
     // in the menu, but never carry its working directory or approval mode over.

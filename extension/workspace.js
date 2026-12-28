@@ -28,7 +28,6 @@
   const picture = 'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM3 17l5-5 4 4 5-6 4 5M10 8a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0';
   const svgNS = 'http://www.w3.org/2000/svg';
   const pinCorner = 6, pinTipHalfWidth = 2.5, pinTipDepth = 4;
-  const modalSelector = 'dialog:modal,[role="dialog"][aria-modal="true"],[role="alertdialog"][aria-modal="true"]';
 
   let page, sourceUrl, pinColors, version, transition, issue = '', refreshing;
   let host, shadow, drawer, pins, outline, banner, launcher, picker, composer, content, status, observer;
@@ -458,25 +457,7 @@
     return quick.menu;
   };
 
-  function activeModal() {
-    const layers = [...document.querySelectorAll(modalSelector)].filter(node => {
-      if (node.closest('[inert],[aria-hidden="true"]') || getComputedStyle(node).visibility !== 'visible') return false;
-      const rect = node.getBoundingClientRect();
-      return rect.width && rect.height && rect.right > 0 && rect.bottom > 0 &&
-        rect.left < innerWidth && rect.top < innerHeight;
-    });
-    if (layers.length <= 1) return layers[0] ?? null;
-
-    // Paint order, not DOM order, determines which layer gets the pointer.
-    for (const layer of layers.toReversed()) {
-      const rect = layer.getBoundingClientRect();
-      const x = (Math.max(0, rect.left) + Math.min(innerWidth, rect.right)) / 2;
-      const y = (Math.max(0, rect.top) + Math.min(innerHeight, rect.bottom)) / 2;
-      const foreground = document.elementsFromPoint(x, y).find(node => node !== host)?.closest(modalSelector);
-      if (layers.includes(foreground)) return foreground;
-    }
-    return layers.at(-1);
-  }
+  function activeModal() { return anchors.activeModal(host); }
 
   function inLayer(node) {
     if (!modal) return true;

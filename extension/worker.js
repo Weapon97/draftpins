@@ -4,7 +4,7 @@ import { addGroupPages } from './group-management.js';
 import { deleteGroup } from './group-deletion.js';
 import { migrateUngroupedPages, ungroupedCounts } from './group-migration.js';
 import { blankPage, blankRegistry, contentRevision, fileName, observe, pageKey, pageUrl, personalProject, pinColors,
-  setPinColor, sitePattern, snapshotKey, webAddress, workspaceFiles } from './model.js';
+  setPinColor, sitePattern, snapshotKey, webAddress, documentFiles, workspaceFiles } from './model.js';
 import { exportBackup, restoreBackup } from './backup.js';
 import { availability, isPaused, setAvailability } from './availability.js';
 import { agentLink } from './agent-link.js';
@@ -243,6 +243,7 @@ async function dispatch(message, sender) {
     if (mode !== 'tracked' && mode !== 'quick') return mode;
     const files = message.chatLoaded ? [] : ['chat-selection.js'];
     if (!message.loaded && (mode === 'tracked' || message.intent)) files.push(...workspaceFiles);
+    else if (!message.chatLoaded && !message.loaded) files.push(...documentFiles);
     if (files.length) {
       await chrome.scripting.executeScript({
         target: { tabId: sender.tab.id, documentIds: [sender.documentId] }, files

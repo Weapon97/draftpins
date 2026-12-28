@@ -52,7 +52,8 @@ async function main() {
   const manifest = join(root, host + '.json');
   const dir = join(root, host);
   const launcher = join(dir, 'run');
-  const files = ['host.mjs', 'stdio.mjs', 'codex.mjs', 'grok.mjs', 'permissions.mjs', 'temporary.mjs'];
+  const files = ['host.mjs', 'stdio.mjs', 'codex.mjs', 'grok.mjs', 'permissions.mjs', 'temporary.mjs',
+    'page.mjs', 'page-server.mjs', 'page-stdio.mjs'];
   if (remove) {
     const installed = JSON.parse(await readFile(manifest, 'utf8'));
     if (installed.path !== launcher || !installed.allowed_origins?.includes(origin)) {

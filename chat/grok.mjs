@@ -1,5 +1,7 @@
 import { execFile } from 'node:child_process';
 import { readdirSync, unlink, writeFileSync } from 'node:fs';
+import { pageTool, readPage } from './page.mjs';
+import { pageServer } from './page-server.mjs';
 import { cliEnv, instructions, stdioRpc } from './stdio.mjs';
 
 // The browser can opt in, but cannot supply an arbitrary proxy destination.
@@ -65,6 +67,7 @@ export function startGrok(executable, cwd, send, onExit, { temporary } = {}) {
       receive: message => receive(chat, rpc, message),
       onExit(reason) {
         processes.delete(rpc);
+        chat?.page?.close();
         if (chat && chats.get(chat.id) === chat) {
           chats.delete(chat.id);
           clearTimeout(chat.run?.timer);
@@ -103,9 +106,17 @@ export function startGrok(executable, cwd, send, onExit, { temporary } = {}) {
   async function start(chat) {
     const { rpc, permission } = chat;
     await initialize(rpc);
+    if (chats.get(chat.id) !== chat) return;
+    const page = await pageServer(args => {
+      const run = chat.run;
+      return readPage(send, chat.id, run?.prompt && !run.stopping && run.pageToken, args);
+    });
+    if (chats.get(chat.id) !== chat) return page.close();
+    chat.page = page;
     const rules = temporary ? instructions + '\n当前没有关联项目。请根据问题与引用回答，不要搜索其他本地目录。' : instructions;
     const session = await rpc.request('session/new', {
-      cwd, mcpServers: [], _meta: { rules, yoloMode: false, autoMode: permission === 'auto' }
+      cwd, mcpServers: [page.config],
+      _meta: { rules: rules + '\n当前页面工具由 ' + page.config.name + ' 提供。', yoloMode: false, autoMode: permission === 'auto' }
     });
     if (!uuid.test(session.sessionId)) throw new Error('Grok 未返回有效的会话 ID。');
     chat.sessionId = session.sessionId;
@@ -145,6 +156,12 @@ export function startGrok(executable, cwd, send, onExit, { temporary } = {}) {
       }
       const once = params?.options?.find(option => option.kind === 'allow_once');
       const tool = params?.toolCall;
+      // Only this session's built-in page reader is covered by the page switch.
+      if (active && tool?.rawInput?.variant === 'MCPTool' &&
+          tool.rawInput.tool_name === chat.page.config.name + '__' + pageTool.name) {
+        const outcome = run.pageToken && once?.optionId ? { outcome: 'selected', optionId: once.optionId } : { outcome: 'cancelled' };
+        return rpc.write({ id, result: { outcome } });
+      }
       const details = JSON.stringify(tool?.rawInput ?? tool?.content, null, 2);
       if (!active || chat.permission === 'read-only' || !once?.optionId || !tool?.title ||
           !details || details.length > 16000) {
@@ -184,7 +201,7 @@ export function startGrok(executable, cwd, send, onExit, { temporary } = {}) {
       chat.rpc = connect(message.grokProxy === true, chat);
     }
     if (chat.run) return;
-    const run = chat.run = { item: crypto.randomUUID() };
+    const run = chat.run = { item: crypto.randomUUID(), pageToken: message.pageToken };
     try {
       if (chat.permission !== permission) throw new Error('请新建对话以更改 Grok 权限。');
       if (!chat.sessionId) await start(chat);

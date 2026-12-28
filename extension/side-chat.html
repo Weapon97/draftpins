@@ -45,7 +45,7 @@
   <section id="empty" hidden>
     <svg viewBox="0 0 24 24" aria-hidden="true"><path id="spark" d="M10 3c1 7.6 1.5 8.2 8.5 9.5-7 1.2-7.5 1.9-8.5 9.5-1.2-7.6-1.8-8.3-8.5-9.5C8.2 11.2 8.8 10.6 10 3ZM19 1v6m-3-3h6"/></svg>
     <h1 id="intro">想了解什么？</h1>
-    <p>划词后点「询问 Agent」可添加多段引用。发送时，问题和引用会交给所选模型。</p>
+    <p id="page-hint"></p>
     <div id="suggestions" hidden>
       <button id="explain">结合项目解释一下</button>
       <button id="compare">和现有实现有什么区别？</button>
@@ -67,6 +67,11 @@
 <p id="error" role="alert"></p>
 <p id="settings-note" role="status"></p>
 <form id="composer" hidden>
+  <button id="page-context" type="button" aria-pressed="false" hidden>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10ZM13 3v7h7M8 13h8m-8 4h5"/></svg>
+    当前页面
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path class="check" d="m5 12 5 5L20 6"/><path class="add" d="M5 12h14M12 5v14"/></svg>
+  </button>
   <div id="references" aria-label="待发送的引用"></div>
   <textarea id="question" rows="2" maxlength="12000" aria-label="问题" placeholder="输入问题，或在网页上划词…" autocomplete="off"></textarea>
   <p id="permission-note" role="status" hidden></p>
