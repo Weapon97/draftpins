@@ -704,6 +704,36 @@ test('Side Chat 仅 Grok：不沿用失效的 Codex 授权，单 CLI 可直接�
     'Grok 未遵守本轮读取开关');
 });
 
+test('Side Chat Grok：权限拒绝后中断时保留具体原因，手动停止仍单独提示', { skip: !nativeSupported }, async t => {
+  const { page, worker, base, chat, enable, press, extensionView, until } = await workspace(t, { nativeChat: true });
+  await chat.addGrok({ only: true });
+  chat.install(new URL(worker.url()).host);
+  await page.goto(base + '/orders');
+  await enable();
+  await press('问 Agent');
+  const id = await worker.evaluate(async () => (await chrome.tabs.query({ active: true }))[0].id);
+  const url = new URL('side-chat.html?tab=' + id, worker.url()).href;
+  let panel = await extensionView(url);
+  await panel.type('question', '查询项目');
+  await panel.press('#send');
+  const denied = () => panel.evaluate(() => document.querySelector('#progress').hidden &&
+    document.querySelector('.denial')?.textContent);
+  await until(denied, '权限拒绝后未显示原因');
+  assert.match(await denied(), /只读模式.*python3.*额外授权.*新建对话.*请求批准/s);
+  assert.doesNotMatch(await panel.evaluate(() => document.querySelector('#messages').innerText), /已停止生成|private-arg/);
+  await panel.screenshot(new URL('../test-results/side-chat-denial.png', import.meta.url));
+  await panel.press('#minimize');
+  await until(() => !page.frames().some(frame => frame.url() === url), '未收起对话');
+  await press('问 Agent');
+  panel = await extensionView(url);
+  await until(denied, '收起再打开后丢失拒绝原因');
+  await panel.type('question', '等待');
+  await panel.press('#send');
+  await panel.press('#send.stop');
+  await until(() => panel.evaluate(() => document.querySelector('#messages > :last-child').textContent === '已停止生成'),
+    '手动停止不应沿用上次的权限拒绝');
+});
+
 test('Side Chat Grok 代理：恢复模型卡住时可切换，跨页面记住，已开始的对话不中断', { skip: !nativeSupported }, async t => {
   const { browser, page, worker, base, chat, enable, popup, extensionView, until } = await workspace(t, { nativeChat: true });
   await chat.addGrok();
@@ -1122,6 +1152,7 @@ test('Side Chat：原生连接、临时线程、写入审批、并行对话、�
   await panel.click('allow'); // A synthetic event must not grant permission.
   await panel.press('#decline');
   await wait(() => document.querySelector('#messages').innerText.includes('没有写入。'), '拒绝未生效');
+  assert.match(await panel.evaluate(() => document.querySelector('.denial').innerText), /你已拒绝.*create_text_comment/);
   await ask('确认写批注');
   await wait(() => !document.querySelector('#approval').hidden, '授权没有逐次确认');
   await panel.press('#allow');

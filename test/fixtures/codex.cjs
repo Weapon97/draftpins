@@ -128,7 +128,7 @@ lines.on('line', line => {
         const approved = !text.includes('拒绝');
         send({ method: 'item/autoApprovalReview/started', params: { threadId, turnId, action } });
         send({ method: 'item/autoApprovalReview/completed', params: {
-          threadId, turnId, action, review: { status: approved ? 'approved' : 'denied' }
+          threadId, turnId, action, review: approved ? { status: 'approved' } : { status: 'denied', rationale: '未获得写入授权。' }
         } });
         return finish(threadId, turnId, approved ? '已创建批注。' : '没有写入。');
       }

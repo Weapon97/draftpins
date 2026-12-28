@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { readdirSync, unlink, writeFileSync } from 'node:fs';
-import { pageTool, readPage } from './page.mjs';
+import { commandLabel } from './permissions.mjs';
+import { pageDenied, pageTool, readPage } from './page.mjs';
 import { pageServer } from './page-server.mjs';
 import { cliEnv, instructions, stdioRpc } from './stdio.mjs';
 
@@ -50,6 +51,13 @@ function catalog({ availableModels, currentModelId }) {
     };
   });
   return { models, configuredModel: currentModelId, configuredEffort: models.find(item => item.isDefault)?.defaultEffort };
+}
+
+function toolAction(tool) {
+  const raw = tool?.rawInput;
+  if (raw?.command) return commandLabel(raw.command);
+  if (raw?.variant === 'MCPTool' && raw.tool_name) return '调用 ' + raw.tool_name.slice(0, 100);
+  return tool?.title ? '调用工具「' + tool.title.slice(0, 100) + '」' : '调用工具';
 }
 
 // A Grok sandbox is process-scoped. Each conversation has its own agent,
@@ -154,25 +162,32 @@ export function startGrok(executable, cwd, send, onExit, { temporary } = {}) {
       if (method !== 'session/request_permission') {
         return rpc.write({ id, error: { code: -32601, message: 'Unsupported Side Chat request' } });
       }
-      const once = params?.options?.find(option => option.kind === 'allow_once');
-      const tool = params?.toolCall;
-      // Only this session's built-in page reader is covered by the page switch.
-      if (active && tool?.rawInput?.variant === 'MCPTool' &&
-          tool.rawInput.tool_name === chat.page.config.name + '__' + pageTool.name) {
-        const outcome = run.pageToken && once?.optionId ? { outcome: 'selected', optionId: once.optionId } : { outcome: 'cancelled' };
-        return rpc.write({ id, result: { outcome } });
-      }
-      const details = JSON.stringify(tool?.rawInput ?? tool?.content, null, 2);
-      if (!active || chat.permission === 'read-only' || !once?.optionId || !tool?.title ||
-          !details || details.length > 16000) {
+      function deny(text) {
         rpc.write({ id, result: { outcome: { outcome: 'cancelled' } } });
-        if (active) send({ type: 'status', id: chat.id, text: '已拒绝超出权限或无法完整展示的请求' });
-        return;
+        if (active) send({ id: chat.id, type: 'notice', denied: true, text });
       }
+      if (!active) return deny();
+      const once = params.options?.find(option => option.kind === 'allow_once');
+      const tool = params.toolCall;
+      const raw = tool?.rawInput;
+      // Only this session's built-in page reader is covered by the page switch.
+      const page = raw?.variant === 'MCPTool' && raw.tool_name === chat.page.config.name + '__' + pageTool.name;
+      if (page && !run.pageToken) return deny(pageDenied);
+      if (page && once?.optionId) {
+        return rpc.write({ id, result: { outcome: { outcome: 'selected', optionId: once.optionId } } });
+      }
+      const action = page ? '读取当前页面' : toolAction(tool);
+      if (!page && chat.permission === 'read-only') {
+        return deny('只读模式已拒绝：' + action + '（需要额外授权）。\n点「＋」新建对话，选「请求批准」后重试。');
+      }
+      if (!once?.optionId) return deny('已拒绝' + action + '：Grok 没有提供「允许本次」选项。');
+      const details = JSON.stringify(raw ?? tool?.content, null, 2);
+      if (!tool?.title || !details) return deny('已拒绝' + action + '：Grok 提供的操作详情不完整。');
+      if (details.length > 16000) return deny('已拒绝' + action + '：请求过长，无法完整展示供你确认。');
       const requestId = crypto.randomUUID();
       const rejectId = params.options.find(option => option.kind === 'reject_once')?.optionId;
       chat.pending.set(requestId, { id, optionId: once.optionId, rejectId });
-      return send({ type: 'approval', id: chat.id, requestId, tool: tool.title, details });
+      return send({ type: 'approval', id: chat.id, requestId, tool: tool.title, action, details });
     }
     if (!active || method !== 'session/update') return;
     const update = params.update;

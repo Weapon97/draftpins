@@ -14,6 +14,7 @@ export const pageTool = {
   }
 };
 
+export const pageDenied = '本轮未授权读取网页。请开启「当前页面」后重新提问，或划词引用原文。';
 const pending = new Map();
 
 export function pageResult({ id, requestId, data, error }) {

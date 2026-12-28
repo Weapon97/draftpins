@@ -200,6 +200,10 @@ test('Side Chat 权限：核对实际沙箱，只允许当次操作和本轮额�
   assert.deepEqual(await fixture.calls(), []);
   for (const text of ['修改文件', '执行命令', '额外权限']) {
     ask('read-only', text);
+    const denial = await next('notice');
+    assert.equal(denial.denied, true);
+    assert.match(denial.text, /只读模式已拒绝.*请求批准/);
+    assert.ok(denial.text.includes(({ '修改文件': '修改文件', '执行命令': '运行 npm', '额外权限': '网络权限' })[text]));
     assert.equal((await next('text')).text, '操作已拒绝。');
     await next('done');
   }
@@ -220,7 +224,7 @@ test('Side Chat 权限：核对实际沙箱，只允许当次操作和本轮额�
   await next('done');
 
   ask('auto', '拒绝写批注');
-  assert.match((await next('notice')).text, /Codex 未批准/);
+  assert.match((await next('notice')).text, /Codex 未批准.*create_text_comment.*未获得写入授权/s);
   await next('done');
   ask('full', '写批注');
   const mcp = await next('approval');

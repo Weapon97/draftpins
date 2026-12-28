@@ -52,6 +52,13 @@ createInterface({ input: process.stdin }).on('line', line => {
     const text = params.prompt[0].text;
     chunk('internal', 'agent_thought_chunk');
     if (text === '等待') return;
+    if (text === '查询项目') {
+      chunk('我先查一下这个表在项目中的定义和用法。');
+      return send({ id: 'restricted', method: 'session/request_permission', params: {
+        sessionId, toolCall: { title: 'Execute Python', rawInput: { variant: 'Bash', command: 'python3 lookup.py private-arg' } },
+        options: [{ kind: 'allow_once', optionId: 'once' }, { kind: 'reject_once', optionId: 'no' }]
+      } });
+    }
     if (text === '读取当前页面') return send({ id: 'page', method: 'session/request_permission', params: {
       sessionId, toolCall: { title: 'Read', rawInput: { variant: 'MCPTool', tool_name: page.name + '__read_current_page' } },
       options: [{ kind: 'allow_once', optionId: 'once' }]
@@ -63,7 +70,10 @@ createInterface({ input: process.stdin }).on('line', line => {
     } });
     finish(model + ' · ' + effort);
   } else if (method === 'session/cancel') send({ id: prompt, result: { stopReason: 'cancelled' } });
-  else if (id === 'page') {
+  else if (id === 'restricted') {
+    if (result.outcome.optionId === 'once') return finish('已允许');
+    send({ id: prompt, result: { stopReason: 'cancelled' } });
+  } else if (id === 'page') {
     if (result.outcome.optionId !== 'once') return finish('未授权');
     const env = Object.fromEntries(page.env.map(({ name, value }) => [name, value]));
     const child = spawn(page.command, page.args, { env });

@@ -268,17 +268,27 @@ function onHost(tab, event) {
     chat.progress = event.text;
     if (tab.current !== chat.id) return;
   } else if (event.type === 'notice') {
-    chat.messages.push({ role: 'notice', text: event.text });
+    chat.messages.push({ role: event.denied ? 'denial' : 'notice', text: event.text });
     chat.progress = '正在继续回答';
   } else if (event.type === 'approval') {
     chat.approvals.push(event);
   } else if (event.type === 'resolved') {
-    chat.approvals = chat.approvals.filter(item => item.requestId !== event.requestId);
+    const request = chat.approvals.find(item => item.requestId === event.requestId);
+    if (request?.declined) {
+      const tool = request.server ? request.server + ' · ' + request.tool : request.action ?? request.tool;
+      chat.messages.push({ role: 'denial', text: '你已拒绝本次请求：' + tool.slice(0, 120) });
+    }
+    chat.approvals = chat.approvals.filter(item => item !== request);
   } else if (event.type === 'done') {
+    const stopped = chat.status === 'stopping';
     chat.status = 'idle';
     chat.runningPermission = null;
     chat.approvals = [];
-    if (event.status === 'interrupted') chat.messages.push({ role: 'notice', text: '已停止生成' });
+    // Grok may cancel the turn immediately after a denied tool call.
+    if (event.status === 'interrupted' && (stopped || chat.messages.at(-1)?.role !== 'denial')) {
+      const text = stopped ? '已停止生成' : providerFor(tab, chat.provider).name + ' 已中断本次回答';
+      chat.messages.push({ role: 'notice', text });
+    }
     if (event.status === 'failed') chat.messages.push({ role: 'error', text: event.error || '未能完成这次回答。' });
   }
   if (!viewing && !busy(chat)) chat.unread = true;
@@ -446,6 +456,7 @@ function fromPanel(tab, message) {
       command(tab, chat, 'stop');
       chat.status = 'stopping';
     } else if (type === 'decide' && chat.status === 'running' && chat.approvals.length && chat.approvals[0].requestId === message.requestId) {
+      chat.approvals[0].declined = message.allow === false;
       command(tab, chat, 'decide', { requestId: message.requestId, allow: message.allow === true });
     } else return;
   }

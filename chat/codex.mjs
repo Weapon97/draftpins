@@ -1,6 +1,6 @@
-import { pageTool, readPage } from './page.mjs';
+import { pageDenied, pageTool, readPage } from './page.mjs';
 import { instructions, stdioRpc } from './stdio.mjs';
-import { approvalRequest, matchesPermission, permissions } from './permissions.mjs';
+import { approvalRequest, commandLabel, matchesPermission, permissions } from './permissions.mjs';
 
 // A read-only filesystem sandbox does not protect against MCP writes. Apply
 // per-thread overrides, including exceptions in the user's per-tool config.
@@ -223,7 +223,12 @@ export function startCodex(codex, cwd, send, onExit, { temporary = false } = {})
     }
     if (request) rpc.write({ id, result: request.respond(false) });
     else rpc.write({ id, error: { code: -32601, message: 'Unsupported Side Chat request' } });
-    if (chat?.run) send({ id: chat.id, type: 'status', text: '已拒绝超出权限或无法完整展示的请求' });
+    const run = chat?.run;
+    if (!run || run.stopping) return;
+    if (!run.turnId || (params.turnId && params.turnId !== run.turnId)) {
+      return send({ id: chat.id, type: 'status', text: '已拒绝无法匹配到当前回答的请求' });
+    }
+    send({ id: chat.id, type: 'notice', denied: true, text: request?.denial ?? '已拒绝请求：DraftPins 不支持此类 Codex 操作。' });
   }
 
   function receive(message) {
@@ -231,8 +236,9 @@ export function startCodex(codex, cwd, send, onExit, { temporary = false } = {})
     const chat = params.threadId && [...chats.values()].find(item => item.thread === params.threadId);
     if (message.id != null && method === 'item/tool/call' && params.tool === pageTool.name) {
       const run = chat?.run;
-      const token = run?.turnId && run.turnId === params.turnId && !run.stopping && run.pageToken;
-      return void readPage(send, chat?.id, token, params.arguments).then(({ success, text }) => {
+      const current = run?.turnId && run.turnId === params.turnId && !run.stopping;
+      if (current && !run.pageToken) send({ type: 'notice', id: chat.id, denied: true, text: pageDenied });
+      return void readPage(send, chat?.id, current && run.pageToken, params.arguments).then(({ success, text }) => {
         rpc.write({ id: message.id, result: { success, contentItems: [{ type: 'inputText', text }] } });
       });
     }
@@ -270,9 +276,12 @@ export function startCodex(codex, cwd, send, onExit, { temporary = false } = {})
     } else if (method === 'item/autoApprovalReview/completed') {
       const { action, review } = params;
       const label = action.type === 'mcpToolCall' ? action.server + ' · ' + action.toolName :
-        ({ applyPatch: '文件修改', networkAccess: '网络访问', requestPermissions: '额外权限' })[action.type] ?? '命令';
-      const accepted = review.status === 'approved';
-      send({ type: 'notice', id, text: (accepted ? 'Codex 已批准：' : 'Codex 未批准：') + label });
+        ({ applyPatch: '文件修改', networkAccess: '网络访问', requestPermissions: '额外权限' })[action.type] ?? commandLabel(action.command);
+      if (review.status === 'approved') return send({ type: 'notice', id, text: 'Codex 已批准：' + label });
+      if (run.stopping) return;
+      const reason = review.rationale?.trim() ||
+        ({ timedOut: '自动审核超时。', aborted: '自动审核已中止。' })[review.status] || '自动审核未提供具体原因。';
+      send({ type: 'notice', id, denied: true, text: 'Codex 未批准：' + label + '\n' + reason.slice(0, 2000) });
     } else if (method === 'item/agentMessage/delta') {
       send({ type: 'text', id, item: params.itemId, text: params.delta });
     } else if (method === 'item/completed' && item.type === 'agentMessage') {
