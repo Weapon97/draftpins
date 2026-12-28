@@ -299,6 +299,8 @@ npx skills add Weapon97/draftpins
 
 点浮卡右上角的「展开全文」可[宽版阅读](docs/markdown-expanded.png)。红色粗体只强调正文，不改变标记颜色。侧栏、[离线评审单](docs/markdown-report.png)和分享图片也保留排版。还支持三级标题、有序和无序列表、删除线。让 Agent 写同样的批注，见 [MCP 格式参数](mcp/README.md#用-markdown-写批注)。
 
+**保留缩进**：粘贴代码或文本流程图时，在前后各加一行三个反引号（`` ``` ``）。批注和 Agent 回复都会保留块内的换行、空格和符号。
+
 ### 按用途导出批注
 
 在批注列表点「导出评审单」，直接下载当前筛选结果的完整批注。点旁边的[「模板」](docs/report-templates.png)可以先查看排版，再导出离线 HTML。选网址和整组导出也支持这两种方式。

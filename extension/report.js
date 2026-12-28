@@ -1,6 +1,6 @@
 // Both the preview and the offline file use this renderer. No page HTML or scripts are copied.
 globalThis.prototypeNotesReport = (() => {
-  const { blocks, render, readable, style } = globalThis.prototypeNotesMarkdown;
+  const { blocks, render, renderBlocks, readable, style } = globalThis.prototypeNotesMarkdown;
   const { solutionStatus, placement, clock, downloadFile } = globalThis.prototypeNotesSharing;
   const fields = { totals: '汇总统计', quotes: '原文引用', body: '完整正文', photos: '位置截图', replies: '讨论记录', solutions: '解决方案' };
   const templates = {
@@ -61,9 +61,12 @@ globalThis.prototypeNotesReport = (() => {
   function defectBody(entry) {
     // Adjacent labelled lines normally render as a single paragraph. Split only at
     // an explicit result label so each side retains its own Markdown or plain text.
-    const lines = entry.body.split(/\r?\n/);
-    const actual = lines.findIndex(line => /^(?:\*\*)?实际结果(?:\*\*)?[:：]/.test(line));
-    if (actual >= 0 && /^(?:\*\*)?预期结果(?:\*\*)?[:：]/.test(lines[actual + 1])) {
+    const parts = entry.format === 'markdown' ? blocks(entry.body) : [{ tag: 'p', text: entry.body }];
+    for (const [i, block] of parts.entries()) {
+      if (block.tag !== 'p') continue;
+      const lines = block.text.split(/\r?\n/);
+      const actual = lines.findIndex(line => /^(?:\*\*)?实际结果(?:\*\*)?[:：]/.test(line));
+      if (actual < 0 || !/^(?:\*\*)?预期结果(?:\*\*)?[:：]/.test(lines[actual + 1])) continue;
       if (entry.format !== 'markdown') {
         const note = el('div', 'note');
         if (actual) note.append(el('p', '', lines.slice(0, actual).join('\n')));
@@ -73,12 +76,11 @@ globalThis.prototypeNotesReport = (() => {
         if (lines.length > actual + 2) note.append(el('p', '', lines.slice(actual + 2).join('\n')));
         return note;
       }
-      lines.splice(actual + 2, 0, '');
-      lines.splice(actual + 1, 0, '');
-      lines.splice(actual, 0, '');
-      return render({ ...entry, body: lines.join('\n') });
+      const sections = [lines.slice(0, actual).join('\n'), lines[actual], lines[actual + 1], lines.slice(actual + 2).join('\n')];
+      parts.splice(i, 1, ...sections.filter(Boolean).map(text => ({ tag: 'p', text })));
+      break;
     }
-    return render(entry);
+    return entry.format === 'markdown' ? renderBlocks(parts) : render(entry);
   }
 
   function compareResults(note) {

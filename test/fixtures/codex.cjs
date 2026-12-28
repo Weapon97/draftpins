@@ -90,6 +90,13 @@ lines.on('line', line => {
     reply({ turn });
     send({ method: 'turn/started', params: { threadId, turn } });
     const itemId = 'item-' + serial;
+    if (text === '展示迁移流程') {
+      const flow = ['订单系统 V1（旧系统）', 'DTS（采集数据库变更）', 'CKafka（暂存、传递数据）',
+        '迁移服务（清洗、转换数据）', '订单系统 V2（新系统）'].join('\n    ↓\n');
+      const partial = '数据迁移流程：\n\n```text\n' + flow;
+      send({ method: 'item/agentMessage/delta', params: { threadId, turnId, itemId: turnId, delta: partial } });
+      return finish(threadId, turnId, partial + '\n```\n\n**核对**新旧系统的数据。');
+    }
     function requestApproval(kind, data) {
       const id = 'request-' + serial;
       pending.set(id, { threadId, turnId });

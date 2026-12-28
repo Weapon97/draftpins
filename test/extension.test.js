@@ -559,6 +559,31 @@ test('Side Chat 思考级别：模型菜单内选择、恢复默认、切换模�
   await wait(() => document.querySelector('#effort-name').hidden, '未恢复模型默认级别');
 });
 
+test('Side Chat 代码块：迁移流程保留缩进，长行只在块内滚动', { skip: !nativeSupported }, async t => {
+  const { page, worker, base, chat, enable, press, extensionView, until } = await workspace(t, { nativeChat: true });
+  chat.install(new URL(worker.url()).host);
+  await page.goto(base + '/orders');
+  await enable();
+  await press('问 Agent');
+  const id = await worker.evaluate(async () => (await chrome.tabs.query({ active: true }))[0].id);
+  const panel = await extensionView(new URL('side-chat.html?tab=' + id, worker.url()).href);
+  await panel.type('question', '展示迁移流程');
+  await panel.press('#send');
+  await until(() => panel.evaluate(() => !!document.querySelector('.assistant strong')), '未收到完整流程');
+  const flow = await panel.evaluate(() => document.querySelector('.assistant pre > code')?.textContent);
+  assert.equal(flow, '订单系统 V1（旧系统）\n    ↓\nDTS（采集数据库变更）\n    ↓\nCKafka（暂存、传递数据）\n    ↓\n迁移服务（清洗、转换数据）\n    ↓\n订单系统 V2（新系统）');
+  assert.doesNotMatch(await panel.evaluate(() => document.querySelector('.assistant').textContent), /```/);
+  await panel.screenshot(new URL('../test-results/side-chat-code.png', import.meta.url));
+  assert.ok(await panel.evaluate(() => {
+    const pre = document.querySelector('.assistant pre');
+    const code = pre.querySelector('code');
+    if (getComputedStyle(code).whiteSpace !== 'pre') return false;
+    code.append('x'.repeat(100));
+    const scroll = document.querySelector('#scroll');
+    return pre.scrollWidth > pre.clientWidth && scroll.scrollWidth === scroll.clientWidth;
+  }));
+});
+
 test('Side Chat 页面偏好：关闭后按网址恢复真实项目、模型和级别，不恢复权限或对话', { skip: !nativeSupported }, async t => {
   const { browser, page, worker, base, chat, enable, popup, extensionView, until, readStorage } =
     await workspace(t, { nativeChat: true });
@@ -1229,11 +1254,14 @@ test('Markdown 批注：预览、浮卡、方案、备份和离线评审单共�
   await press('保存修改');
   await until(() => ui(function () { return this.querySelector('.thread-card .prose p:last-child strong')?.textContent === '35.00 元'; }), '未沿用 Markdown 格式');
   await press('Markdown 排版', '.thread-card .reply-form button');
-  await page.keyboard.insertText('**口径**尚未确定，保留 <img src=x> 字样。');
+  const example = '账面余额\n    ↓\n**可用余额** <img src=x>';
+  await page.keyboard.insertText('**口径**尚未确定，保留 <img src=x> 字样。\n\n```text\n' + example + '\n```');
   await press('发送', '.thread-card .reply-form button');
   await press('设为解决方案', '.thread-card button');
   await show('已采纳');
   assert.equal(await ui(function () { return this.querySelector('.solutions .prose strong').textContent; }), '口径');
+  assert.equal(await ui(function () { return this.querySelector('.solutions pre code').textContent; }), example);
+  await copyPng('markdown-code', '复制整段对话');
   await press('＋ 添加解决方案', '.thread-card button');
   await press('Markdown 排版', '.resolution-form button');
   await page.keyboard.insertText('1. 保留 `{当前余额}` 变量。\n2. ~~删除变量~~');
@@ -1269,6 +1297,7 @@ test('Markdown 批注：预览、浮卡、方案、备份和离线评审单共�
   assert.equal(await report.locator('article .prose img').count(), 0);
   assert.equal(await report.locator('article section > p.note').innerText(), plain);
   assert.equal(await report.locator('.solutions .prose ol li del').innerText(), '删除变量');
+  assert.equal(await report.locator('.solutions pre code').textContent(), example);
   assert.match(await report.locator('.solutions').innerText(), /<img src=x>/);
   assert.equal(await report.locator('.subject span').first().innerText(), '短信里的「当前余额」取哪个值？');
   await report.locator('article > .prose').screenshot({ path: fileURLToPath(new URL('../test-results/markdown-report.png', import.meta.url)), scale: 'css' });
@@ -1284,7 +1313,7 @@ test('导出模板：切换布局、选项和网址，预览与离线 HTML 保�
   const at = '2026-12-14T08:00:00.000Z';
   const groupId = 'meters';
   const content = [
-    ['关闭开关后，余额为 0 还会停表吗？', '否则余额为 0 直接停表'],
+    ['关闭开关后，余额为 0 还会停表吗？', '否则余额为 0 直接停表', '```text\n实际结果：停表\n预期结果：不停表\n```'],
     ['0 天后 08:00 停表，22:00 触发时怎么办？', 'N=0 为当天'],
     ['22:00 触发的短信次日补发吗？', '默认开、08:00-20:00', '如果发前已充值，是否取消？'],
     ['短信里的「当前余额」取哪个值？', '{当前余额} 取仪表当前余额', '| 余额类型 | 金额 |\n| --- | ---: |\n| 账面当前余额 | 10.00 元 |\n| 待收款预扣金额 | 35.00 元 |\n| **可用余额** | **−25.00 元** |']
@@ -1354,6 +1383,7 @@ test('导出模板：切换布局、选项和网址，预览与离线 HTML 保�
     assert.doesNotMatch(await offline.locator('nav').textContent(), /###|\*\*|---:/);
     assert.equal(await offline.locator('.photo img').count(), ['完整批注', '缺陷报告'].includes(name) ? 2 : 0);
     assert.equal(await offline.locator('.comparison').count(), name === '缺陷报告' ? 1 : 0);
+    if (name === '缺陷报告') assert.equal(await offline.locator('pre code').textContent(), '实际结果：停表\n预期结果：不停表');
     if (name === '完整批注') {
       for (const image of Object.values(attachments)) assert.ok(html.includes(image));
       assert.equal(await offline.locator('.pin-context').count(), 6);

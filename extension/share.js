@@ -212,7 +212,17 @@ globalThis.prototypeNotesImage = async function ({ mode, title, number, color, l
       };
     }
     for (const block of blocks(body)) {
-      if (block.rows) {
+      if (block.tag === 'pre') {
+        const font = '15px ui-monospace, Menlo, Consolas, monospace';
+        const lines = wrap(block.text.replaceAll('\t', '    '), font, inner - 28);
+        box(pad, y, inner, lines.length * 24 + 20, 10, '#f6f6f8');
+        y += 10;
+        for (const line of lines) {
+          text(line, pad + 14, y + 15, font, ink, inner - 28);
+          y += 24;
+        }
+        y += 10;
+      } else if (block.rows) {
         // Split wide tables into column groups rather than squeezing the text.
         for (let start = 0; start < block.align.length; start += 3) {
           const cellWidth = inner / Math.min(3, block.align.length - start);

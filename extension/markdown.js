@@ -20,6 +20,12 @@ globalThis.prototypeNotesMarkdown = (() => {
       value.trim().replaceAll('\\|', '|'));
   }
 
+  function fenceStart(line) {
+    const match = /^( {0,3})(`{3,}|~{3,})(.*)$/.exec(line);
+    if (!match || (match[2][0] === '`' && match[3].includes('`'))) return;
+    return { marker: match[2], indent: match[1].length };
+  }
+
   function tableAt(lines, i) {
     if (!lines[i].includes('|') || !lines[i + 1]?.includes('-')) return;
     const header = cells(lines[i]);
@@ -27,6 +33,7 @@ globalThis.prototypeNotesMarkdown = (() => {
     if (rule.length !== header.length || !rule.every(value => /^:?-+:?$/.test(value))) return;
     const rows = [header];
     for (let j = i + 2; j < lines.length; j++) {
+      if (fenceStart(lines[j])) break;
       const row = cells(lines[j]);
       if (row.length !== header.length) break;
       rows.push(row);
@@ -46,6 +53,20 @@ globalThis.prototypeNotesMarkdown = (() => {
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i].trim();
       if (!line) continue;
+      const fence = fenceStart(lines[i]);
+      if (fence) {
+        // Render partial replies as code even before the closing line arrives.
+        const content = [];
+        while (++i < lines.length) {
+          const end = /^ {0,3}(`+|~+)[ \t]*$/.exec(lines[i]);
+          if (end?.[1].startsWith(fence.marker)) break;
+          let offset = 0;
+          while (offset < fence.indent && lines[i][offset] === ' ') offset++;
+          content.push(lines[i].slice(offset));
+        }
+        result.push({ tag: 'pre', text: content.join('\n') });
+        continue;
+      }
       const table = tableAt(lines, i);
       if (table) {
         result.push(table);
@@ -75,6 +96,7 @@ globalThis.prototypeNotesMarkdown = (() => {
   function readable(item) {
     if (item.format !== 'markdown') return item.body;
     return blocks(item.body).map(block => {
+      if (block.tag === 'pre') return block.text;
       if (block.rows) return block.rows.map(row => row.map(plain).join(' ')).join('\n');
       if (block.items) return block.items.map(plain).join('\n');
       return plain(block.text);
@@ -107,9 +129,13 @@ globalThis.prototypeNotesMarkdown = (() => {
       p.textContent = item.body;
       return p;
     }
+    return renderBlocks(blocks(item.body));
+  }
+
+  function renderBlocks(parsed) {
     const root = document.createElement('div');
     root.className = 'note prose';
-    for (const block of blocks(item.body)) {
+    for (const block of parsed) {
       const node = document.createElement(block.tag);
       if (block.rows) {
         const head = node.createTHead(), body = node.createTBody();
@@ -127,7 +153,11 @@ globalThis.prototypeNotesMarkdown = (() => {
         scroller.append(node);
         root.append(scroller);
       } else {
-        if (block.items) {
+        if (block.tag === 'pre') {
+          const code = document.createElement('code');
+          code.textContent = block.text;
+          node.append(code);
+        } else if (block.items) {
           if (block.tag === 'ol') node.start = block.start;
           for (const value of block.items) {
             const li = document.createElement('li');
@@ -144,14 +174,18 @@ globalThis.prototypeNotesMarkdown = (() => {
   const style = `
 .note{line-height:1.68;overflow-wrap:anywhere;white-space:pre-wrap}
 .note.prose{white-space:normal;min-width:0;color:#282829;font-weight:400}
-.prose>:is(p,h2,h3,h4,blockquote,ol,ul,.table-wrap){margin:0}
-.prose>:is(p,h2,h3,h4,blockquote,ol,ul,.table-wrap)+*{margin-top:.78em}
+.prose>:is(p,pre,h2,h3,h4,blockquote,ol,ul,.table-wrap){margin:0}
+.prose>:is(p,pre,h2,h3,h4,blockquote,ol,ul,.table-wrap)+*{margin-top:.78em}
 .prose :is(p,blockquote){white-space:pre-wrap}
 .prose :is(h2,h3,h4){color:#202124;font-size:1.15em;line-height:1.45;font-weight:650;break-after:avoid}
 .prose h2{font-size:1.25em}
 .prose h4{font-size:1.08em}
 .note.prose strong,.pin-context strong{color:#dc0032;font-size:inherit;font-weight:650}
-.prose code{color:#137327;background:#f6f6f6;border:1px solid #e0e0e1;border-radius:5px;font: .9em ui-monospace,monospace;padding:1px 4px}
+.prose :not(pre)>code{color:#137327;background:#f6f6f6;border:1px solid #e0e0e1;border-radius:5px;font: .9em ui-monospace,monospace;padding:1px 4px}
+.prose pre{padding:.85em 1em;overflow-x:auto;white-space:pre;tab-size:4;background:#f6f6f8;
+  border:1px solid #e9e9ee;border-radius:10px;font:.94em/1.65 ui-monospace,Menlo,Consolas,monospace}
+.prose pre>code{font:inherit}
+@media print{.prose pre{white-space:pre-wrap;overflow:visible}}
 .prose :is(ol,ul){padding-left:1.55em}
 .prose ul{list-style:disc}
 .prose ol{list-style:decimal}
@@ -168,5 +202,5 @@ globalThis.prototypeNotesMarkdown = (() => {
 .prose table .center{text-align:center}
 .prose tr{break-inside:avoid}
 `;
-  return { blocks, inline, readable, appendInline, render, style };
+  return { blocks, inline, readable, appendInline, render, renderBlocks, style };
 })();

@@ -4,6 +4,26 @@ import { messageContent, readable } from '../extension/message-images.js';
 
 const { blocks } = globalThis.prototypeNotesMarkdown;
 
+test('围栏代码块保留缩进、空行和字面内容，不把代码当作正文或表格', () => {
+  const code = '订单系统 V1（旧系统）\n    ↓\nDTS（采集数据库变更）\n\n# 标题\n- **原样**\nA | B\n-- | --\n`x` <img src=x>';
+  const body = ['**流程**', '```text', code, '```', '1. 核对结果'].join('\n').replaceAll('\n', '\r\n');
+  assert.deepEqual(blocks(body), [
+    { tag: 'p', text: '**流程**' }, { tag: 'pre', text: code }, { tag: 'ol', items: ['核对结果'], start: 1 }
+  ]);
+  assert.equal(readable({ body, format: 'markdown' }), '流程\n' + code + '\n核对结果');
+  assert.equal(readable({ body }), body);
+});
+
+test('流式回答未闭合时先显示代码，闭合标记要同类且不短于开头', () => {
+  const partial = '  ````js\n  const n = 1;\n    ```\n  ~~~';
+  const pre = { tag: 'pre', text: 'const n = 1;\n  ```\n~~~' };
+  assert.deepEqual(blocks(partial), [pre]);
+  assert.deepEqual(blocks(partial + '\n `````  \n~~~\n> 示例\n~~~\n后文'), [
+    pre, { tag: 'pre', text: '> 示例' }, { tag: 'p', text: '后文' }
+  ]);
+  assert.equal(blocks('```行内```')[0].tag, 'p');
+});
+
 test('旧正文逐字保留；仅变更格式不丢原文和附图', async () => {
   const body = '# 余额 **10 元** | 预扣 35 元';
   const plain = { body, imageIds: ['original'] };

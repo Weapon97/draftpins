@@ -109,7 +109,7 @@ const comment = { ...page, number: z.number().int().positive().describe('页面�
 const offset = z.number().int().nonnegative().optional().describe('从上一次返回的 nextOffset 继续');
 const write = {
   version: z.number().int().positive().describe('读取到的页面版本号，版本变化时需重新确认'),
-  format: z.enum(['plain', 'markdown']).optional().describe('新消息默认纯文本，编辑时省略则沿用原格式。Markdown 支持标题、加粗、删除线、列表、引用、表格和行内代码。'),
+  format: z.enum(['plain', 'markdown']).optional().describe('新消息默认纯文本，编辑时省略则沿用原格式。Markdown 支持标题、加粗、删除线、列表、引用、表格、行内代码和多行代码块。'),
   body: z.string().trim().max(10000).optional().describe('可只发图片。编辑时省略正文则保留原文'),
   images: z.array(z.string().max(4 * Math.ceil(5 * 1024 * 1024 / 3) + 23)).min(1).max(9).optional()
     .describe('追加图片，格式为 data:image/png;base64,…（也支持 jpeg、webp）。每张原图最多 5 MB，每条消息共 9 张')
