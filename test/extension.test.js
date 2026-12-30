@@ -401,6 +401,89 @@ test('Side Chat 浮窗：快捷入口不挤压页面，收起重开保留草稿�
   await closed();
 });
 
+test('Side Chat 浮窗：拖动标题、从边角调整大小、放大还原并保留草稿', { skip: !nativeSupported }, async t => {
+  const { page, worker, base, chat, enable, press, extensionView, until, ui, popup } = await workspace(t, { nativeChat: true });
+  chat.install(new URL(worker.url()).host);
+  await page.goto(base + '/orders');
+  await enable();
+  const id = await worker.evaluate(async () => (await chrome.tabs.query({ active: true }))[0].id);
+  const url = new URL('side-chat.html?tab=' + id, worker.url()).href;
+  let panel;
+  async function open(selector) {
+    await press('问 Agent', selector);
+    panel = await extensionView(url);
+    await until(() => panel.evaluate(() => document.querySelectorAll('.resize').length === 8), '未加载浮窗控件');
+    await ui(async function () {
+      await Promise.all(this.querySelector('.chat-window').getAnimations().map(animation => animation.finished));
+    });
+  }
+  const box = () => ui(function () {
+    const { x, y, width, height } = this.querySelector('.chat-window').getBoundingClientRect();
+    return { x, y, width, height };
+  });
+  async function drag(selector, dx, dy) {
+    const { x, y } = await box();
+    const [cx, cy] = await panel.evaluate(selector => {
+      const rect = document.querySelector(selector).getBoundingClientRect();
+      return [rect.left + rect.width / 2, rect.top + rect.height / 2];
+    }, selector);
+    await page.mouse.move(x + 1 + cx, y + 1 + cy);
+    await page.mouse.down();
+    await page.mouse.move(x + 1 + cx + dx, y + 1 + cy + dy, { steps: 6 });
+    await page.mouse.up();
+  }
+  await open();
+  await panel.type('question', '保留这段草稿');
+  const initial = await box();
+  await drag('#title', -290, -60);
+  const moved = await box();
+  assert.deepEqual(moved, { ...initial, x: initial.x - 290, y: initial.y - 60 });
+  assert.ok(!await panel.evaluate(() => document.querySelector('#menu').matches(':popover-open')));
+  await panel.press('#switch');
+  assert.ok(await panel.evaluate(() => document.querySelector('#menu').matches(':popover-open')));
+  await panel.press('#switch');
+  await drag('[data-edge=nw]', -70, -50);
+  await drag('[data-edge=se]', 110, -80);
+  const adjusted = await box();
+  assert.deepEqual(adjusted, { x: moved.x - 70, y: moved.y - 50, width: moved.width + 180, height: moved.height - 30 });
+  await panel.press('#maximize');
+  await until(async () => (await box()).width > 1000, '未放大浮窗');
+  assert.equal(await panel.evaluate(() => document.querySelector('#maximize').title), '还原窗口');
+  await panel.screenshot(new URL('../test-results/side-chat-expanded.png', import.meta.url));
+  await panel.press('#maximize');
+  await until(async () => (await box()).width === adjusted.width, '未还原浮窗');
+  assert.deepEqual(await box(), adjusted);
+  await panel.press('#minimize');
+  await until(() => !page.frames().some(f => f.url() === url), '未收起浮窗');
+  await open();
+  assert.deepEqual(await box(), adjusted);
+  assert.equal(await panel.evaluate(() => document.querySelector('#question').value), '保留这段草稿');
+  await page.setViewportSize({ width: 375, height: 480 });
+  await until(async () => (await box()).width < 375, '窄屏浮窗超出窗口');
+  const small = await box();
+  assert.ok(small.x >= 0 && small.y >= 0 && small.x + small.width <= 375 && small.y + small.height <= 480);
+  await page.setViewportSize({ width: 1120, height: 840 });
+  await until(async () => (await box()).width === adjusted.width, '屏幕变宽后未恢复大小');
+  await panel.press('#minimize');
+  await (await popup()).click('track');
+  await open('.launcher button');
+  const tracked = await box();
+  await drag('#move', 60, 75);
+  assert.deepEqual(await box(), { ...tracked, x: tracked.x + 60, y: tracked.y + 75 });
+  await drag('[data-edge=e]', -350, 0);
+  assert.equal((await box()).width, 320, '右边缘缩小到最小宽度时应停止');
+  await drag('[data-edge=s]', 0, -320);
+  const compact = await box();
+  assert.equal(compact.height, 360);
+  await panel.screenshot(new URL('../test-results/side-chat-compact.png', import.meta.url));
+  const handle = page.frames().find(frame => frame.url() === url).locator('#move');
+  await handle.dblclick();
+  await until(async () => (await box()).width > 1000, '双击未放大');
+  await handle.dblclick();
+  await until(async () => (await box()).width === compact.width, '双击未还原');
+  assert.deepEqual(await box(), compact);
+});
+
 test('Side Chat：划词打开标签页专属浮窗，跨段引用、切换对话、收起后恢复草稿', async t => {
   const { page, worker, base, site, enable, quickEntry, ui, press, show, until, extensionView, popup, readStorage } = await workspace(t);
   site.requirements = '<!doctype html><html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="frame-src \'none\'">' +

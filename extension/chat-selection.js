@@ -5,8 +5,7 @@
   if (entry.hideSelection) return;
   const sheet = new CSSStyleSheet();
   sheet.replaceSync(`
-    .chat-window{position:fixed;z-index:10;right:16px;margin:0;padding:0;
-      width:min(400px,100vw - 32px);height:612px;
+    .chat-window{position:fixed;z-index:10;margin:0;padding:0;
       background:white;border:1px solid #dfdce4;border-radius:20px;box-sizing:border-box;
       box-shadow:0 16px 56px #201c1926,0 3px 12px #201c1914;pointer-events:auto;color-scheme:light}
     @media(prefers-reduced-motion:no-preference){
@@ -42,26 +41,96 @@
   }
   entry.hideSelection = hide;
 
-  let panel;
-  entry.placeChat = () => {
-    if (!panel) return;
-    const { frame, trigger } = panel;
+  // Keep the user's preferred rectangle when the frame is minimized or
+  // the viewport shrinks. Until the first drag, follow the launcher.
+  let panel, preferred, maximized = false;
+  const margin = 12, minWidth = 320, minHeight = 360;
+  const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+
+  function defaultBox(trigger) {
     const bar = trigger.parentElement;
     const rect = bar.getBoundingClientRect();
     const above = rect.top >= innerHeight - rect.bottom;
     const gap = Math.round(12 + (above ? innerHeight - rect.top : rect.bottom));
-    frame.style.bottom = above ? gap + 'px' : 'auto';
-    frame.style.top = above ? 'auto' : gap + 'px';
-    frame.style.maxHeight = 'calc(100dvh - ' + (gap + 16) + 'px)';
-    if (bar.classList.contains('quick-tools')) {
-      const right = Math.min(innerWidth - frame.offsetWidth - 16, innerWidth - rect.right);
-      frame.style.right = Math.max(16, Math.round(right)) + 'px';
-    }
+    const width = clamp(innerWidth - 32, minWidth, 400);
+    const height = Math.min(612, Math.max(minHeight, innerHeight - gap - 16));
+    const right = bar.classList.contains('quick-tools') ? Math.round(rect.right) : innerWidth - 16;
+    return {
+      left: clamp(right - width, 16, innerWidth - width - 16),
+      top: above ? innerHeight - gap - height : gap, width, height
+    };
+  }
+
+  function place(box) {
+    const width = Math.min(box.width, Math.max(1, innerWidth - margin * 2));
+    const height = Math.min(box.height, Math.max(1, innerHeight - margin * 2));
+    const left = clamp(box.left, margin, innerWidth - width - margin);
+    const top = clamp(box.top, margin, innerHeight - height - margin);
+    panel.box = { left, top, width, height };
+    Object.assign(panel.frame.style, {
+      left: left + 'px', top: top + 'px', width: width + 'px', height: height + 'px'
+    });
+    return panel.box;
+  }
+
+  entry.placeChat = () => {
+    if (!panel) return;
+    place(maximized ? { left: margin, top: margin, width: innerWidth, height: innerHeight } :
+      preferred ?? defaultBox(panel.trigger));
   };
+
+  function adjustWindow(event) {
+    if (event.type === 'maximize') {
+      panel.drag = null;
+      maximized = event.maximized;
+      return entry.placeChat();
+    }
+    if (maximized) return;
+    if (event.type === 'pointerdown') {
+      panel.drag = { ...event, box: panel.box };
+      return;
+    }
+    const start = panel.drag;
+    if (!start || start.pointerId !== event.pointerId) return;
+    if (event.type !== 'pointermove' || !(event.buttons & 1)) {
+      panel.drag = null;
+      return;
+    }
+    const dx = Math.round(event.screenX - start.screenX), dy = Math.round(event.screenY - start.screenY);
+    if (!start.moved && Math.hypot(dx, dy) < 4) return;
+    start.moved = true;
+    const { edge } = start;
+    let { left, top, width, height } = start.box;
+    const right = left + width, bottom = top + height;
+    if (!edge) {
+      left += dx;
+      top += dy;
+    } else {
+      if (edge.includes('w')) {
+        left = clamp(left + dx, margin, right - minWidth);
+        width = right - left;
+      }
+      if (edge.includes('n')) {
+        top = clamp(top + dy, margin, bottom - minHeight);
+        height = bottom - top;
+      }
+      if (edge.includes('e')) width = clamp(width + dx, minWidth, innerWidth - left - margin);
+      if (edge.includes('s')) height = clamp(height + dy, minHeight, innerHeight - top - margin);
+    }
+    preferred = place({ left, top, width, height });
+  }
+  // Chromium can route fast drags outside the extension iframe to the
+  // top document despite pointer capture. Both use the same screen origin.
+  for (const type of ['pointermove', 'pointerup', 'pointercancel']) {
+    window.addEventListener(type, event => {
+      if (panel?.drag && event.isTrusted) adjustWindow(event);
+    }, true);
+  }
   window.addEventListener('resize', entry.placeChat);
 
   entry.closeChat = () => {
     if (!panel) return;
+    panel.port?.close();
     panel.frame.remove();
     panel.trigger.setAttribute('aria-expanded', 'false');
     panel = null;
@@ -105,7 +174,16 @@
     frame.referrerPolicy = 'no-referrer';
     frame.src = chrome.runtime.getURL('side-chat.html?tab=' + tabId);
     frame.addEventListener('load', () => {
-      if (panel?.frame === frame) frame.contentWindow.postMessage({ key }, chrome.runtime.getURL(''));
+      if (panel?.frame !== frame) return;
+      // Send only geometry over this private channel, not through the page
+      // or the service worker on every pointer movement.
+      const { port1, port2 } = new MessageChannel();
+      panel.port?.close();
+      panel.port = port1;
+      port1.onmessage = event => {
+        if (panel?.port === port1) adjustWindow(event.data);
+      };
+      frame.contentWindow.postMessage({ key, maximized }, chrome.runtime.getURL(''), [port2]);
     });
     panel = { frame, key, trigger };
     trigger.setAttribute('aria-expanded', 'true');

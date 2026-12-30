@@ -606,6 +606,72 @@ document.addEventListener('visibilitychange', () => post('visible', { visible: !
 chrome.storage.session.onChanged.addListener(changes => {
   if (!port && chat && changes[key]?.newValue) attach();
 });
+
+function windowControls(channel, maximized) {
+  const header = document.querySelector('header');
+  const maximize = $('maximize');
+  function reflect() {
+    document.body.classList.toggle('maximized', maximized);
+    maximize.title = maximized ? '还原窗口' : '放大窗口';
+    maximize.setAttribute('aria-label', maximize.title);
+  }
+  reflect();
+  window.addEventListener('resize', () => {
+    if (chat) composer();
+  });
+  function toggle() {
+    maximized = !maximized;
+    reflect();
+    channel.postMessage({ type: 'maximize', maximized });
+  }
+  maximize.addEventListener('click', toggle);
+  header.addEventListener('dblclick', event => {
+    if (!event.target.closest('button')) toggle();
+  });
+
+  let drag, moved;
+  // The title is also the conversation picker. Suppress its native popover
+  // click after a drag, but preserve ordinary clicks and keyboard activation.
+  function forward({ type, screenX, screenY, pointerId, buttons }) {
+    channel.postMessage({ type, screenX, screenY, pointerId, buttons, edge: drag.edge });
+  }
+  function start(event) {
+    if (!event.isTrusted || !event.isPrimary || event.button !== 0) return;
+    moved = false;
+    const button = event.target.closest('button');
+    if (maximized || (button && button !== $('switch'))) return;
+    const handle = button ?? event.currentTarget;
+    const { screenX, screenY, pointerId } = event;
+    drag = { screenX, screenY, pointerId, edge: handle.dataset.edge };
+    handle.setPointerCapture(pointerId);
+    forward(event);
+  }
+  header.addEventListener('pointerdown', start);
+  for (const type of ['pointermove', 'pointerup', 'pointercancel']) {
+    document.addEventListener(type, event => {
+      if (!drag || event.pointerId !== drag.pointerId || !event.isTrusted) return;
+      forward(event);
+      if (type !== 'pointermove' || !(event.buttons & 1)) {
+        drag = null;
+        header.classList.remove('moving');
+      } else if (!moved && Math.hypot(event.screenX - drag.screenX, event.screenY - drag.screenY) >= 4) {
+        moved = true;
+        if (!drag.edge) header.classList.add('moving');
+      }
+    });
+  }
+  $('switch').addEventListener('click', event => {
+    if (moved && event.detail) event.preventDefault();
+  });
+  for (const edge of ['n', 's', 'w', 'e', 'nw', 'ne', 'sw', 'se']) {
+    const handle = element('div', 'resize');
+    handle.dataset.edge = edge;
+    handle.style.cursor = edge + '-resize';
+    handle.addEventListener('pointerdown', start);
+    document.body.append(handle);
+  }
+}
+
 if (window === parent) {
   $('error').textContent = '请从网页上的「问 Agent」打开对话。';
 } else {
@@ -613,5 +679,6 @@ if (window === parent) {
     if (frameKey || event.source !== parent || typeof event.data?.key !== 'string' || !event.data.key) return;
     frameKey = event.data.key;
     attach();
+    if (event.ports[0]) windowControls(event.ports[0], event.data.maximized);
   });
 }
