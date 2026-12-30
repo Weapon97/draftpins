@@ -230,3 +230,58 @@ dialog::backdrop { background: #1c19232b; }
   #empty > svg { display: none; }
   #empty p { margin-top: 4px; }
 }
+
+/* The timeline sits outside the message scroller, beside its scrollbar. */
+#thread { position: relative; container-type: size; display: flex; flex: 1; min-height: 0; }
+#scroll { min-width: 0; }
+#thread:has(#history:not([hidden])) #scroll { padding-right: max(36px, var(--gutter)); }
+#history {
+  position: absolute; inset: 6px 10px 6px auto; width: 30px;
+  display: flex; flex-direction: column; justify-content: center; align-items: center;
+  color: var(--muted); font: 11px/1.4 system-ui, sans-serif; font-variant-numeric: tabular-nums;
+}
+#history > span { flex: none; height: 16px; }
+@container (max-height: 145px) {
+  #history > span { display: none; }
+}
+@container (max-height: 62px) {
+  #turn-marks { display: none; }
+}
+#find-turn, #close-search { flex: none; width: 28px; height: 28px; }
+#find-turn svg, #close-search svg { width: 16px; height: 16px; }
+#find-turn[aria-expanded=true] { color: var(--purple); background: #f2edfb; }
+#turn-marks, #turn-list { position: relative; overflow: auto; overscroll-behavior: contain; scrollbar-width: none; }
+#turn-marks {
+  width: 100%; max-height: 304px;
+  mask-image: linear-gradient(to bottom, var(--before, black), black 16%, black 84%, var(--after, black));
+}
+#history:has(#turns-before:not(:empty)) #turn-marks { --before: #0007; }
+#history:has(#turns-after:not(:empty)) #turn-marks { --after: #0007; }
+#turn-marks button { display: flex; width: 100%; height: 16px; outline-offset: -2px; }
+#turn-marks button:hover { background: none; }
+#turn-marks button::before { content: ''; width: 13px; height: 2px; border-radius: 2px; background: #b8b8be; }
+#turn-marks button[aria-current]::before { background: #35353b; width: 21px; }
+#turn-marks button:is(.preview,:hover)::before { background: var(--purple); width: 23px; }
+#turn-popup {
+  position: absolute; right: 100%; top: max(105px, 50%); transform: translateY(-50%);
+  width: min(380px, 100vw - 54px); max-height: min(380px, max(210px, 100% - 8px));
+  display: flex; flex-direction: column; padding: 6px; border: 1px solid var(--line); border-radius: 15px;
+  color: var(--muted); background: white; box-shadow: 0 8px 32px #2216381a, 0 2px 6px #22163809;
+}
+#turn-filter { display: flex; align-items: center; gap: 5px; border-bottom: 1px solid var(--line); padding: 2px 2px 6px 8px; margin-bottom: 4px; }
+#turn-filter span { white-space: nowrap; }
+#turn-query { flex: 1; min-width: 0; border: 0; outline: none; padding: 4px 0; font: 14px/1.5 system-ui, sans-serif; color: #242425; }
+#turn-list { font-size: 13px; }
+#turn-list:not(:has(button)) { padding: 18px 4px; text-align: center; }
+#turn-list button { display: block; width: 100%; padding: 7px 10px; text-align: left; outline-offset: -2px; }
+#turn-list button:hover { color: var(--purple); }
+#turn-list span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#turn-list .selected { color: #242425; background: var(--soft); }
+#turn-list .selected span { font-size: 14px; font-weight: 630; }
+#turn-list small { margin-top: 4px; font-size: 12.5px; line-height: 1.5; color: var(--muted); }
+#turn-list small, #turn-list .selected span {
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  white-space: normal; overflow: hidden; overflow-wrap: anywhere;
+}
+::highlight(turn-hit) { color: #402072; background: #e6d9ff; }
+#turn-list mark { color: #502b89; background: #ece3ff; border-radius: 3px; }

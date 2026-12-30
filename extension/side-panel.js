@@ -1,9 +1,11 @@
+import { conversationHistory } from './side-history.js';
 import { appendText, draftKey } from './side-chat.js';
 
 const $ = id => document.getElementById(id);
 const input = $('question');
 const log = $('messages');
 const scroll = $('scroll');
+const historyNav = conversationHistory(log, scroll);
 const models = $('models');
 const permissions = $('permissions');
 const modes = new Map([...permissions.querySelectorAll('button')].map(option => [option.dataset.mode, option]));
@@ -94,6 +96,7 @@ function stream(event) {
       log.lastChild.querySelector('.note').replaceWith(markdown.render({ format: 'markdown', body: last.text }));
     }
     if (follow) scroll.scrollTop = scroll.scrollHeight;
+    historyNav.replyChanged();
   });
 }
 
@@ -475,6 +478,7 @@ function render(state) {
     chat.project === -1 ? '有哪些需要确认的地方？' : '和现有实现有什么区别？';
   if (changed || sent || chat.messages.length !== log.childElementCount || (wasRunning && !running())) {
     log.replaceChildren(...chat.messages.map(renderMessage));
+    historyNav.refresh(changed || sent);
   }
   $('progress').hidden = !running() || !!chat.approvals.length;
   $('progress').textContent = chat.status === 'stopping' ? '正在停止…' : chat.progress;

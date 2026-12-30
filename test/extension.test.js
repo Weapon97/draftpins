@@ -484,6 +484,85 @@ test('Side Chat 浮窗：拖动标题、从边角调整大小、放大还原并�
   assert.deepEqual(await box(), compact);
 });
 
+test('Side Chat 对话导航：悬停预览、定位问题、搜索回答，切换对话清空索引', { skip: !nativeSupported }, async t => {
+  const { page, worker, base, chat, enable, press, until, extensionView } = await workspace(t, { nativeChat: true });
+  chat.install(new URL(worker.url()).host);
+  await page.goto(base + '/orders');
+  await enable();
+  await press('问 Agent');
+  const id = await worker.evaluate(async () => (await chrome.tabs.query({ active: true }))[0].id);
+  const url = new URL('side-chat.html?tab=' + id, worker.url()).href;
+  const panel = await extensionView(url);
+  const frame = page.frames().find(f => f.url() === url);
+  const wait = (check, reason) => until(() => panel.evaluate(check), reason);
+  await selectText(page, 'h1');
+  await press('询问 Agent');
+  await wait(() => !!document.querySelector('#references .excerpt'), '没有添加引用');
+  const questions = ['退款由谁审核？', '已入账订单还能退款吗？', '需要同步哪些状态？', '展示迁移流程',
+    '如何避免重复扣款？', '按订单还是按支付单对账？', '哪些订单需要人工复核？', '给我一个验收清单',
+    '列出退款失败的情形', '原路退款有时限吗？', '余额不足时怎么处理？', '能分批退款吗？', '如何处理并发？',
+    '梳理一下流程', '怎样核对金额？', '跨月退款怎么记账？', '谁可以撤销申请？', '校验规则有哪些？',
+    '待办会通知谁？', '多币种怎么处理？', '总结一下', '还有哪些风险？'];
+  for (const [i, text] of questions.entries()) {
+    await panel.type('question', text);
+    await panel.press('#send');
+    await until(() => panel.evaluate(n => document.querySelectorAll('.assistant').length === n &&
+      document.querySelector('#progress').hidden, i + 1), '未完成问答');
+  }
+  await panel.type('question', '未发送的问题');
+  await wait(() => !!document.querySelector('#turn-marks button:last-child[aria-current]'), '未跟随到最新一轮');
+  assert.equal(await frame.locator('#turn-marks button').count(), questions.length);
+  await panel.screenshot(new URL('../test-results/side-chat-timeline.png', import.meta.url));
+  await wait(() => Number(document.querySelector('#turns-before').textContent) > 0, '长对话未显示前面的提问数');
+  await panel.evaluate(() => { document.querySelector('#turn-marks').scrollTop = 16; });
+  await wait(() => Number(document.querySelector('#turns-after').textContent) > 0, '未显示后面的提问数');
+  const mark = frame.locator('#turn-marks button').nth(3);
+  await mark.hover();
+  await wait(() => !document.querySelector('#turn-popup').hidden, '悬停时没有显示预览');
+  const preview = frame.locator('#turn-list .selected');
+  assert.match(await preview.innerText(), /展示迁移流程.*DTS/s);
+  await panel.screenshot(new URL('../test-results/side-chat-history.png', import.meta.url));
+  await preview.click();
+  await wait(() => document.querySelector('#turn-marks button:nth-child(4)').hasAttribute('aria-current'), '未定位到第四轮');
+  assert.ok(await panel.evaluate(() => document.querySelector('#turn-popup').hidden));
+  await panel.press('#find-turn');
+  await panel.type('turn-query', 'ckAFka');
+  assert.equal(await frame.locator('#turn-list button').count(), 1);
+  assert.equal(await frame.locator('#turn-list mark').innerText(), 'CKafka');
+  await panel.screenshot(new URL('../test-results/side-chat-find.png', import.meta.url));
+  await page.keyboard.press('Enter');
+  await wait(() => document.querySelector('#turn-popup').hidden, '选择搜索结果后未关闭');
+  assert.ok(await panel.evaluate(() => {
+    const box = document.querySelector('.assistant pre').getBoundingClientRect();
+    const scroll = document.querySelector('#scroll').getBoundingClientRect();
+    const [range] = CSS.highlights.get('turn-hit');
+    return range.toString() === 'CKafka' && box.top >= scroll.top && box.top < scroll.top + 25;
+  }));
+  await panel.press('#find-turn');
+  await panel.type('turn-query', '订单原型');
+  assert.match(await preview.innerText(), /引用：订单原型/);
+  await page.keyboard.press('Enter');
+  assert.ok(await panel.evaluate(() => document.querySelector('.user details[open] .excerpt') &&
+    [...CSS.highlights.get('turn-hit')][0].toString() === '订单原型'));
+  await panel.press('#find-turn');
+  await panel.type('turn-query', '无关的词');
+  assert.match(await frame.locator('#turn-list').innerText(), /没有找到/);
+  await panel.type('turn-query', '需要');
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await preview.getAttribute('data-turn'), '6');
+  await page.keyboard.press('Escape');
+  assert.ok(await panel.evaluate(() => document.querySelector('#turn-popup').hidden &&
+    document.querySelector('#question').value === '未发送的问题'));
+  await page.setViewportSize({ width: 375, height: 465 });
+  await frame.locator('#turn-marks button').last().click();
+  await wait(() => !!document.querySelector('#turn-marks button:last-child[aria-current]'), '点击刻度未跳转');
+  await panel.press('#find-turn');
+  await panel.type('turn-query', '人工复核');
+  await panel.screenshot(new URL('../test-results/side-chat-history-small.png', import.meta.url));
+  await panel.press('#new');
+  await wait(() => document.querySelector('#history').hidden && !document.querySelector('#turn-marks button'), '新对话残留旧导航');
+});
+
 test('Side Chat：划词打开标签页专属浮窗，跨段引用、切换对话、收起后恢复草稿', async t => {
   const { page, worker, base, site, enable, quickEntry, ui, press, show, until, extensionView, popup, readStorage } = await workspace(t);
   site.requirements = '<!doctype html><html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="frame-src \'none\'">' +

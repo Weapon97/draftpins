@@ -29,7 +29,8 @@
   <div id="choices"></div>
   <button id="new-choice">＋ 新建对话</button>
 </div>
-<main id="scroll">
+<main id="thread">
+<div id="scroll">
   <section id="setup" hidden>
     <img src="icons/draftpins-48.png" alt="" width="38" height="38">
     <h1 id="setup-title">连接本地 CLI</h1>
@@ -61,6 +62,25 @@
   <div id="messages" role="log" aria-label="临时对话"></div>
   <div id="progress" role="status" hidden></div>
   <button id="restart" class="primary" hidden>开始新对话</button>
+</div>
+<nav id="history" aria-label="当前对话导航" hidden>
+  <button id="find-turn" title="搜索当前对话" aria-label="搜索当前对话" aria-expanded="false" aria-controls="turn-popup">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+  </button>
+  <span id="turns-before"></span>
+  <div id="turn-marks"></div>
+  <span id="turns-after"></span>
+  <div id="turn-popup" hidden>
+    <div id="turn-filter" hidden>
+      <input id="turn-query" role="searchbox" placeholder="搜索问题、回答和引用" aria-label="搜索问题、回答和引用" autocomplete="off">
+      <span id="turn-count" role="status"></span>
+      <button id="close-search" title="关闭搜索 (Esc)" aria-label="关闭搜索">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+    <div id="turn-list"></div>
+  </div>
+</nav>
 </main>
 <section id="approval" hidden aria-labelledby="request">
   <h2 id="request">允许这次工具调用？</h2>
