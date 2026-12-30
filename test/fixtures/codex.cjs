@@ -45,7 +45,7 @@ lines.on('line', line => {
       }], nextCursor: null
     } : {
       data: [{
-        model: 'fast', displayName: 'Fast', isDefault: true, defaultReasoningEffort: 'medium',
+        model: 'fast', displayName: 'Fast', inputModalities: ['text'], isDefault: true, defaultReasoningEffort: 'medium',
         supportedReasoningEfforts: efforts('low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent')
       }, { model: 'internal', hidden: true }],
       nextCursor: 'next'
@@ -80,7 +80,7 @@ lines.on('line', line => {
   } else if (method === 'turn/start') {
     const { threadId, input } = params;
     const turnId = 'turn-' + ++serial;
-    const text = input[0].text.replace(/^本轮网页范围：.*\n\n/, '');
+    const text = (input[0].text ?? '').replace(/^本轮网页范围：.*\n\n/, '');
     const turn = { id: turnId, status: 'inProgress' };
     if (text === '延迟启动') {
       // Hold the start response until the next chat sends a turn.

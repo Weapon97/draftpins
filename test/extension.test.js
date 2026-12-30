@@ -729,6 +729,98 @@ test('Side Chat 思考级别：模型菜单内选择、恢复默认、切换模�
   await wait(() => document.querySelector('#effort-name').innerText === '· 中', '切回模型原有级别后未显示具体档位');
 });
 
+test('Side Chat 图片：粘贴预览、移除、草稿恢复，Codex 图文和 Grok 纯图片', { skip: !nativeSupported }, async t => {
+  const { page, worker, base, chat, enable, press, extensionView, until, readStorage } = await workspace(t, { nativeChat: true });
+  await chat.addGrok();
+  chat.install(new URL(worker.url()).host);
+  await page.goto(base + '/orders');
+  const screenshot = (await page.screenshot({ clip: { x: 76, y: 96, width: 260, height: 160 } })).toString('base64');
+  await enable();
+  await press('问 Agent');
+  const id = await worker.evaluate(async () => (await chrome.tabs.query({ active: true }))[0].id);
+  const url = new URL('side-chat.html?tab=' + id, worker.url()).href;
+  let panel = await extensionView(url);
+  const wait = (check, reason) => until(() => panel.evaluate(check), reason);
+  const paste = data => panel.evaluate(async data => {
+    const clipboardData = new DataTransfer();
+    const blob = await (await fetch(data)).blob();
+    clipboardData.items.add(new File([blob], '截图.png', { type: 'image/png' }));
+    const paste = new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData });
+    return !document.querySelector('#question').dispatchEvent(paste);
+  }, data);
+  const shot = 'data:image/png;base64,' + screenshot;
+  const ready = () => wait(() => document.querySelector('#draft-images img')?.naturalWidth &&
+    !document.querySelector('#send').disabled, '未生成待发送图片');
+  await panel.select('project', '0');
+  await wait(() => !document.querySelector('#add-image').hidden, '本机连接未声明图片能力');
+  assert.ok(await paste(shot));
+  await ready();
+  const first = await panel.evaluate(() => document.querySelector('#draft-images img').src);
+  await panel.press('#draft-images .photo');
+  await wait(() => document.querySelector('#image-view[open] img')?.naturalWidth, '未打开图片预览');
+  await page.keyboard.press('Escape');
+  await panel.press('#draft-images .remove-photo');
+  await wait(() => !document.querySelector('#draft-images img') && document.querySelector('#send').disabled, '移除后仍可空发');
+  await paste('data:image/png;base64,YmFk');
+  await wait(() => document.querySelector('#error').textContent.includes('无法处理图片'), '未提示图片损坏');
+  const file = { name: '截图.png', mimeType: 'image/png', buffer: Buffer.from(screenshot, 'base64') };
+  const picker = page.frames().find(frame => frame.url() === url).locator('#image-files');
+  await picker.setInputFiles(Array(5).fill(file));
+  await wait(() => document.querySelector('#error').innerText.includes('最多发送 4 张'), '未限制图片数量');
+  await paste(shot);
+  await ready();
+  await panel.type('question', '截图里的退款按钮什么时候可用？');
+  await panel.press('#minimize');
+  await until(() => !page.frames().some(frame => frame.url() === url), '未收起');
+  await press('问 Agent');
+  panel = await extensionView(url);
+  await ready();
+  await panel.screenshot(new URL('../test-results/side-chat-images.png', import.meta.url));
+  assert.equal((await chat.calls()).filter(c => c.method === 'turn/start').length, 0);
+  await panel.press('#agent');
+  await panel.press('#model-options button[title=fast]');
+  await wait(() => document.querySelector('#send').disabled && document.querySelector('#image-status').innerText.includes('不支持图片'),
+    '文字模型未阻止提交图片');
+  await panel.press('#agent');
+  await panel.press('#default-model');
+  await ready();
+  await panel.press('#send');
+  await wait(() => document.querySelector('.assistant strong') && document.querySelector('.user img')?.naturalWidth &&
+    !document.querySelector('#draft-images img'), '图片未出现在已发送的问题中');
+  const { input } = (await chat.calls()).find(c => c.method === 'turn/start').params;
+  assert.equal(input[0].text, '截图里的退款按钮什么时候可用？');
+  assert.ok(input.length === 2 && input[1].type === 'image' && input[1].url === first);
+  await panel.screenshot(new URL('../test-results/side-chat-images-sent.png', import.meta.url));
+  // Exceed the old 512 KiB native frame limit with real, non-compressible pixels.
+  const noise = await panel.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 920;
+    const ctx = canvas.getContext('2d');
+    const pixels = ctx.createImageData(canvas.width, canvas.height);
+    for (let i = 0; i < pixels.data.length; i += 65536) crypto.getRandomValues(pixels.data.subarray(i, i + 65536));
+    ctx.putImageData(pixels, 0, 0);
+    return canvas.toDataURL();
+  });
+  await paste(noise);
+  await ready();
+  await paste(shot);
+  await wait(() => document.querySelectorAll('#draft-images img[src]').length === 2, '未保留两张图');
+  await panel.press('#agent');
+  await panel.press('[data-provider=grok]');
+  await panel.press('#model-options button[title=grok]');
+  await wait(() => document.querySelector('#model-name').innerText === 'Grok 4.7' &&
+    document.querySelectorAll('#draft-images img[src]').length === 2, '切换 CLI 丢失图片');
+  await panel.press('#send');
+  await wait(() => document.querySelector('.assistant')?.innerText.includes('Grok：'), 'Grok 未收到纯图片');
+  const prompt = (await chat.grokCalls()).find(c => c.method === 'session/prompt').params.prompt;
+  assert.equal(prompt.length, 2);
+  assert.ok(prompt[0].data.length > 512 * 1024 && prompt.every(item => item.type === 'image'));
+  assert.equal(prompt[0].mimeType, 'image/jpeg');
+  assert.equal(prompt[1].mimeType, 'image/png');
+  assert.ok('data:image/png;base64,' + prompt[1].data === first);
+  assert.ok(!JSON.stringify(await readStorage()).includes(first), '聊天图片不应进入本地长期存储');
+});
+
 test('Side Chat 当前页面：按需读取动态文字，按网址记住开关，关闭后仍能划词', { skip: !nativeSupported }, async t => {
   const { page, worker, base, site, chat, enable, press, extensionView, until, quickEntry } = await workspace(t, { nativeChat: true });
   chat.install(new URL(worker.url()).host);

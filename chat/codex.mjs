@@ -78,6 +78,7 @@ export function startCodex(codex, cwd, send, onExit, { temporary = false } = {})
           const preferred = isDefault && efforts.includes(configuredEffort) ? configuredEffort : item.defaultReasoningEffort;
           models.push({
             model, displayName: displayName || model, isDefault, efforts,
+            supportsImages: item.inputModalities?.includes('image'),
             defaultEffort: efforts.includes(preferred) ? preferred : undefined
           });
         }
@@ -162,10 +163,12 @@ export function startCodex(codex, cwd, send, onExit, { temporary = false } = {})
       chat.overridden ||= !!model || !!effort;
       const defaultEffort = model ? selected.defaultEffort :
         chat.defaultEffort ?? (selected?.model === chat.defaultModel ? selected.defaultEffort : undefined);
+      const input = text ? [{ type: 'text', text, text_elements: [] }] : [];
+      for (const url of message.images ?? []) input.push({ type: 'image', url });
       run.start = rpc.request('turn/start', {
         model: model || (chat.overridden ? chat.defaultModel : undefined),
         effort: effort ?? (chat.overridden ? defaultEffort : undefined),
-        threadId: chat.thread, input: [{ type: 'text', text, text_elements: [] }]
+        threadId: chat.thread, input
       });
       const { turn } = await run.start;
       run.turnId ??= turn.id;

@@ -1,4 +1,5 @@
 import { pagePicker } from './page-picker.js';
+import { chatImages } from './chat-images.js';
 import { conversationHistory } from './side-history.js';
 import { appendText, draftKey } from './side-chat.js';
 
@@ -8,6 +9,7 @@ const log = $('messages');
 const scroll = $('scroll');
 const historyNav = conversationHistory(log, scroll);
 const pages = pagePicker(post, input);
+const images = chatImages(post, composer);
 const models = $('models');
 const permissions = $('permissions');
 const modes = new Map([...permissions.querySelectorAll('button')].map(option => [option.dataset.mode, option]));
@@ -69,6 +71,11 @@ function renderMessage(message) {
   const row = element('div', message.role);
   if (message.role === 'user') {
     for (const ref of message.references) row.append(reference(ref, false));
+    if (message.images?.length) {
+      const photos = element('div', 'photos');
+      photos.append(...message.images.map((id, i) => images.tile(id, i)));
+      row.append(photos);
+    }
     row.append(element('p', '', message.text));
   } else if (message.role === 'assistant') {
     const heading = element('h2', '', providerName(chat.provider));
@@ -288,7 +295,10 @@ function positionPicker(picker) {
 function showModels(event, opening = false) {
   catalogs.set(catalogKey(event.provider, event.project), event);
   if (event.project !== chat.project) return;
-  if (event.provider === chat.provider) showModelLabel();
+  if (event.provider === chat.provider) {
+    showModelLabel();
+    composer();
+  }
   if (event.provider !== browsing || (!opening && !models.matches(':popover-open')) || !$('effort-picker').hidden) return;
   const options = $('model-options');
   const current = browsing === chat.provider;
@@ -364,9 +374,11 @@ function composer() {
   input.style.height = 'auto';
   input.style.height = input.scrollHeight + 'px';
   const send = $('send');
+  const blocked = images.blocked(modelSettings().model);
   send.classList.toggle('stop', running());
   send.disabled = !port || connection !== 'ready' || chat.status === 'stopping' ||
-    (!running() && (pickingProject || chat.missingProject || chat.needsModel || !input.value.trim()));
+    (!running() && (blocked || pickingProject || chat.missingProject || chat.needsModel ||
+      (!input.value.trim() && !chat.images.length)));
   send.title = running() ? '停止生成' : '发送 (Enter)';
   send.setAttribute('aria-label', running() ? '停止生成' : '发送');
 }
@@ -465,6 +477,7 @@ function render(state) {
   $('project-label').title = chat.missingProject ? chat.warning :
     chat.project === -1 ? '使用临时目录，关闭标签页后自动清理' : state.projects[chat.project] ?? '';
   pages.render(state);
+  images.render(state);
   $('empty').hidden = !ready || !!chat.messages.length;
   $('intro').textContent = chat.references.length ? '想问哪一点？' : '想了解什么？';
   $('suggestions').hidden = !chat.references.length;
@@ -481,11 +494,12 @@ function render(state) {
   $('restart').hidden = chat.status !== 'ended';
   $('composer').hidden = chat.status === 'ended';
   if (changed || sent) input.value = chat.draft;
-  input.placeholder = chat.messages.length ? '继续追问…' : '输入问题，或在网页上划词…';
+  input.placeholder = chat.images.length ? '补充问题，或直接发送图片…' :
+    chat.messages.length ? '继续追问…' : state.supportsImages ? '输入问题、粘贴图片或在网页上划词…' : '输入问题，或在网页上划词…';
   if (changed || chat.references.length !== references?.length) {
     const list = $('references');
     list.replaceChildren(...chat.references.map(ref => reference(ref, true)));
-    list.scrollTop = list.scrollHeight;
+    $('materials').scrollTop = $('materials').scrollHeight;
   }
   composer();
   if (follow) scroll.scrollTop = chat.messages.length ? scroll.scrollHeight : 0;
@@ -501,6 +515,7 @@ function attach() {
     if (event.type === 'state') render(event);
     else if (event.type === 'models') showModels(event);
     else if (event.type === 'pages') pages.show(event);
+    else if (event.type === 'image') images.show(event);
     else if (event.type === 'text') stream(event);
     else if (event.type === 'error') $('error').textContent = event.text;
   });
@@ -591,7 +606,7 @@ $('composer').addEventListener('submit', event => {
   if ($('send').disabled) return;
   if (running()) post('stop');
   else post('send', {
-    text: input.value, references: chat.references.map(ref => ref.id),
+    text: input.value, references: chat.references.map(ref => ref.id), images: chat.images,
     ...pages.selection()
   });
 });

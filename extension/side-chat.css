@@ -138,8 +138,29 @@ code, pre { font: 12px/1.65 ui-monospace,Menlo,monospace; }
   max-height: min(22vh, 156px); min-height: 2.8em; scrollbar-width: thin;
 }
 #question::placeholder { color: #79797f; }
-#references { overflow: auto; max-height: min(22vh, 180px); scrollbar-width: thin; }
-#references:not(:empty) { margin-bottom: 11px; }
+#add-image { float: right; width: 29px; height: 27px; color: var(--muted); }
+#add-image:hover { color: var(--purple); background: #f2edfb; }
+#materials { clear: both; max-height: min(22vh, 180px); overflow-y: auto; scrollbar-width: thin; }
+#references:not(:empty), #draft-images:not(:empty) { margin-bottom: 9px; }
+#image-status:not(:empty) { color: var(--muted); font-size: 12px; margin: 0 2px 6px; }
+.photos { display: flex; gap: 9px; }
+.photos > div { position: relative; min-width: 0; }
+.photo { display: block; width: 84px; max-width: 100%; height: 60px; background: var(--soft); border: 1px solid #dedee4; cursor: zoom-in; overflow: hidden; }
+.photo img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.photo:hover { border-color: #9880bf; }
+#draft-images:not(:empty) { padding: 6px 6px 3px 3px; }
+.photos .remove-photo {
+  position: absolute; top: -5px; right: -5px; width: 19px; height: 19px;
+  color: white; background: #35353b; border: 1.5px solid white; border-radius: 50%; font: 15px/1 system-ui;
+}
+.photos .remove-photo:hover { background: var(--danger); }
+.user .photos { flex-wrap: wrap; justify-content: end; margin-bottom: 7px; gap: 6px; }
+.user .photo { width: 94px; height: 74px; }
+.user .photos > :only-child .photo { width: min(190px, 54vw); height: 116px; }
+#image-view { padding: 0; width: fit-content; max-width: calc(100vw - 24px); border: none; border-radius: 10px; }
+#image-view img { display: block; max-width: 100%; max-height: calc(100dvh - 36px); object-fit: contain; }
+#image-view button { position: absolute; top: 6px; right: 6px; color: white; font-size: 21px; background: #242425cf; border-radius: 50%; }
+#image-view::backdrop { background: #19161fcc; }
 .ref { display: flex; align-items: flex-start; gap: 4px; min-width: 0; border-left: 2px solid #baa4df; padding-left: 9px; font-size: 12.5px; }
 .ref + .ref { margin-top: 9px; }
 .ref details { flex: 1; min-width: 0; }
@@ -239,7 +260,8 @@ dialog::backdrop { background: #1c19232b; }
 @media (max-height: 460px) {
   #empty, #setup { margin-top: 0; }
   #question { min-height: 1.6em; }
-  #references, #question { max-height: 13vh; }
+  #materials, #question { max-height: 13vh; }
+  #draft-images .photo { height: 9vh; width: 11vh; }
   #approval { max-height: 36vh; }
 }
 @media (max-width: 350px) {

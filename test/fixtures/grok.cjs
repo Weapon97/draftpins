@@ -39,7 +39,7 @@ createInterface({ input: process.stdin }).on('line', line => {
   log({ ...message, sessionId, args, cwd: process.cwd(), proxy });
   if (method === 'initialize' && !proxy && existsSync(join(__dirname, 'require-proxy'))) return;
   const reply = result => send({ id, result });
-  if (method === 'initialize') reply({ protocolVersion: 1, _meta: { modelState: models } });
+  if (method === 'initialize') reply({ protocolVersion: 1, agentCapabilities: { promptCapabilities: { image: true } }, _meta: { modelState: models } });
   else if (method === 'session/new') {
     page = params.mcpServers[0];
     reply({ sessionId, models, configOptions: options(), _meta: { currentWorkingDirectory: process.cwd() } });
@@ -49,7 +49,7 @@ createInterface({ input: process.stdin }).on('line', line => {
     reply({ configOptions: options() });
   } else if (method === 'session/prompt') {
     prompt = id;
-    const text = params.prompt[0].text.replace(/^本轮网页范围：.*\n\n/, '');
+    const text = (params.prompt[0].text ?? '').replace(/^本轮网页范围：.*\n\n/, '');
     chunk('internal', 'agent_thought_chunk');
     if (text === '等待') return;
     if (text === '查询项目') {

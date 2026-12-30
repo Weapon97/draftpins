@@ -1,3 +1,4 @@
+import { encodeBitmap } from './image-encoding.js';
 import './markdown.js';
 import { attachmentKey } from './capture.js';
 
@@ -28,27 +29,7 @@ async function encodeImage(data) {
   } catch {
     throw new Error('无法打开图片，请检查格式和大小。');
   }
-  try {
-    let scale = Math.min(1, 2048 / Math.max(bitmap.width, bitmap.height));
-    for (const quality of [0.92, 0.84, 0.76]) {
-      const canvas = new OffscreenCanvas(Math.max(1, Math.round(bitmap.width * scale)),
-        Math.max(1, Math.round(bitmap.height * scale)));
-      canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-      const blob = await canvas.convertToBlob({ type: 'image/webp', quality });
-      if (blob.size <= 1024 * 1024) {
-        const reader = new FileReader();
-        return await new Promise((resolve, reject) => {
-          reader.onload = () => resolve(reader.result);
-          reader.onerror = () => reject(reader.error);
-          reader.readAsDataURL(blob);
-        });
-      }
-      scale *= 0.75;
-    }
-    throw new Error('图片压缩后仍超过 1 MB，请缩小后重试。');
-  } finally {
-    bitmap.close();
-  }
+  return encodeBitmap(bitmap);
 }
 
 export async function prepareImages({ images = [], keepImageIds }, current, extra) {

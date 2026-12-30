@@ -160,6 +160,17 @@ async function listModels(provider, project, preview, proxy) {
   }
 }
 
+// Only inline, bounded raster images may reach either provider. In
+// particular, a browser message cannot name a local file or a remote URL.
+function validImage(url) {
+  if (typeof url !== 'string' || url.length > 24 + 4 * Math.ceil(1024 * 1024 / 3)) return false;
+  const match = /^data:image\/(png|jpeg);base64,([A-Za-z0-9+/]+={0,2})$/.exec(url);
+  if (!match) return false;
+  const bytes = Buffer.from(match[2], 'base64');
+  return bytes.length <= 1024 * 1024 && bytes.toString('base64') === match[2] &&
+    (match[1] === 'png' ? bytes.toString('hex', 0, 8) === '89504e470d0a1a0a' : bytes.toString('hex', 0, 3) === 'ffd8ff');
+}
+
 function receive(message) {
   const { type, id, project, text, model, effort, provider = 'codex' } = message;
   if (typeof id !== 'string' || !id || id.length > 64 || !Number.isInteger(project) ||
@@ -175,11 +186,18 @@ function receive(message) {
   if (type === 'models') return void listModels(provider, project, message.preview, provider === 'grok' && message.grokProxy === true);
   const key = provider + ':' + project;
   if (type === 'ask') {
-    if (typeof text !== 'string' || !text.trim() || text.length > 128000) return shutdown();
+    const { images = [] } = message;
+    if (!Array.isArray(images) || images.length > 4 || !images.every(validImage)) {
+      return send({ type: 'done', id, status: 'failed', error: '图片格式或大小不符合要求，请重新添加。' });
+    }
+    if (typeof text !== 'string' || (!text.trim() && !images.length) || text.length > 128000) return shutdown();
     if (!providers.get(provider).permissions.includes(message.permission ?? 'read-only')) {
       return send({ type: 'done', id, status: 'failed', error: '请重新选择对话权限。' });
     }
     const selected = catalogs.get(key)?.catalog?.models.find(item => model === undefined ? item.isDefault : item.model === model);
+    if (images.length && selected?.supportsImages === false) {
+      return send({ type: 'done', id, status: 'failed', error: '当前模型不支持图片，请换一个模型。' });
+    }
     if (model !== undefined && !selected) {
       return send({ type: 'done', id, status: 'failed', error: '请重新选择当前项目可用的模型。' });
     }
@@ -205,7 +223,8 @@ process.stdin.on('readable', () => {
       if (!header) return;
       if (header.length !== 4) return shutdown();
       length = little ? header.readUInt32LE() : header.readUInt32BE();
-      if (!length || length > 512 * 1024) return shutdown();
+      // Four 1 MiB images as base64 plus the existing text and references.
+      if (!length || length > 6 * 1024 * 1024) return shutdown();
     }
     const body = process.stdin.read(length);
     if (!body) return;
@@ -220,7 +239,7 @@ process.stdout.on('error', shutdown);
 process.on('SIGTERM', shutdown);
 process.on('SIGHUP', shutdown);
 send({ type: 'ready', projects, supportsModels: true, supportsTemporary: true, supportsPermissions: true,
-  supportsProjectRecall: true, supportsPage: true, supportsGroupPages: true,
+  supportsProjectRecall: true, supportsPage: true, supportsGroupPages: true, supportsImages: true,
   providers: [...providers].map(([id, { name, permissions, fixedPermission, proxyAddress }]) =>
     ({ id, name, permissions, fixedPermission, proxyAddress }))
 });

@@ -40,13 +40,13 @@ export function cleanGrokSessions(executable) {
   }
 }
 
-function catalog({ availableModels, currentModelId }) {
+function catalog({ availableModels, currentModelId }, supportsImages) {
   const models = availableModels.map(({ modelId, name, _meta: meta }) => {
     const levels = meta?.reasoningEfforts ?? [];
     const efforts = levels.map(level => level.id);
     const preferred = meta?.reasoningEffort ?? levels.find(level => level.default)?.id;
     return {
-      model: modelId, displayName: name || modelId, isDefault: modelId === currentModelId,
+      model: modelId, displayName: name || modelId, isDefault: modelId === currentModelId, supportsImages,
       efforts, defaultEffort: efforts.includes(preferred) ? preferred : undefined
     };
   });
@@ -96,7 +96,7 @@ export function startGrok(executable, cwd, send, onExit, { temporary } = {}) {
       protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'draftpins', version: '1' }
     });
     if (result.protocolVersion !== 1) throw new Error('请更新 Grok Build CLI。');
-    return result._meta?.modelState;
+    return { models: result._meta?.modelState, supportsImages: result.agentCapabilities?.promptCapabilities?.image === true };
   }
 
   async function listModels(proxy) {
@@ -104,8 +104,10 @@ export function startGrok(executable, cwd, send, onExit, { temporary } = {}) {
     // Changing the route replaces only the pending preview, not live ACP sessions.
     preview?.close();
     preview = rpc;
-    try { return catalog(await initialize(rpc)); }
-    finally {
+    try {
+      const { models, supportsImages } = await initialize(rpc);
+      return catalog(models, supportsImages);
+    } finally {
       if (preview === rpc) preview = null;
       rpc.close();
     }
@@ -113,7 +115,7 @@ export function startGrok(executable, cwd, send, onExit, { temporary } = {}) {
 
   async function start(chat) {
     const { rpc, permission } = chat;
-    await initialize(rpc);
+    const { supportsImages } = await initialize(rpc);
     if (chats.get(chat.id) !== chat) return;
     const page = await pageServer(args => {
       const run = chat.run;
@@ -133,7 +135,7 @@ export function startGrok(executable, cwd, send, onExit, { temporary } = {}) {
       throw new Error('Grok 工作目录与所选项目不一致，问题未发送。');
     }
     chat.options = session.configOptions;
-    chat.defaults = catalog(session.models);
+    chat.defaults = catalog(session.models, supportsImages);
     send({ id: chat.id, type: 'thread-model', model: chat.defaults.configuredModel, effort: chat.defaults.configuredEffort });
   }
 
@@ -223,14 +225,18 @@ export function startGrok(executable, cwd, send, onExit, { temporary } = {}) {
       if (run.stopping || chats.get(id) !== chat) return;
       const selected = chat.defaults.models.find(item => model ? item.model === model : item.isDefault);
       if (!selected || (effort && !selected.efforts.includes(effort))) throw new Error('请重新选择 Grok 模型和思考级别。');
+      if (message.images?.length && !selected.supportsImages) throw new Error('当前 Grok Build CLI 不支持图片，请更新后重试。');
       await configure(chat, 'model', selected.model);
       const level = effort ?? selected.defaultEffort;
       if (level) await configure(chat, 'reasoning_effort', level);
       if (run.stopping || chats.get(id) !== chat) return;
       run.prompt = true;
-      const result = await chat.rpc.request('session/prompt', {
-        sessionId: chat.sessionId, prompt: [{ type: 'text', text }]
-      }, 0);
+      const prompt = text ? [{ type: 'text', text }] : [];
+      for (const url of message.images ?? []) {
+        const mimeType = url.slice(5, url.indexOf(';'));
+        prompt.push({ type: 'image', mimeType, data: url.slice(url.indexOf(',') + 1) });
+      }
+      const result = await chat.rpc.request('session/prompt', { sessionId: chat.sessionId, prompt }, 0);
       run.stopping ||= result.stopReason === 'cancelled';
       if (!run.stopping && result.stopReason !== 'end_turn') throw new Error('Grok 未完成回答：' + result.stopReason);
     } catch (error) {

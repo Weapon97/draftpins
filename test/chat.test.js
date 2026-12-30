@@ -261,6 +261,19 @@ test('Side Chat 权限：Codex 未确认降权时不发送下一轮问题', opti
   assert.equal((await fixture.calls(1)).filter(c => c.method === 'turn/start').length, 1);
 });
 
+test('Side Chat 图片：本机程序拒绝路径、远程链接和伪造格式，仍可继续提问', options, async t => {
+  const fixture = await setup(t);
+  const { send, next } = launch(t, fixture);
+  assert.equal((await next('ready')).supportsImages, true);
+  for (const image of ['file:///tmp/image.png', 'https://example.org/picture.jpg', 'data:image/png;base64,YmFk']) {
+    send({ id: 'chat', type: 'ask', text: '看图', images: [image] });
+    assert.match((await next('done')).error, /图片格式/);
+  }
+  send({ id: 'chat', type: 'ask', text: '普通问题' });
+  assert.equal((await next('done')).status, 'completed');
+  assert.equal((await fixture.calls()).filter(call => call.method === 'turn/start').length, 1);
+});
+
 test('Side Chat 思考级别：按项目和模型校验，追问时恢复线程原有级别', options, async t => {
   const fixture = await setup(t);
   const { send, next } = launch(t, fixture);
