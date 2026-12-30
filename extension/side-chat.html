@@ -94,10 +94,10 @@
 <p id="error" role="alert"></p>
 <p id="settings-note" role="status"></p>
 <form id="composer" hidden>
-  <button id="page-context" type="button" aria-pressed="false" hidden>
+  <button id="page-context" type="button" popovertarget="page-picker" hidden>
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10ZM13 3v7h7M8 13h8m-8 4h5"/></svg>
-    当前页面
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path class="check" d="m5 12 5 5L20 6"/><path class="add" d="M5 12h14M12 5v14"/></svg>
+    <span id="page-label">当前页面</span>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
   </button>
   <div id="references" aria-label="待发送的引用"></div>
   <textarea id="question" rows="2" maxlength="12000" aria-label="问题" placeholder="输入问题，或在网页上划词…" autocomplete="off"></textarea>
@@ -121,6 +121,42 @@
     </button>
   </div>
 </form>
+<div id="page-picker" popover role="group" aria-label="选择页面读取范围">
+  <div id="scope-options">
+    <button data-scope="current">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 3H5v18h14V9l-6-6v6h6M9 13h6m-6 4h4"/></svg>
+      当前页面
+    </button>
+    <button data-scope="group" disabled>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 19V5a1 1 0 0 1 1-1h6l3 3h7a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1ZM3 10h18"/></svg>
+      本组页面 <small id="group-count"></small>
+    </button>
+    <button data-scope="selected" disabled>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 6 2 2 4-4m-6 9 2 2 4-4m-6 9h5m5-14h8m-8 7h8m-8 7h8"/></svg>
+      指定页面
+      <svg class="next" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+    </button>
+    <button data-scope="none">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M6 6l12 12"/></svg>
+      不读取页面
+    </button>
+    <p id="scope-hint"></p>
+  </div>
+  <div id="scope-pages" hidden>
+    <div class="page-row">
+      <button id="back-scope" aria-label="返回读取范围">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg>
+        <span id="group-name"></span>
+      </button>
+      <button id="refresh-pages">刷新</button>
+    </div>
+    <div id="page-options"></div>
+    <div class="page-row">
+      <span id="page-count" role="status"></span>
+      <button id="apply-pages" class="primary">确定</button>
+    </div>
+  </div>
+</div>
 <div id="permissions" popover role="group" aria-label="选择对话权限">
   <p id="permission-hint"></p>
   <button type="button" data-mode="read-only">

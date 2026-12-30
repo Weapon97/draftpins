@@ -1,9 +1,9 @@
-import { pageUrl } from './model.js';
+import { pageUrl, personalProject } from './model.js';
+import { pageAccessKey, pageChoices, readCurrentPage, readGroupPage } from './chat-pages.js';
 
 const path = id => `side-chat.html?tab=${id}`;
 export const draftKey = id => `side-chat:${id}`;
 const preferenceKey = url => 'chat-settings:' + url;
-const pageAccessKey = url => 'chat-page:' + url;
 const proxyKey = 'side-chat-grok-proxy';
 const restoringModels = chat => !!chat.preferences && (!chat.preferences.grant || chat.project !== -1);
 // Read-only is implicit. Full access always requires a fresh confirmation.
@@ -143,7 +143,9 @@ function update(tab, focus = false) {
     type: 'state', chat, providers: tab.providers, chats: tab.chats.map(summary), focus, restoring: !!preferences,
     connection: tab.connection, projects: tab.projects, supportsModels: tab.supportsModels, grokProxy: tab.grokProxy,
     supportsTemporary: tab.supportsTemporary, supportsPermissions: tab.supportsPermissions,
-    supportsPage: tab.supportsPage, pageTitle: tab.pageTitle, pageEnabled: tab.supportsPage && tab.pageEnabled,
+    supportsPage: tab.supportsPage, pageTitle: tab.pageTitle, supportsGroupPages: tab.supportsGroupPages,
+    grouped: !!tab.groupId && tab.groupId !== personalProject.id,
+    pageScope: pageScope(tab), scopeId: tab.scope?.id, scopeCount: tab.scope?.pages.length,
     pickingProject: tab.pickingProject === tab.current
   });
 }
@@ -170,32 +172,66 @@ export function appendText(chat, event) {
   message.text = event.replace ? event.text : message.text + event.text;
 }
 
-function setPageEnabled(tab, enabled) {
-  tab.pageEnabled = enabled;
-  if (!enabled) tab.readers.clear();
+function pageScope(tab) {
+  if (!tab.supportsPage) return 'none';
+  return tab.scope?.mode ?? (tab.pageEnabled ? 'current' : 'none');
 }
 
-// Access is scoped to one send and its exact top-level document. Never
-// resolve a late tool call against a new page, even at the same URL.
+function chooseScope(tab, message) {
+  const { mode } = message;
+  if (mode === 'current' || mode === 'none') {
+    if (mode === pageScope(tab)) return;
+    tab.scope = null;
+    tab.pageEnabled = mode === 'current';
+    const key = pageAccessKey(tab.url);
+    const job = tab.pageEnabled ? chrome.storage.local.remove(key) : chrome.storage.local.set({ [key]: false });
+    void job.catch(() => tab.panel?.postMessage({ type: 'error', text: '未能保存本页的读取设置。' }));
+  } else {
+    const catalog = tab.choices;
+    if (!tab.supportsGroupPages || !catalog || catalog.id !== message.catalogId ||
+        (mode !== 'group' && mode !== 'selected')) throw new Error('请重新选择页面范围。');
+    const ids = new Set(message.pages);
+    const pages = catalog.pages.filter(page => page.key && (mode === 'group' || ids.has(page.pageId)));
+    if (!pages.length || (mode === 'selected' && pages.length !== ids.size)) throw new Error('请重新勾选可读取的页面。');
+    // Wider access is never persisted. New tabs and documents do not inherit it.
+    tab.scope = { mode, pages, groupId: catalog.groupId, id: crypto.randomUUID() };
+  }
+  tab.choices = null;
+  tab.readers.clear();
+}
+
+async function showPages(tab, panel, request) {
+  const catalog = await tab.catalog();
+  if (tab.panel !== panel || tab.pageRequest !== request) return;
+  if (catalog) catalog.id = request;
+  tab.choices = catalog;
+  panel.postMessage({ type: 'pages', request, name: catalog?.name,
+    pages: pageChoices(catalog), selected: tab.scope?.pages.map(page => page.pageId) });
+}
+
 async function readPage(tab, chat, event) {
   const reader = tab.readers.get(chat.id);
   const port = tab.native;
   const allowed = () => reader && reader.token === event.pageToken && tab.readers.get(chat.id) === reader &&
-    chat.status === 'running' && tab.pageEnabled && reader.url === tab.url && reader.documentId === tab.documentId;
-  let data;
+    chat.status === 'running' && reader.url === tab.url && reader.documentId === tab.documentId;
+  let result, error;
   if (allowed()) {
-    chat.progress = '正在读取当前页面';
+    chat.progress = event.listPages ? '正在查看页面目录' : reader.scope ? '正在读取授权页面' : '正在读取当前页面';
     update(tab);
-    data = await chrome.tabs.sendMessage(tab.id, {
-      type: 'chat:read', url: reader.url, options: event.options
-    }, { documentId: reader.documentId }).catch(() => null);
+    try {
+      result = await (reader.scope ? readGroupPage : readCurrentPage)(tab, reader, event);
+    } catch (failure) {
+      error = failure.message;
+    }
   }
   if (tab.native !== port) return;
-  if (!allowed() || !data) return command(tab, chat, 'page-result', { requestId: event.requestId });
-  command(tab, chat, 'page-result', { requestId: event.requestId, data: { title: tab.pageTitle, ...data } });
-  if (!reader.notified) {
-    reader.notified = true;
-    chat.messages.push({ role: 'notice', text: '已读取当前页面' });
+  if (!allowed()) return command(tab, chat, 'page-result', { requestId: event.requestId, error: '本轮页面授权已失效。' });
+  command(tab, chat, 'page-result', { requestId: event.requestId, data: result?.data, error });
+  const page = result?.page;
+  if (error) chat.messages.push({ role: 'denial', text: error });
+  else if (page && !reader.notified.has(page.pageId)) {
+    reader.notified.add(page.pageId);
+    chat.messages.push({ role: 'notice', text: reader.scope ? '已读取《' + page.title + '》' : '已读取当前页面' });
   }
   chat.progress = '正在继续回答';
   update(tab);
@@ -206,6 +242,8 @@ function onHost(tab, event) {
     tab.providers = event.providers ?? [legacyCodex];
     tab.projects = event.projects;
     tab.supportsPage = event.supportsPage && !!tab.documentId;
+    tab.supportsGroupPages = tab.supportsPage && event.supportsGroupPages;
+    if (!tab.supportsGroupPages) tab.scope = null;
     tab.supportsModels = event.supportsModels;
     tab.supportsTemporary = event.supportsTemporary;
     tab.supportsPermissions = event.supportsPermissions;
@@ -374,11 +412,13 @@ function fromPanel(tab, message) {
       return saveDrafts(tab);
     } else if (tab.current !== id || chat.status === 'ended') return;
     else if (type === 'page-context' && tab.supportsPage) {
-      const enabled = message.enabled === true;
-      setPageEnabled(tab, enabled);
-      const key = pageAccessKey(tab.url);
-      const job = enabled ? chrome.storage.local.remove(key) : chrome.storage.local.set({ [key]: false });
-      void job.catch(() => tab.panel?.postMessage({ type: 'error', text: '未能保存本页的读取设置。' }));
+      chooseScope(tab, message);
+    } else if (type === 'pages' && tab.supportsGroupPages) {
+      tab.pageRequest = message.request;
+      return showPages(tab, tab.panel, message.request);
+    } else if (type === 'open-page' && tab.choices?.id === message.catalogId &&
+        tab.choices?.pages.some(page => page.pageId === message.pageId && page.canOpen)) {
+      return tab.openPage(message.pageId);
     } else if (type === 'grok-proxy' && tab.connection === 'ready' && providerFor(tab, 'grok')?.proxyAddress) {
       void chrome.storage.local.set({ [proxyKey]: message.enabled === true }).catch(() => {
         tab.panel?.postMessage({ type: 'error', text: '未能保存 Grok 代理设置。' });
@@ -436,12 +476,19 @@ function fromPanel(tab, message) {
         throw new Error('引用已变化，请核对后重新发送。');
       }
       const text = message.text.trim();
-      const input = question(chat, text);
+      if (message.pageScope !== pageScope(tab) || message.scopeId !== tab.scope?.id) {
+        throw new Error('读取范围已变化，请核对后重新发送。');
+      }
+      const scopeHint = tab.scope ? '本轮网页范围：' + (tab.scope.mode === 'group' ? '本组页面' : '指定页面') +
+        '。需要网页资料时，先用 read_current_page({listPages:true}) 查看授权目录，再按需读取并标明来源。\n\n' : '';
+      const input = scopeHint + question(chat, text);
       if (input.length > 128000) throw new Error('引用太长，请减少部分内容。');
       chat.runningPermission = chat.permission;
       chat.warning = '';
-      const pageToken = tab.supportsPage && tab.pageEnabled && message.pageEnabled ? crypto.randomUUID() : undefined;
-      if (pageToken) tab.readers.set(id, { token: pageToken, documentId: tab.documentId, url: tab.url });
+      const pageToken = pageScope(tab) !== 'none' ? crypto.randomUUID() : undefined;
+      if (pageToken) tab.readers.set(id, {
+        token: pageToken, documentId: tab.documentId, url: tab.url, scope: tab.scope, notified: new Set()
+      });
       command(tab, chat, 'ask', {
         pageToken,
         text: input, model: chat.model?.model, effort: chat.effort ?? undefined, permission: chat.permission
@@ -464,14 +511,16 @@ function fromPanel(tab, message) {
   update(tab, ['new', 'select', 'end', 'send'].includes(type));
 }
 
-export function watchSideChats(pageContext) {
+export function watchSideChats({ pageContext, catalog, openPage }) {
   const tabs = new Map();
 
   chrome.storage.local.onChanged.addListener(changes => {
     for (const tab of tabs.values()) {
       const page = changes[pageAccessKey(tab.url)];
       if (page && tab.pageEnabled !== (page.newValue !== false)) {
-        setPageEnabled(tab, page.newValue !== false);
+        tab.pageEnabled = page.newValue !== false;
+        tab.scope = null;
+        tab.readers.clear();
         update(tab);
       }
       if (!changes[proxyKey]) continue;
@@ -488,6 +537,8 @@ export function watchSideChats(pageContext) {
     if (!tabs.has(id)) {
       const key = draftKey(id);
       const tab = { id, readers: new Map(), chats: [], providers: [legacyCodex], connection: 'connecting', projects: [], visible: true };
+      tab.catalog = only => catalog(tab, only);
+      tab.openPage = pageId => openPage(tab, pageId);
       tab.ready = Promise.all([chrome.storage.session.get(key), chrome.storage.local.get(proxyKey)]).then(([data, local]) => {
         tab.grokProxy ??= local[proxyKey] === true;
         if (data[key]) Object.assign(tab, data[key]);
@@ -549,8 +600,10 @@ export function watchSideChats(pageContext) {
       if (message.type === 'minimize') {
         return chrome.tabs.sendMessage(id, { type: 'chat:minimize', key }, { frameId: 0 }).catch(() => {});
       }
-      try { fromPanel(tab, message); }
-      catch (error) { port.postMessage({ type: 'error', text: error.message }); }
+      try { await fromPanel(tab, message); }
+      catch (error) {
+        if (!closed) port.postMessage({ type: 'error', text: error.message });
+      }
     });
   });
 
@@ -573,10 +626,15 @@ export function watchSideChats(pageContext) {
     if (!open) {
       return { current: state.current, chats: state.chats.filter(item => item.status !== 'ended').map(summary) };
     }
-    if (state.documentId !== sender.documentId || state.url !== url) state.readers.clear();
+    if (state.documentId !== sender.documentId || state.url !== url || state.groupId !== context.groupId) {
+      state.readers.clear();
+      state.scope = state.choices = null;
+    }
     state.documentId = sender.documentId;
+    state.groupId = context.groupId;
+    state.pageId = context.pageId;
     state.pageTitle = context.title;
-    setPageEnabled(state, saved[pageAccessKey(url)] !== false);
+    state.pageEnabled = saved[pageAccessKey(url)] !== false;
     const frame = { tabId: tab.id, key: crypto.randomUUID() };
     // A route change can reuse a tab. Keep the old conversation available
     // in the menu, but never carry its working directory or approval mode over.

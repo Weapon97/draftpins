@@ -10,6 +10,7 @@ import { availability, isPaused, setAvailability } from './availability.js';
 import { agentLink } from './agent-link.js';
 import { watchAgentTabs } from './agent-tabs.js';
 import { watchSideChats } from './side-chat.js';
+import { groupCatalog, pageLabel } from './chat-pages.js';
 import { memoIndex, runMemo } from './memos.js';
 import { runTool } from './agent-tools.js';
 import { describePosition, discussion, discussionKey, expandPage, linkThread,
@@ -43,20 +44,33 @@ const agentStatus = agentLink(enqueue, async (grant, name, args) => {
     recordMessage: (page, message, agentId) => recordMessage(page, message, index, null, agentId) });
 });
 
-const sideChat = watchSideChats((tab, url) => enqueue(async () => {
+async function chatContext(tab, url) {
   const route = (await registry()).routes.find(item => item.url === url);
   const { mode } = await availability(url, route);
   if (mode !== 'tracked' && mode !== 'quick') throw new Error('请先在当前页启用 DraftPins。');
-  // A title-less document can have its URL (including a query or local path)
-  // as the tab title. Only send a display label and existing DraftPins IDs.
-  const address = new URL(url);
-  const label = route?.title || tabTitle(tab, url);
-  const fallback = /^(https?:|file:|\/)/i.test(label) || label.startsWith(address.host + '/');
-  const context = { title: fallback ? address.hostname || fileName(address) : label.slice(0, 100) };
+  const context = { title: pageLabel(url, route?.title || tabTitle(tab, url)) };
   if (!route) return context;
   const groupId = await currentGroup(route, tab.id);
   return { ...context, pageId: route.id, groupId, tabId: tab.id };
-}));
+}
+
+async function openChatPage(tab, pageId) {
+  const index = await registry();
+  const catalog = await groupCatalog(index, tab, new Set([pageId]));
+  if (!catalog?.pages.some(page => page.pageId === pageId && page.canOpen)) {
+    throw new Error('该页面的状态已变化，请刷新页面列表。');
+  }
+  const route = index.routes.find(item => item.id === pageId);
+  const source = await chrome.tabs.get(tab.id);
+  const opened = await chrome.tabs.create({ url: route.entryUrl || route.url, windowId: source.windowId });
+  await selectGroup(opened.id, route, catalog.groupId);
+}
+
+const sideChat = watchSideChats({
+  pageContext: (tab, url) => enqueue(() => chatContext(tab, url)),
+  catalog: (tab, only) => enqueue(registry).then(index => groupCatalog(index, tab, only)),
+  openPage: (tab, pageId) => enqueue(() => openChatPage(tab, pageId))
+});
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   const job = message.type === 'chat:open' || message.type === 'chat:choices' ?

@@ -3,6 +3,7 @@
 (() => {
   const entry = globalThis.prototypeNotesEntry;
   if (entry.hideSelection) return;
+  const documentKey = crypto.randomUUID();
   const sheet = new CSSStyleSheet();
   sheet.replaceSync(`
     .chat-window{position:fixed;z-index:10;margin:0;padding:0;
@@ -140,9 +141,15 @@
   // credential in a frame URL, page DOM attribute or page-wide message.
   chrome.runtime.onMessage.addListener((message, sender, respond) => {
     if (sender.id !== chrome.runtime.id) return;
-    if (message.type === 'chat:read') {
+    if (message.type === 'chat:read' || message.type === 'chat:identify') {
       const root = entry.chatRoot();
       if (!root || entry.address() !== message.url) return;
+      if (message.groupId) {
+        const status = entry.status?.();
+        if (status?.groupId !== message.groupId || status.pageId !== message.pageId) return;
+        if (message.type === 'chat:identify') return void respond(documentKey);
+        if (message.key !== documentKey) return;
+      }
       const layer = globalThis.prototypeNotesAnchors.activeModal(root.host);
       respond(globalThis.prototypeNotesDocumentText.readPage(layer, message.options));
       return;

@@ -21,7 +21,7 @@ const models = {
     { modelId: 'fast', name: 'Grok Fast', _meta: { reasoningEfforts: [{ id: 'low' }, { id: 'medium', default: true }] } }
   ]
 };
-let model = 'grok', effort = 'high', prompt, page;
+let model = 'grok', effort = 'high', prompt, page, pageArgs;
 const options = () => [{ id: 'model', currentValue: model }, { id: 'reasoning_effort', currentValue: effort }];
 const send = data => console.log(JSON.stringify({ jsonrpc: '2.0', ...data }));
 function chunk(text, sessionUpdate = 'agent_message_chunk') {
@@ -49,7 +49,7 @@ createInterface({ input: process.stdin }).on('line', line => {
     reply({ configOptions: options() });
   } else if (method === 'session/prompt') {
     prompt = id;
-    const text = params.prompt[0].text;
+    const text = params.prompt[0].text.replace(/^本轮网页范围：.*\n\n/, '');
     chunk('internal', 'agent_thought_chunk');
     if (text === '等待') return;
     if (text === '查询项目') {
@@ -59,10 +59,13 @@ createInterface({ input: process.stdin }).on('line', line => {
         options: [{ kind: 'allow_once', optionId: 'once' }, { kind: 'reject_once', optionId: 'no' }]
       } });
     }
-    if (text === '读取当前页面') return send({ id: 'page', method: 'session/request_permission', params: {
-      sessionId, toolCall: { title: 'Read', rawInput: { variant: 'MCPTool', tool_name: page.name + '__read_current_page' } },
-      options: [{ kind: 'allow_once', optionId: 'once' }]
-    } });
+    if (text.startsWith('读取当前页面')) {
+      pageArgs = text.length > 6 ? JSON.parse(text.slice(6)) : { outline: true };
+      return send({ id: 'page', method: 'session/request_permission', params: {
+        sessionId, toolCall: { title: 'Read', rawInput: { variant: 'MCPTool', tool_name: page.name + '__read_current_page' } },
+        options: [{ kind: 'allow_once', optionId: 'once' }]
+      } });
+    }
     if (text === '执行') return send({ id: 'approval', method: 'session/request_permission', params: {
       sessionId, toolCall: { title: 'Shell', rawInput: { command: 'npm test' } },
       options: [{ kind: 'allow_always', optionId: 'always' }, { kind: 'allow_once', optionId: 'once' },
@@ -81,7 +84,7 @@ createInterface({ input: process.stdin }).on('line', line => {
     createInterface({ input: child.stdout }).on('line', line => {
       const { id, result } = JSON.parse(line);
       if (id === 1) rpc(2, 'tools/list', {});
-      if (id === 2) rpc(3, 'tools/call', { name: result.tools[0].name, arguments: { outline: true } });
+      if (id === 2) rpc(3, 'tools/call', { name: result.tools[0].name, arguments: pageArgs });
       if (id === 3) {
         child.stdin.end();
         finish(result.content[0].text);

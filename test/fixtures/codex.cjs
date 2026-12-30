@@ -80,7 +80,7 @@ lines.on('line', line => {
   } else if (method === 'turn/start') {
     const { threadId, input } = params;
     const turnId = 'turn-' + ++serial;
-    const text = input[0].text;
+    const text = input[0].text.replace(/^本轮网页范围：.*\n\n/, '');
     const turn = { id: turnId, status: 'inProgress' };
     if (text === '延迟启动') {
       // Hold the start response until the next chat sends a turn.

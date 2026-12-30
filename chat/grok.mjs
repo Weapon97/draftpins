@@ -124,7 +124,7 @@ export function startGrok(executable, cwd, send, onExit, { temporary } = {}) {
     const rules = temporary ? instructions + '\n当前没有关联项目。请根据问题与引用回答，不要搜索其他本地目录。' : instructions;
     const session = await rpc.request('session/new', {
       cwd, mcpServers: [page.config],
-      _meta: { rules: rules + '\n当前页面工具由 ' + page.config.name + ' 提供。', yoloMode: false, autoMode: permission === 'auto' }
+      _meta: { rules: rules + '\n页面读取工具由 ' + page.config.name + ' 提供。', yoloMode: false, autoMode: permission === 'auto' }
     });
     if (!uuid.test(session.sessionId)) throw new Error('Grok 未返回有效的会话 ID。');
     chat.sessionId = session.sessionId;
@@ -176,7 +176,7 @@ export function startGrok(executable, cwd, send, onExit, { temporary } = {}) {
       if (page && once?.optionId) {
         return rpc.write({ id, result: { outcome: { outcome: 'selected', optionId: once.optionId } } });
       }
-      const action = page ? '读取当前页面' : toolAction(tool);
+      const action = page ? '读取授权页面' : toolAction(tool);
       if (!page && chat.permission === 'read-only') {
         return deny('只读模式已拒绝：' + action + '（需要额外授权）。\n点「＋」新建对话，选「请求批准」后重试。');
       }

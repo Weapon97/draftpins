@@ -8,6 +8,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
 import { exportBackup, restoreBackup } from '../extension/backup.js';
+import { blankRegistry } from '../extension/model.js';
+import { chooseProject } from '../extension/groups.js';
+import { addGroupPages } from '../extension/group-management.js';
 import { chatFixture, nativeSupported } from './fixtures/chat.js';
 
 const extension = fileURLToPath(new URL('../extension', import.meta.url));
@@ -737,7 +740,7 @@ test('Side Chat 当前页面：按需读取动态文字，按网址记住开关�
   await enable('site');
   const id = await worker.evaluate(async () => (await chrome.tabs.query({ active: true }))[0].id);
   let panel;
-  const enabled = () => panel.evaluate(() => document.querySelector('#page-context').getAttribute('aria-pressed'));
+  const enabled = () => panel.evaluate(() => document.querySelector('#page-context').dataset.scope === 'current');
   async function open() {
     await quickEntry();
     await press('问 Agent');
@@ -753,7 +756,7 @@ test('Side Chat 当前页面：按需读取动态文字，按网址记住开关�
     return (await chat.calls()).at(-1);
   }
   await open();
-  assert.equal(await enabled(), 'true');
+  assert.equal(await enabled(), true);
   assert.match(await panel.evaluate(() => document.querySelector('#page-context').title), /订单规则/);
   await panel.select('project', '0');
   await ask('普通问题');
@@ -769,11 +772,14 @@ test('Side Chat 当前页面：按需读取动态文字，按网址记住开关�
   assert.match(section.result.contentItems[0].text, /运费为 123 元/);
   assert.doesNotMatch(section.result.contentItems[0].text, /特殊情况|退货流程/);
   await panel.press('#page-context');
-  await until(async () => (await enabled()) === 'false', '未关闭页面读取');
+  assert.ok(await panel.evaluate(() => document.querySelector('#scope-options [data-scope=group]').disabled &&
+    document.querySelector('#scope-options [data-scope=selected]').disabled));
+  await panel.press('#scope-options [data-scope=none]');
+  await until(async () => !await enabled(), '未关闭页面读取');
   assert.equal((await ask('读取当前页面')).result.success, false);
   await page.reload();
   await open();
-  assert.equal(await enabled(), 'false');
+  assert.equal(await enabled(), false);
   await selectText(page, '#quote');
   await press('询问 Agent');
   await until(() => panel.evaluate(() => !!document.querySelector('#references .ref')), '关闭后不能引用');
@@ -782,6 +788,7 @@ test('Side Chat 当前页面：按需读取动态文字，按网址记住开关�
   assert.match(input, /退货流程/);
   assert.doesNotMatch(input, /旧金额/);
   await panel.press('#page-context');
+  await panel.press('#scope-options [data-scope=current]');
   await page.locator('main').evaluate(main => main.append('长文'.repeat(4500) + '全文末尾'));
   const first = JSON.parse((await ask('读取当前页面')).result.contentItems[0].text);
   assert.equal(first.text.length, 8000);
@@ -789,10 +796,113 @@ test('Side Chat 当前页面：按需读取动态文字，按网址记住开关�
   assert.equal(second.nextOffset, null);
   assert.match(second.text, /全文末尾$/);
   await panel.press('#page-context');
-  await until(async () => (await enabled()) === 'false', '未恢复关闭状态');
+  await panel.press('#scope-options [data-scope=none]');
+  await until(async () => !await enabled(), '未恢复关闭状态');
   await page.goto(base + '/other');
   await open();
-  assert.equal(await enabled(), 'true');
+  assert.equal(await enabled(), true);
+});
+
+test('Side Chat 本组页面：两种 CLI 按需读取，指定范围隔离同组页面和刷新后的文档', { skip: !nativeSupported }, async t => {
+  const { page, worker, browser, base, chat, show, press, extensionView, until, ui } = await workspace(t, { nativeChat: true });
+  await chat.addGrok();
+  chat.install(new URL(worker.url()).host);
+  const registry = blankRegistry();
+  const records = { registry };
+  const group = chooseProject(registry, { projectName: '退款改版' });
+  const [orders, doc, closed] = addGroupPages(registry, group.id, [
+    { url: base + '/orders?private=hidden', title: '订单详情' },
+    { url: base + '/requirements', title: '退款需求说明', role: 'document' },
+    { url: base + '/reconcile.html', title: '对账原型' }
+  ], records);
+  const other = chooseProject(registry, { projectName: '另一组' });
+  const [outside] = addGroupPages(registry, other.id, [{ url: base + '/rules', title: '其他分组的机密' }], records);
+  await worker.evaluate(records => chrome.storage.local.set(records), records);
+  const target = await browser.newPage();
+  await target.goto(doc.url);
+  await page.bringToFront();
+  await page.goto(orders.url);
+  await show('退款改版');
+  await press('问 Agent', '.chat-trigger');
+  const id = await worker.evaluate(async () => (await chrome.tabs.query({ active: true }))[0].id);
+  const url = new URL('side-chat.html?tab=' + id, worker.url()).href;
+  let panel = await extensionView(url);
+  const wait = (check, reason) => until(() => panel.evaluate(check), reason);
+  async function ask(args) {
+    const before = await panel.evaluate(() => document.querySelectorAll('.assistant').length);
+    await panel.type('question', '读取当前页面' + JSON.stringify(args));
+    await panel.press('#send');
+    await until(() => panel.evaluate(n => document.querySelectorAll('.assistant').length > n &&
+      document.querySelector('#progress').hidden, before), '未收到页面工具结果');
+    return panel.evaluate(() => document.querySelector('.assistant:last-child .note').innerText);
+  }
+  await panel.select('project', '0');
+  await panel.type('question', '结合需求说明，退款前要核对哪些条件？');
+  await panel.press('#page-context');
+  await wait(() => !document.querySelector('#scope-options [data-scope=group]').disabled, '未发现同组的后台文档');
+  assert.equal(await panel.evaluate(() => document.querySelector('#group-count').textContent), '可读 2 / 3 页');
+  await panel.screenshot(new URL('../test-results/side-chat-scope.png', import.meta.url));
+  await panel.press('#scope-options [data-scope=selected]');
+  await panel.press('#page-options input[value="' + doc.pageId + '"]');
+  await panel.screenshot(new URL('../test-results/side-chat-select.png', import.meta.url));
+  await page.keyboard.press('Escape');
+  assert.equal(await panel.evaluate(() => document.querySelector('#question').value), '结合需求说明，退款前要核对哪些条件？');
+  assert.match(await ask({ pageId: doc.pageId }), /只允许读取当前页面/);
+  await panel.press('#page-context');
+  await panel.press('#scope-options [data-scope=group]');
+  const directory = await ask({ listPages: true });
+  assert.match(directory, /退款需求说明/);
+  assert.match(directory, /订单详情/);
+  assert.doesNotMatch(directory, /财务入账|机密|对账原型|private|http:/);
+  assert.equal(JSON.parse((await chat.calls()).at(-1).result.contentItems[0].text).pages[1].document, true);
+  assert.match(await ask({ pageId: outside.pageId }), /不在本轮授权/);
+  assert.match(await ask({ pageId: closed.pageId }), /不在本轮授权/);
+  assert.equal(browser.pages().length, 2);
+  await target.locator('main').evaluate(main => main.append('审核前须复核金额'));
+  assert.match(await ask({ pageId: doc.pageId, query: '复核' }), /审核前须复核金额/);
+  assert.ok(await panel.evaluate(() => document.querySelector('#messages').innerText.includes('已读取《退款需求说明》')));
+  await panel.press('#page-context');
+  await panel.press('#scope-options [data-scope=selected]');
+  await panel.press('#page-options input');
+  await panel.press('#apply-pages');
+  assert.doesNotMatch(await ask({ listPages: true }), /订单详情/);
+  assert.match(await ask({}), /不在本轮授权/);
+  assert.match(await ask({ pageId: orders.pageId }), /不在本轮授权/);
+  await panel.press('#agent');
+  await panel.press('[data-provider=grok]');
+  await wait(() => document.querySelector('#model-options button[title=fast]')?.textContent === 'Grok Fast', '未显示 Grok');
+  await panel.press('#model-options button[title=fast]');
+  await wait(() => document.querySelector('#model-name').textContent === 'Grok Fast', '未选择 Grok');
+  assert.match(await ask({ listPages: true }), /退款需求说明/);
+  assert.match(await ask({ pageId: doc.pageId }), /财务入账/);
+  await worker.evaluate(url => chrome.storage.local.set({ ['chat-page:' + url]: false }), doc.url);
+  assert.match(await ask({ pageId: doc.pageId }), /已关闭读取/);
+  await worker.evaluate(url => chrome.storage.local.remove('chat-page:' + url), doc.url);
+  await target.reload();
+  assert.match(await ask({ pageId: doc.pageId }), /页面已关闭、刷新或切换分组|页面未就绪/);
+  await panel.press('#page-context');
+  await panel.press('#scope-options [data-scope=selected]');
+  const opened = browser.waitForEvent('page');
+  await panel.press('#page-options button');
+  const extra = await opened;
+  await extra.waitForURL(closed.url);
+  const session = await browser.newCDPSession(extra);
+  await until(() => ui(function () {
+    return this.querySelector('.group-trigger')?.textContent === '退款改版';
+  }, null, session), '新开的标签页未切到本组');
+  await page.bringToFront();
+  await panel.press('#refresh-pages');
+  await wait(() => !document.querySelector('#refresh-pages').disabled, '页面列表未更新');
+  assert.equal(await panel.evaluate(() => document.querySelectorAll('#page-options input:enabled').length), 3,
+    await panel.evaluate(() => document.querySelector('#page-options').innerText));
+  await panel.press('#page-options input[value="' + closed.pageId + '"]');
+  await panel.press('#apply-pages');
+  assert.match(await ask({ pageId: closed.pageId }), /对账原型/);
+  await page.reload();
+  await show('退款改版');
+  await press('问 Agent', '.chat-trigger');
+  panel = await extensionView(url);
+  await wait(() => document.querySelector('#page-context').dataset.scope === 'current', '刷新后继承了扩大范围的授权');
 });
 
 test('Side Chat 代码块：迁移流程保留缩进，长行只在块内滚动', { skip: !nativeSupported }, async t => {
@@ -860,6 +970,7 @@ test('Side Chat 仅 Grok：不沿用失效的 Codex 授权，单 CLI 可直接�
     'Grok 未能在只读模式下读取页面目录');
   assert.doesNotMatch(await panel.evaluate(() => document.querySelector('.assistant:last-child').innerText), /已结算/);
   await panel.press('#page-context');
+  await panel.press('#scope-options [data-scope=none]');
   await panel.type('question', '读取当前页面');
   await panel.press('#send');
   await until(() => panel.evaluate(() => document.querySelector('.assistant:last-child')?.innerText.includes('未授权')),

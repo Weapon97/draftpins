@@ -220,7 +220,7 @@ process.stdout.on('error', shutdown);
 process.on('SIGTERM', shutdown);
 process.on('SIGHUP', shutdown);
 send({ type: 'ready', projects, supportsModels: true, supportsTemporary: true, supportsPermissions: true,
-  supportsProjectRecall: true, supportsPage: true,
+  supportsProjectRecall: true, supportsPage: true, supportsGroupPages: true,
   providers: [...providers].map(([id, { name, permissions, fixedPermission, proxyAddress }]) =>
     ({ id, name, permissions, fixedPermission, proxyAddress }))
 });
