@@ -1,0 +1,9 @@
+#!/bin/sh
+
+# Do not publish intermediate commits made on a detached HEAD during rebase.
+git symbolic-ref --quiet HEAD >/dev/null || exit 0
+
+if ! git -c push.autoSetupRemote=true push; then
+  echo 'DraftPins：提交已保存在本地，自动推送失败。请检查上方错误后重试 git push。' >&2
+  exit 1
+fi

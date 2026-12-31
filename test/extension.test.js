@@ -2551,6 +2551,45 @@ test('弹窗删除指定组：核对最新记录，清理跨页讨论和移出�
   assert.deepEqual(Object.keys(archive.attachments), ['stay']);
 });
 
+test('备忘录里直接贴便签，沿用所选分组，取下后仍可从列表查看', async t => {
+  const { page, enable, base, popup, press, show, ui, until, readStorage } = await workspace(t);
+  await page.goto(base + '/orders');
+  await enable();
+  const tool = await popup();
+  await tool.evaluate(() => document.querySelector('#settings summary').click());
+  await tool.select('project', '');
+  await tool.type('project-name', '费用审批');
+  await tool.click('track');
+  await press('备忘录', '.launcher button');
+  await press('整个分组', '.memo-panel button');
+  await press('贴便签', '.memo-panel button');
+  await page.mouse.click(280, 260);
+  await until(() => ui(function () { return this.activeElement?.matches('.sticky-editor textarea'); }), '未打开分组便签');
+  await page.keyboard.insertText('退款前先核对入账状态');
+  await press('保存便签');
+  await show('退款前先核对入账状态');
+  await press('备忘录 1', '.launcher button');
+  await show('已贴本页');
+  await page.mouse.move(0, 0);
+  await page.screenshot({ path: 'test-results/memo-list.png',
+    clip: await ui(function () { return this.querySelector('.drawer').getBoundingClientRect().toJSON(); }) });
+  await page.setViewportSize({ width: 360, height: 720 });
+  await press('本页', '.memo-panel button');
+  await show('还没有备忘录');
+  await press('整个分组', '.memo-panel button');
+  await press('退款前先核对入账状态', '.memo-row strong');
+  await press('从本页取下');
+  await show('贴到本页');
+  await press('‹ 整个分组备忘录');
+  await show('退款前先核对入账状态');
+  assert.ok(await ui(function () { return !this.querySelector('.memo-list').innerText.includes('已贴本页'); }));
+  const { memos } = exportBackup(await readStorage());
+  assert.equal(memos.length, 1);
+  assert.equal(memos[0].scope, 'group');
+  assert.equal(memos[0].entries.length, 1);
+  assert.equal(memos[0].placements[0].hidden, true);
+});
+
 test('加入只建关联，确认迁移才合并同页两组的批注、截图和复查记录', async t => {
   const { page, enable, base, worker, site, ui, until, press, show, readStorage, downloads } = await workspace(t);
   await page.goto(base + '/orders');
@@ -2566,7 +2605,8 @@ test('加入只建关联，确认迁移才合并同页两组的批注、截图�
     await press('关闭', '.drawer button');
   }
   await annotate('历史退款规则');
-  await press('贴便签', '.launcher button');
+  await press('备忘录', '.launcher button');
+  await press('贴便签', '.memo-panel button');
   await page.mouse.click(520, 240);
   await until(() => ui(function () { return this.activeElement?.matches('.sticky-editor textarea'); }), '便签未打开');
   await page.keyboard.insertText('历史便签');
@@ -2887,7 +2927,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   });
   const normalDock = await dockState();
   assert.deepEqual([normalDock.center, normalDock.bottom, normalDock.labels],
-    [360, 22, ['移动工具栏', '未分组', '写批注', '本页批注 1', '贴便签', '备忘录', '问 Agent', '隐藏批注标记', '批注标记样式', '收起工具栏']], '本页批注按对话计数，回复不单独计数');
+    [360, 22, ['移动工具栏', '未分组', '写批注', '本页批注 1', '备忘录', '问 Agent', '隐藏批注标记', '批注标记样式', '收起工具栏']], '本页批注按对话计数，回复不单独计数');
   await press('收起工具栏');
   assert.deepEqual((await dockState()).labels, ['展开工具栏']);
   await page.reload();
@@ -2970,6 +3010,9 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   assert.equal(await ui(function () { return this.querySelector('.pin').hidden; }), true, '打开原生弹窗后背景标记应消失');
   await press('这里的批注 0', '.launcher button');
   await show('这个弹窗还没有批注');
+  await press('备忘录', '.tabs button');
+  await show('本页备忘录');
+  assert.ok(await ui(function () { return !this.querySelector('.memo-place'); }), '弹窗里不应允许贴便签');
   await press('关闭', '.drawer button');
   // Disabled controls can receive pointer events without a click. Read-only search
   // fields can open a second picker on press or focus, before the click arrives.
@@ -4509,9 +4552,10 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
 
   // Positioning a memo is a view change, not a revision to its contents.
   await press('关闭', '.drawer button');
-  await press('贴便签', '.launcher button');
+  await press('备忘录', '.launcher button');
+  await press('贴便签', '.memo-panel button');
   await page.keyboard.press('Escape');
-  await press('贴便签', '.launcher button');
+  await press('贴便签', '.memo-panel button');
   const menu = await page.locator('#orders').boundingBox();
   await page.mouse.click(menu.x + 6, menu.y + 6);
   await until(() => ui(function () { return this.activeElement?.matches('.sticky-editor textarea'); }), '没有在点击位置打开便签');

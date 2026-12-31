@@ -100,10 +100,10 @@ h3{font-size:13px;color:var(--muted);margin:6px 0}
 .empty{color:var(--muted);border-top:1px solid var(--line);padding:14px 0}
 .list{list-style:none;padding:0;margin:0}
 .list li+li{border-top:1px solid var(--line)}
-.sticky-button svg{fill:#ffea94;stroke-width:1.6}
-.sticky-button:hover svg{fill:#ffda54}
+.launcher-action:has(.memo-count) svg{fill:#ffea94;stroke-width:1.6}
 .placing-sticky{background:#ffdf5c0d}
-.placing-sticky~.launcher .pick span::before{content:'';display:inline-block;vertical-align:-1px;width:14px;height:14px;margin-right:7px;background:linear-gradient(-45deg,transparent 3px,#e4b932 3px 5px,#ffea94 5px)}
+.memo-place::before,.placing-sticky~.launcher .pick span::before{content:'';display:inline-block;vertical-align:-1px;width:14px;height:14px;background:linear-gradient(-45deg,transparent 3px,#e4b932 3px 5px,#ffea94 5px)}
+.placing-sticky~.launcher .pick span::before{margin-right:7px}
 .sticky-tools{gap:14px;font-size:13px}
 .sticky-tools:empty{display:none}
 .sticky-tools .action{background:#fff3b9;border-color:#eddf97}
@@ -153,7 +153,9 @@ h3{font-size:13px;color:var(--muted);margin:6px 0}
 .sticky-editor .delete-link{color:#5b5042}
 .sticky-layer:has(.sticky-editor) .sticky:not(.sticky-editor){pointer-events:none;opacity:.62}
 .ui:has(.sticky-editor) .sticky-layer{z-index:3}
-@media(max-width:540px){.sticky-button svg{display:none}.launcher .sticky-button{padding-inline:6px}}
+.memo-toolbar{flex-wrap:wrap}
+.memo-toolbar .actions{margin-left:auto}
+.memo-toolbar .actions button{font-size:13px;padding-inline:10px}
 .memo-count:empty,.memo-notice:empty,.memo-backlinks:empty{display:none}
 .memo-main>*+*,.memo-entry>*+*{margin-top:12px}
 .memo-main .search-scopes{margin:0}

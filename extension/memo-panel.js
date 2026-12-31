@@ -77,7 +77,7 @@ globalThis.prototypeNotesMemos = function ({
     sequence++;
     editing = false;
     selected = null;
-    const bar = el('div', 'line');
+    const bar = el('div', 'line memo-toolbar');
     const filters = el('div', 'search-scopes');
     if (hasGroup) {
       for (const [id, name] of Object.entries(scopes)) {
@@ -86,7 +86,15 @@ globalThis.prototypeNotesMemos = function ({
         filters.append(tab);
       }
     } else filters.append(el('strong', '', '本页备忘录'));
-    bar.append(filters, button('＋ 新建', () => edit({ scope }), 'action primary'));
+    const actions = el('div', 'actions');
+    const create = spot => edit({ scope, body: '' }, spot);
+    if (!inModal()) {
+      const post = button('贴便签', () => startPlace(create), 'action memo-place');
+      post.title = '在页面上选位置，新建' + scopes[scope] + '备忘录';
+      actions.append(post);
+    }
+    actions.append(button('＋ 新建', () => create(), 'action primary'));
+    bar.append(filters, actions);
     const search = el('label', 'thread-search');
     const input = el('input');
     input.placeholder = '搜索标题或正文';
@@ -112,6 +120,7 @@ globalThis.prototypeNotesMemos = function ({
         const preview = item.title ? item.body : item.body.trim().split('\n').slice(1).join('\n');
         if (preview) row.append(el('span', 'memo-snippet', preview.replace(/^#{1,3} |\*\*/gm, '')));
         const info = [listTime(item.at, new Date())];
+        if (!item.sticky.hidden) info.push('已贴本页');
         if (item.author === 'agent') info.push('Agent');
         if (item.imageIds.length) info.push(item.imageIds.length + ' 张图片');
         const tasks = item.body.match(/^- \[[ xX]\]/gm);
@@ -417,7 +426,6 @@ globalThis.prototypeNotesMemos = function ({
 
   return {
     refresh, backlinks, visible: notes.visible, position: notes.position, destroy: notes.destroy,
-    newSticky: spot => edit({ scope: 'page', body: '' }, spot),
     mount(parent) {
       parent.append(root);
       if (editing) return;

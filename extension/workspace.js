@@ -36,7 +36,7 @@
   const pencilPath = 'M15 5l4 4M4 16 16.5 3.5a2.83 2.83 0 0 1 4 4L8 20l-5 1z';
   let writeButton, listButton, listLabel, listCount, returnButton, pickHint, pickCancel;
   let markerControls, eyeButton, markerMenu, groups, groupPagesButton, chatButton;
-  let memos, memoButton, memoCount, stickyButton, stickyLayer;
+  let memos, memoButton, memoCount, stickyLayer;
   let grip, previousButton, nextButton, reviewButton, movingToolbar, toolbarToggle;
   let toolbarCollapsed = false;
   let markersHidden = false;
@@ -568,9 +568,6 @@
     memoButton.setAttribute('aria-label', '备忘录');
     memoCount = el('span', 'memo-count');
     memoButton.append(memoCount);
-    stickyButton = toolbarButton('贴便签', 'M5 3h14a2 2 0 0 1 2 2v10l-6 6H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM15 21v-6h6M7 10h8M11 6v8',
-      () => startPlace(memos.newSticky));
-    stickyButton.classList.add('sticky-button');
     stickyLayer = el('div', 'sticky-layer');
     previousButton = iconButton('上一条批注', 'M15 5l-7 7 7 7', () => stepThread(-1));
     nextButton = iconButton('下一条批注', 'M9 5l7 7-7 7', () => stepThread(1));
@@ -607,7 +604,7 @@
     pickLink = button('选择位置', () => startPick(), 'launcher-action primary');
     linkBar.append(iconFor(chainPath), linkHint, pickLink, button('取消', cancelLink, 'launcher-action'));
     launcher.append(grip, groups.trigger, groups.menu, groupPagesButton, writeButton, previousButton, listButton,
-      nextButton, stickyButton, memoButton, chatButton, reviewButton, markerControls, toolbarToggle, returnButton, picker, linkBar);
+      nextButton, memoButton, chatButton, reviewButton, markerControls, toolbarToggle, returnButton, picker, linkBar);
     composer = el('section', 'composer');
     composer.setAttribute('aria-label', '新批注');
     status = el('div', 'status');
@@ -1179,7 +1176,7 @@
     pick = null;
     drawOutline(null);
     render();
-    (panel ? drawer.querySelector('.pick-entry') : writeButton)?.focus({ preventScroll: true });
+    (panel ? drawer.querySelector('.pick-entry, .memo-place, .sticky-tools button') : writeButton)?.focus({ preventScroll: true });
   }
 
   function updatePickHint() {
@@ -1685,7 +1682,6 @@
     toolbarToggle.setAttribute('aria-expanded', String(!toolbarCollapsed));
     launcher.classList.toggle('collapsed', toolbarCollapsed && !toolbarToggle.hidden);
     const hideTools = toolbarToggle.hidden || toolbarCollapsed;
-    stickyButton.hidden = hideTools || Boolean(modal);
     memos?.visible(!panel && !markersHidden && !modal && !pick && !compose && !revealing && !linking);
     card.hidden = !panel || view !== 'card' || Boolean(pick || compose || revealing);
     drawer.hidden = !panel || view === 'card' || Boolean(pick || compose || revealing);
@@ -1762,7 +1758,7 @@
       identity.append(el('h1', '', page.title));
       heading.append(identity, closeButton(() => {
         closeDrawer();
-        (view === 'group' ? groupPagesButton : listButton).focus({ preventScroll: true });
+        (view === 'group' ? groupPagesButton : view === 'memos' ? memoButton : listButton).focus({ preventScroll: true });
       }));
       const header = el('header', 'header');
       const meta = el('div', 'header-meta actions');
