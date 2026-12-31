@@ -1876,6 +1876,8 @@ test('批注详情：已解决的跨版本对话、收起的操作菜单与窄�
   await show('页面已更新');
   await press('关闭版本提醒');
   await press('本页批注 1', '.launcher button');
+  await show('没有未解决的批注。');
+  await press('已解决', '.state-option');
   await press('126', '.thread .num');
   await show('当前 V2');
   await page.mouse.move(0, 0);
@@ -2018,6 +2020,7 @@ test('Markdown 批注：预览、浮卡、方案、备份和离线评审单共�
   assert.equal(thread.solutions[1].format, 'markdown');
   assert.equal(thread.records.at(-1).format, undefined);
   await press('本页批注 1');
+  await press('全部', '.state-option');
   await shot('.drawer', 'export-menu');
   await press('选择模板并预览', '.report-actions button');
   assert.equal(await ui(function () {
@@ -3441,6 +3444,11 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await press('关闭', '.drawer button');
   await pinHasColor(1, '#7547bd');
   await press('本页批注 5', '.launcher button');
+  assert.deepEqual(await ui(function () {
+    return [this.querySelector('.state-option[aria-pressed=true]').dataset.state,
+      this.querySelectorAll('.list li:not([hidden]) .thread').length,
+      this.querySelector('.list li:not([hidden]) .num')?.textContent];
+  }), ['open', 4, '5']);
   await press('部分解决', '.state-option');
   await press('搜索批注、回复或位置', '.thread-search input');
   await page.keyboard.insertText('管理员');
@@ -3515,6 +3523,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await show('文字变了：「退款」→「申请退款」');
   assert.ok(await ui(function () { return this.querySelector('.banner').hidden && !this.querySelector('.version-notice'); }));
   await press('批注');
+  await press('部分解决', '.state-option');
   await show('未找到原位置');
   await press('1', '.thread .num');
   await until(() => ui(function () {
@@ -3931,6 +3940,7 @@ test('跟踪在线 HTML、评论时间线、差异、回退和备份', { timeout
   await press('订单迭代', '.group-trigger');
   await press('未分组', '.group-menu button');
   await press('本页批注 5', '.launcher button');
+  await press('部分解决', '.state-option');
   await press('1', '.thread .num');
   await show('以财务入账时间为准。');
   assert.ok(await copyPng('share-legacy', '复制当前批注') > 480);

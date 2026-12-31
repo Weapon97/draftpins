@@ -45,9 +45,8 @@
   let panel = false, view = 'threads', threadId, pick, compose, historyView;
   let timelineOpen = false, revealing = false;
   let modal = null, modalIdentity = null, listedThreads = '';
-  let threadQuery = '', wideSearch = false, searchPreview, resultScroll = 0;
-  let filterColor = '';
-  let filterStatus = 'all';
+  let threadQuery, filterColor, filterStatus, wideSearch, searchPreview, resultScroll;
+  resetThreadFilters();
   let matches = new Map(), pinsById = new Map(), rowStatus = new Map();
   let preview, previewPin, reviewVisit, backToReview = false;
   const reviews = new Map();
@@ -215,12 +214,7 @@
     observer?.disconnect();
     memos?.destroy();
     memos = null;
-    threadQuery = '';
-    filterColor = '';
-    filterStatus = 'all';
-    wideSearch = false;
-    searchPreview = null;
-    resultScroll = 0;
+    resetThreadFilters();
     linking = null;
     page = sourceUrl = version = transition = refreshing = undefined;
     markersHidden = false;
@@ -493,12 +487,7 @@
     if (next === modal && sameLayer(identity, modalIdentity)) return false;
     modal = next;
     modalIdentity = identity;
-    threadQuery = '';
-    filterColor = '';
-    filterStatus = 'all';
-    wideSearch = false;
-    searchPreview = null;
-    resultScroll = 0;
+    resetThreadFilters();
     panel = false;
     revealing = timelineOpen = false;
     view = 'threads';
@@ -1566,16 +1555,20 @@
     schedule(true);
   }
 
+  function resetThreadFilters() {
+    threadQuery = '';
+    filterColor = '';
+    filterStatus = 'open';
+    wideSearch = false;
+    searchPreview = null;
+    resultScroll = 0;
+  }
+
   function closeDrawer() {
     panel = false;
     if (view === 'search-preview') view = 'threads';
     if (version) setIssue('');
-    threadQuery = '';
-    filterColor = '';
-    filterStatus = 'all';
-    wideSearch = false;
-    searchPreview = null;
-    resultScroll = 0;
+    resetThreadFilters();
     highlight = null;
     drawOutline(null);
     render();
@@ -2124,7 +2117,7 @@
         ? '没找到匹配的批注，试试其他颜色。' : '没找到匹配的批注，试试其他关键词。';
       if (!filtering && threads.length && !count) {
         empty.hidden = false;
-        empty.textContent = '没有符合这个状态的批注。';
+        empty.textContent = filterStatus === 'open' ? '没有未解决的批注。' : '没有符合这个状态的批注。';
       }
     }
     field.addEventListener('input', filter);
