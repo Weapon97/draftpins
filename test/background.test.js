@@ -10,7 +10,7 @@ test('仅按授权唤醒同组唯一已卸载的旧页，不接管、不新建�
   const route = { id: 'page', url: new URL(url).href, groupIds: ['a', 'b'] };
   const index = { projects: [{ id: 'a' }, { id: 'b' }], routes: [route] };
   const grant = { all: true, agentId: 'reviewer', live: true, background: true, write: true };
-  const tab = { id: 5, windowId: 1, url: route.url, discarded: true };
+  const tab = { id: 5, windowId: 1, url: route.url + '?t=1798682624223', discarded: true };
   const candidates = [tab];
   const reloaded = [];
   const session = { 'group:5': 'b' };
@@ -40,6 +40,10 @@ test('仅按授权唤醒同组唯一已卸载的旧页，不接管、不新建�
   await assert.rejects(runTool(grant, 'close_tab', { groupId: 'b', tabId: 5 }, index, {}), /只能关闭/);
   tab.frozen = true;
   await assert.rejects(resume('b'), /已卸载/);
+  // A previously enrolled timestamped link in another group must not
+  // become a live tab for the clean URL after filtering to group b.
+  index.routes.push({ id: 'other', url: tab.url, groupIds: ['a'] });
+  await assert.rejects(resume('b'), /唯一/);
   assert.deepEqual(reloaded, [5]);
 });
 

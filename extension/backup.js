@@ -1,4 +1,4 @@
-import { pageKey, pageUrl, prototypeAt, scopesOverlap, snapshotKey, webAddress } from './model.js';
+import { pageKey, documentAddress, prototypeAt, scopesOverlap, snapshotKey, webAddress } from './model.js';
 import { discussion, discussionKey, expandPage, storedPage } from './linked-threads.js';
 import { attachmentKey } from './capture.js';
 import { allGroups, memoKey, migrateGroups } from './groups.js';
@@ -75,9 +75,9 @@ export function restoreBackup(backup) {
       if (documentGroupIds.length) route.documentGroupIds = documentGroupIds;
       check(ids.every(group => projectIds.has(group)) && new Set(ids).size === ids.length);
     }
-    check(pageUrl(url, true) === url && url && !registry.routes.some(route => route.url === url));
+    check(documentAddress(url, true) === url && url && !registry.routes.some(route => route.url === url));
     if (entryUrl) {
-      check(pageUrl(entryUrl) === entryUrl && webAddress(entryUrl)?.origin === new URL(url).origin);
+      check(documentAddress(entryUrl) === entryUrl && webAddress(entryUrl)?.origin === new URL(url).origin);
       if (legacy) check(prototype && prototypeAt(registry, entryUrl) === prototype);
     }
     registry.routes.push(route);

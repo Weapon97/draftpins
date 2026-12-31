@@ -1,5 +1,5 @@
 import { selectedGroup, tabGroupKey } from './groups.js';
-import { pageUrl, sitePattern, webAddress } from './model.js';
+import { pageResolver, sitePattern, webAddress } from './model.js';
 
 // A tab ID is only unique for this browser session. Keep ownership across
 // worker restarts, but never across browser restarts or a new Agent identity.
@@ -82,9 +82,9 @@ export async function withVisibleTab(tab, capture) {
 
 // Resuming is an explicit alternative to creating a managed copy. Never
 // change the user's group selection, take ownership or reload a live page.
-async function resumeTab(windowId, route, groupId) {
+async function resumeTab(windowId, route, groupId, resolve) {
   const tabs = await chrome.tabs.query({ windowId, url: sitePattern(route.url) });
-  const matches = tabs.filter(tab => !tab.incognito && pageUrl(tab.url, true) === route.url);
+  const matches = tabs.filter(tab => !tab.incognito && resolve(tab.url) === route.url);
   const keys = await chrome.storage.session.get(matches.map(tab => tabGroupKey(tab.id)));
   const candidates = matches.filter(tab => selectedGroup(route, keys[tabGroupKey(tab.id)]) === groupId);
   if (candidates.length !== 1) throw new Error('当前窗口没有唯一的同组标签页，请用 list_pages 核对。');
@@ -101,12 +101,12 @@ async function resumeTab(windowId, route, groupId) {
   return { tabId: id, reused: true };
 }
 
-export async function openTab(grant, url, groupId, resumeRoute) {
+export async function openTab(grant, url, groupId, resumeRoute, resolve) {
   const address = typeof url === 'string' && /^https?:\/\//i.test(url) && webAddress(url);
   if (!address) throw new Error('请提供不含账号或密码的完整 HTTP 或 HTTPS 链接。');
   const window = await chrome.windows.getLastFocused({ windowTypes: ['normal'] });
   if (window.incognito) throw new Error('请先打开普通浏览器窗口。');
-  if (resumeRoute) return resumeTab(window.id, resumeRoute, groupId);
+  if (resumeRoute) return resumeTab(window.id, resumeRoute, groupId, resolve);
   const openedAt = Date.now();
   const tab = await chrome.tabs.create({ windowId: window.id, url: address.href, active: false });
   const owner = { agentId: grant.agentId, groupId, openedAt };
@@ -145,14 +145,14 @@ export async function closeTab(grant, tabId, groupId) {
 
 // A matching URL is not proof that the content script has read this version.
 // Never return a destination URL or identifiers outside the authorized routes.
-export async function tabStatus(grant, tabId, groupId, routes) {
+export async function tabStatus(grant, tabId, groupId, routes, resolve = pageResolver(routes)) {
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   const keys = await chrome.storage.session.get([tabKey(tabId), tabGroupKey(tabId)]);
   const owner = keys[tabKey(tabId)];
   const history = recent(tabId);
   const owned = Boolean(grant.agentId && owner?.agentId === grant.agentId);
   const known = owned || Boolean(grant.agentId && history?.agentId === grant.agentId);
-  const url = pageUrl(tab?.url, true);
+  const url = resolve(tab?.url);
   const route = routes.find(item => item.url === url);
   if (tab?.incognito || (!known && (!route || (!grant.background && !tab?.active)))) {
     return { state: 'out_of_scope', retryable: false, managed: false, reason: '标签页不在当前查看范围。' };

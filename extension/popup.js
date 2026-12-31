@@ -1,4 +1,4 @@
-import { fileName, pageUrl, personalProject } from './model.js';
+import { fileName, documentAddress, personalProject } from './model.js';
 import { exportBackup } from './backup.js';
 import { orderedGroups, selectedGroup } from './groups.js';
 import './group-confirm.js';
@@ -10,7 +10,7 @@ const project = $('project');
 const setting = $('settings');
 const replacement = $('replacement');
 const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-const url = pageUrl(tab?.url, true);
+const url = documentAddress(tab?.url, true);
 const address = url && new URL(url);
 const localFile = address?.protocol === 'file:';
 const localName = localFile ? fileName(address) : '';
@@ -118,7 +118,7 @@ async function saveSettings(settings) {
     showStatus('已保存页面设置');
     // A tab without a running content script reads the latest settings when the panel is opened.
     void chrome.tabs.sendMessage(tab.id, {
-      type: 'workspace:labels', url, pageId: route.id, title, projectName
+      type: 'workspace:labels', url: route.url, pageId: route.id, title, projectName
     }).catch(() => {});
   } catch (error) {
     showStatus(error.message, true);

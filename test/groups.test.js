@@ -34,6 +34,24 @@ test('本地 HTML 可从已选标签页加入分组，Agent 不能按文件路�
   assert.deepEqual(index.routes[0].groupIds, ['orders']);
 });
 
+test('加组时去掉新网址的时间戳，保留已有页面及其独立备份', () => {
+  const url = 'https://demo.example/PRD.html';
+  const old = url + '?t=1798682624223';
+  const registry = { groupsVersion: 2, projects: [{ id: 'docs', name: '需求' }], routes: [] };
+  const records = { registry };
+  const pages = addGroupPages(registry, 'docs', [{ url: old }, { url: url + '#version-history' }], records);
+  assert.equal(pages.length, 1);
+  assert.equal(pages[0].url, url);
+  registry.routes[0].url = old;
+  const [existing] = addGroupPages(registry, 'docs', [{ url }], records);
+  assert.equal(existing.pageId, pages[0].pageId);
+  assert.equal(existing.url, old);
+  addGroupPages(registry, 'docs', [{ url: url + '?id=2' }], records);
+  registry.routes[1].url = url;
+  const backup = exportBackup(records);
+  assert.deepEqual(exportBackup(restoreBackup(backup)).pages, backup.pages);
+});
+
 test('只建组、未加入页面时也能恢复备份', () => {
   const registry = { groupsVersion: 2, projects: [{ id: 'orders', name: '订单' }], routes: [] };
   const restored = restoreBackup(exportBackup({ registry }));

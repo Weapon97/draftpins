@@ -828,7 +828,7 @@ test('Side Chat 当前页面：按需读取动态文字，按网址记住开关�
     <textarea>私密备注</textarea><input value="私密账号"><div contenteditable>私密草稿</div>
     <p hidden>私密字段</p><span style="display:none">私密标签</span><h2>例外</h2><p>特殊情况</p>`);
   const url = base + '/orders?private=not-for-agent';
-  await page.goto(url);
+  await page.goto(url + '&t=1798682624223');
   await enable('site');
   const id = await worker.evaluate(async () => (await chrome.tabs.query({ active: true }))[0].id);
   let panel;
@@ -869,7 +869,7 @@ test('Side Chat 当前页面：按需读取动态文字，按网址记住开关�
   await panel.press('#scope-options [data-scope=none]');
   await until(async () => !await enabled(), '未关闭页面读取');
   assert.equal((await ask('读取当前页面')).result.success, false);
-  await page.reload();
+  await page.goto(url + '#version-history');
   await open();
   assert.equal(await enabled(), false);
   await selectText(page, '#quote');
@@ -1696,6 +1696,42 @@ test('默认隐藏入口：启用本页只匹配当前路由，启用本站不�
   await page.goto(base.replace('127.0.0.1', 'localhost') + '/orders');
   await inactive();
   assert.deepEqual(exportBackup(await readStorage()).pages, []);
+});
+
+test('时间戳和目录锚点共用已有批注、截图和版本，兼容旧网址且不改写备份', async t => {
+  const { page, base, worker, enable, press, show, readStorage, expectAnnotatedPage } = await workspace(t);
+  const url = base + '/orders';
+  const stamped = url + '?t=1798682624223';
+  await page.goto(url + '#version-history');
+  await enable();
+  await press('写批注');
+  await show('点一下要批注的位置');
+  await page.locator('#refund').click();
+  await show('新批注');
+  await page.keyboard.insertText('保留原来的批注');
+  await page.evaluate(() => history.replaceState({}, '', '?t=1798682624222'));
+  await press('保存批注');
+  await show('保留原来的批注');
+  const before = exportBackup(await readStorage());
+  assert.equal(before.pages[0].url, url);
+  await page.goto(stamped);
+  await expectAnnotatedPage();
+  await press('本页批注 1', '.launcher button');
+  await press('1', '.thread .num');
+  await show('保留原来的批注');
+  const saved = await readStorage();
+  assert.deepEqual(exportBackup(saved).pages, before.pages);
+
+  // Simulate an installation that originally enrolled the timestamped URL.
+  saved.registry.routes[0].url = stamped;
+  await worker.evaluate(registry => chrome.storage.local.set({ registry }), saved.registry);
+  await page.goto(url + '#version-history');
+  await expectAnnotatedPage();
+  await page.goto(url + '?t=1798682624224');
+  await expectAnnotatedPage();
+  const restored = exportBackup(restoreBackup(exportBackup(await readStorage())));
+  assert.deepEqual(restored.pages, [{ ...before.pages[0], url: stamped, lastThreadNumber: 1 }]);
+  assert.deepEqual(restored.attachments, before.attachments);
 });
 
 test('停用批注：页面与网站独立生效，跨标签同步，恢复后保留批注和版本', async t => {

@@ -1,4 +1,4 @@
-import { pageUrl, sitePattern } from './model.js';
+import { sitePattern } from './model.js';
 
 // Keep preferences outside the page registry. A stored pause flag is a
 // deliberate choice (true: paused, false: enabled); a missing key is neither.
@@ -34,11 +34,11 @@ export async function pausedUrls(urls) {
   }));
 }
 
-export async function setAvailability(url, { tabId, scope, enabled }) {
+export async function setAvailability(url, { tabId, scope, enabled }, resolve) {
   const scopes = keys(url);
   if (!Object.hasOwn(scopes, scope) || typeof enabled !== 'boolean') throw new Error('请选择批注范围。');
   const tab = await chrome.tabs.get(tabId);
-  if (tab.incognito || tab.pendingUrl || pageUrl(tab.url, true) !== url) {
+  if (tab.incognito || tab.pendingUrl || resolve(tab.url) !== url) {
     throw new Error('页面已切换，请重新打开 DraftPins。');
   }
   const key = scopes[scope];
@@ -48,7 +48,7 @@ export async function setAvailability(url, { tabId, scope, enabled }) {
   const pattern = scope === 'site' ? '*://' + new URL(url).hostname + '/*' : sitePattern(url);
   const tabs = await chrome.tabs.query({ url: pattern });
   for (const target of tabs) {
-    const address = pageUrl(target.url, true);
+    const address = resolve(target.url);
     if (!address || target.incognito || target.discarded || keys(address)[scope] !== key) continue;
     void chrome.tabs.sendMessage(target.id, { type: 'workspace:availability', url: address, enabled },
       { frameId: 0 }).catch(() => {});

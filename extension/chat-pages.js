@@ -1,6 +1,6 @@
 import { pausedUrls } from './availability.js';
 import { inGroup, selectedGroup, tabGroupKey } from './groups.js';
-import { fileName, pageUrl, personalProject } from './model.js';
+import { fileName, pageResolver, personalProject } from './model.js';
 
 export const pageAccessKey = url => 'chat-page:' + url;
 
@@ -25,6 +25,7 @@ async function identify(tabId, route, groupId, documentId) {
 }
 
 export async function groupCatalog(index, tab, only) {
+  const resolve = pageResolver(index.routes);
   const { groupId } = tab;
   const group = index.projects.find(item => item.id === groupId && item.id !== personalProject.id);
   if (!group) return;
@@ -32,7 +33,7 @@ export async function groupCatalog(index, tab, only) {
   const routes = index.routes.filter(route => inGroup(route, groupId) &&
     (!only || route.id === tab.pageId || only.has(route.id)));
   const origin = routes.find(route => route.id === tab.pageId && route.url === tab.url);
-  if (!origin || source.incognito || source.pendingUrl || pageUrl(source.url, true) !== tab.url) return;
+  if (!origin || source.incognito || source.pendingUrl || resolve(source.url) !== tab.url) return;
   const tabs = await chrome.tabs.query({ windowId: source.windowId });
   const urls = routes.map(route => route.url);
   const [groups, paused, access] = await Promise.all([
@@ -42,7 +43,7 @@ export async function groupCatalog(index, tab, only) {
   const byUrl = new Map();
   for (const item of tabs) {
     if (item.incognito) continue;
-    const url = pageUrl(item.url, true);
+    const url = resolve(item.url);
     if (!byUrl.has(url)) byUrl.set(url, []);
     byUrl.get(url).push(item);
   }

@@ -1,4 +1,4 @@
-import { pageUrl, personalProject } from './model.js';
+import { personalProject } from './model.js';
 import { pageAccessKey, pageChoices, readCurrentPage, readGroupPage } from './chat-pages.js';
 
 const path = id => `side-chat.html?tab=${id}`;
@@ -630,8 +630,8 @@ export function watchSideChats({ pageContext, catalog, openPage }) {
 
   return async (message, sender) => {
     const { tab, frameId } = sender;
-    const url = pageUrl(tab?.url, true);
-    if (!tab?.active || tab.incognito || frameId !== 0 || !url || url !== message.url) {
+    const { url } = message;
+    if (!tab?.active || tab.incognito || frameId !== 0 || !url) {
       throw new Error('页面已切换，请重新选择原文。');
     }
     const { text, target } = message;

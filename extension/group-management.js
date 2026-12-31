@@ -1,4 +1,4 @@
-import { blankPage, pageKey, pageUrl, personalProject } from './model.js';
+import { blankPage, pageKey, pageResolver, personalProject } from './model.js';
 import { chooseProject, inGroup, joinGroup, leaveGroup, newRoute, renameGroup, setDocumentRole } from './groups.js';
 import { deleteGroup } from './group-deletion.js';
 import { migrateUngroupedPages } from './group-migration.js';
@@ -13,6 +13,7 @@ export function canManageGroups(grant) {
 // The picker has already checked the selected tabs; MCP supplies exact URLs
 // or existing page IDs. Both paths keep the saved title and page history.
 export function addGroupPages(index, groupId, pages, changes) {
+  const resolve = pageResolver(index.routes);
   const byUrl = new Map(index.routes.map(route => [route.url, route]));
   const byId = new Map(index.routes.map(route => [route.id, route]));
   const entries = new Map();
@@ -23,7 +24,7 @@ export function addGroupPages(index, groupId, pages, changes) {
       route = byId.get(pageId);
       if (!route || url !== undefined) throw new Error('请用 list_pages 核对 pageId，或只提供网址。');
     } else {
-      const address = pageUrl(url, true);
+      const address = resolve(url);
       if (!address || new URL(address).hostname === 'chromewebstore.google.com') throw new Error(invalidUrl);
       route = byUrl.get(address);
       if (!route) {

@@ -5,9 +5,16 @@
       !['http:', 'https:', 'file:'].includes(location.protocol) || chrome.extension.inIncognitoContext) return;
   if (location.protocol === 'file:' && (location.host || !/\.html?$/i.test(location.pathname))) return;
 
-  function address() {
+  function rawAddress() {
     const [base, fragment] = location.href.split('#', 2);
     return /^!?\//.test(fragment ?? '') ? base + '#' + fragment : base;
+  }
+
+  // Only the worker has the complete registry, including historic URLs
+  // which would otherwise collide after stripping a timestamp.
+  function address() {
+    const raw = rawAddress();
+    return raw === current ? identity : raw;
   }
 
   const host = document.createElement('div');
@@ -114,9 +121,8 @@
     host.remove();
   }
 
-  let current = address(), revision = 0, mode, resuming;
-  function deactivate(next) {
-    ++revision;
+  let current = rawAddress(), identity = current, requested = current, revision = 0, mode, resuming;
+  function reset(next) {
     mode = next;
     hide();
     globalThis.prototypeNotesEntry.reset?.();
@@ -124,20 +130,26 @@
 
   async function open(intent, reconcile = false) {
     const active = ++revision;
-    current = address();
+    const raw = rawAddress();
+    requested = raw;
     // A single document can navigate between enabled and paused routes.
     const reply = await chrome.runtime.sendMessage({
-      type: 'prepare', url: current, intent, loaded: Boolean(globalThis.prototypeNotesWorkspace),
+      type: 'prepare', url: raw, intent, loaded: Boolean(globalThis.prototypeNotesWorkspace),
       chatLoaded: Boolean(globalThis.prototypeNotesEntry.hideSelection)
     });
     if (active !== revision) return false;
     if (reply.error) throw new Error(reply.error);
-    if (reconcile && reply.data === mode) return;
-    if (reply.data === 'off' || reply.data === 'paused') {
-      deactivate(reply.data);
+    const { mode: next, url } = reply.data;
+    current = raw;
+    if (reconcile && identity === url && next === mode) return;
+    const changed = identity !== url;
+    identity = url;
+    if (next === 'off' || next === 'paused') {
+      reset(next);
       return false;
     }
-    mode = reply.data;
+    if (changed && mode) reset();
+    mode = next;
     if (mode === 'quick' && !intent) {
       show();
       return false;
@@ -183,14 +195,16 @@
     }
   };
   chrome.runtime.onMessage.addListener((message, _sender, respond) => {
-    if (message.url !== address()) return;
+    if (message.url !== address() && message.url !== rawAddress()) return;
     if (message.type === 'workspace:availability') {
-      if (!message.enabled) deactivate('paused');
-      else if (!mode || mode === 'off' || mode === 'paused') resuming = open().catch(failed);
+      if (!message.enabled) {
+        ++revision;
+        reset('paused');
+      } else if (!mode || mode === 'off' || mode === 'paused') resuming = open().catch(failed);
       return;
     }
     if (message.type === 'workspace:removed') {
-      deactivate();
+      reset();
       void open().catch(failed);
       return;
     }
@@ -232,9 +246,14 @@
     return true;
   });
   navigation.addEventListener('currententrychange', () => {
-    if (address() === current) return;
-    deactivate();
-    void open().catch(failed);
+    const next = rawAddress();
+    if (next === requested) return;
+    // A replaceState that only refreshes the cache stamp must not tear
+    // down open editors or the chat window.
+    const queryChange = location.protocol !== 'file:' &&
+      next.replace(/\?[^#]*/, '') === current.replace(/\?[^#]*/, '');
+    if (!queryChange) reset();
+    void open(undefined, queryChange).catch(failed);
   });
   // A frozen document can miss scope changes or enrollment in another tab.
   const reconcile = () => void open(undefined, true).catch(failed);

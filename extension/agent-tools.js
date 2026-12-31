@@ -1,6 +1,6 @@
 import { canManageGroups, groupTools, manageGroup } from './group-management.js';
 import { inGroup, selectedGroup, tabGroupKey } from './groups.js';
-import { hasUserPinColor, pageUrl, pinColors, prototypeAt, sitePattern } from './model.js';
+import { hasUserPinColor, pageResolver, pinColors, prototypeAt, sitePattern } from './model.js';
 import { memoIndex, memoScopes, memoTools, runMemo } from './memos.js';
 import { commentFormats, isMessage, readable } from './message-images.js';
 import { captureInspection, captureRegion, waitForCaptureSlot } from './capture.js';
@@ -74,7 +74,7 @@ function conversation(page, thread, offset) {
 
 // Limit the browser query to the sites on this batch of authorized pages.
 // A site match alone is never a page match (notably for hash-based prototypes).
-async function matchingTabs(routes, tabId) {
+async function matchingTabs(resolve, routes, tabId) {
   const byUrl = new Map(routes.map(route => [route.url, []]));
   if (!routes.length) return byUrl;
   const candidates = tabId === undefined
@@ -82,23 +82,23 @@ async function matchingTabs(routes, tabId) {
     : [await chrome.tabs.get(tabId).catch(() => null)];
   for (const tab of candidates) {
     if (!tab?.url || tab.incognito || tab.pendingUrl) continue;
-    const url = pageUrl(tab.url, true);
+    const url = resolve(tab.url);
     byUrl.get(url)?.push(tab);
   }
   return byUrl;
 }
 
-async function liveTabs(routes, grant, tabId, groupId) {
+async function liveTabs(resolve, routes, grant, tabId, groupId) {
   const paused = await pausedUrls(routes.map(route => route.url));
   const [current] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   // Grants made before background inspection was offered remain foreground-only.
-  const matches = grant.background ? await matchingTabs(routes, tabId) : null;
+  const matches = grant.background ? await matchingTabs(resolve, routes, tabId) : null;
   const keys = matches ? [...matches.values()].flat().map(tab => tabGroupKey(tab.id)) : [];
   const groups = keys.length ? await chrome.storage.session.get(keys) : {};
   function select(route) {
     if (!matches) {
       if (current?.url && !current.incognito && !current.pendingUrl && (tabId === undefined || current.id === tabId) &&
-          pageUrl(current.url, true) === route.url) {
+          resolve(current.url) === route.url) {
         return paused.has(route.url) ? { tabState: 'paused' } : { tab: current, tabState: 'current' };
       }
       return {};
@@ -138,9 +138,9 @@ async function commentPhoto(tab, viewId, send, foregroundOnly) {
   }
 }
 
-async function liveTarget(route, name, args, grant) {
+async function liveTarget(resolve, route, name, args, grant) {
   if (!grant.live) throw new Error('当前连接不支持查看页面。');
-  const { tab, tabState } = (await liveTabs([route], grant, args.tabId, args.groupId)).get(route.id);
+  const { tab, tabState } = (await liveTabs(resolve, [route], grant, args.tabId, args.groupId)).get(route.id);
   if (!tab) {
     if (tabState === 'paused') throw new Error('此页面已停用批注，请在 DraftPins 插件弹窗中重新启用。');
     if (!grant.background) throw new Error('当前连接仅限前台，请切回该页。');
@@ -184,7 +184,7 @@ async function liveTarget(route, name, args, grant) {
       await send('finish', { viewId: view.viewId });
     }
   }
-  const after = (await liveTabs([route], grant, args.tabId, args.groupId)).get(route.id);
+  const after = (await liveTabs(resolve, [route], grant, args.tabId, args.groupId)).get(route.id);
   if (after.tab?.id !== tab.id || (!documentWrite && after.tabState !== tabState)) throw new Error('标签页已切换，请重新查看。');
   if (view.anchor && view.viewId) view.photo = await commentPhoto(tab, view.viewId, send, documentWrite);
   if (documentWrite) {
@@ -207,19 +207,20 @@ export async function runTool(grant, name, args, index, services) {
   // to this Agent and the exact group it was opened for.
   if (name === 'close_tab') return closeTab(grant, args.tabId, selected);
   if (selected && !index.projects.some(group => group.id === selected)) throw new Error('分组不存在，请先调用 list_projects。');
+  const resolve = pageResolver(index.routes);
   const routes = index.routes.filter(route =>
     (!selected || inGroup(route, selected)) && (grant.all || (grant.pageId
       ? route.id === grant.pageId && route.url === grant.url : inGroup(route, grant.projectId))));
   if (name === 'open_tab') {
-    const url = pageUrl(args.url, true);
+    const url = resolve(args.url);
     const route = routes.find(route => route.url === url);
     if (selected && !route) throw new Error('该网址不在指定分组，请先核对网址和分组。');
     if (url && await isPaused(url)) throw new Error('此页面已停用批注，请在 DraftPins 插件弹窗中重新启用。');
     if (args.resumeDiscarded && (!args.groupId || !grant.live || !grant.background || !grant.write)) {
       throw new Error('唤醒已卸载的页面需要指定 groupId，并允许后台交互。');
     }
-    const opened = await openTab(grant, args.url, selected, args.resumeDiscarded ? route : undefined);
-    return { ...opened, tabStatus: await tabStatus(grant, opened.tabId, selected, routes) };
+    const opened = await openTab(grant, args.url, selected, args.resumeDiscarded ? route : undefined, resolve);
+    return { ...opened, tabStatus: await tabStatus(grant, opened.tabId, selected, routes, resolve) };
   }
   if (name === 'list_projects') {
     const ids = new Set(routes.flatMap(route => route.groupIds));
@@ -244,7 +245,7 @@ export async function runTool(grant, name, args, index, services) {
     if (grant.live) {
       for (const groupId of new Set(result.items.map(item => item.groupId))) {
         const pages = result.items.filter(item => item.groupId === groupId).map(item => item.route);
-        tabs.set(groupId, await liveTabs(pages, grant, args.tabId, groupId));
+        tabs.set(groupId, await liveTabs(resolve, pages, grant, args.tabId, groupId));
       }
     }
     if (specific) result.items = result.items.filter(({ route, groupId }) => {
@@ -260,7 +261,7 @@ export async function runTool(grant, name, args, index, services) {
         comments: page.threads.length, current: tabState === 'current', tabState, tabIds };
     }));
     if (specific) {
-      const status = await tabStatus(grant, args.tabId, selected, routes);
+      const status = await tabStatus(grant, args.tabId, selected, routes, resolve);
       const page = result.items.find(item => item.pageId === status.pageId && item.groupId === status.groupId);
       if (status.state === 'ready' && !page) {
         result.tabStatus = { state: 'loading', retryable: true, managed: status.managed, active: status.active, reason: '页面正在跳转。' };
@@ -328,14 +329,14 @@ export async function runTool(grant, name, args, index, services) {
     version, versions: page.versions.map(({ number, firstSeenAt }) => ({ number, firstSeenAt })),
     visits: page.visits.map(({ at, from, to, kind }) => ({ at, from, to, kind }))
   };
-  if (name === 'wait_for_element') return liveTarget(route, name, args, grant);
+  if (name === 'wait_for_element') return liveTarget(resolve, route, name, args, grant);
   if (interactions.includes(name)) {
     if (!grant.write) throw new Error('只读模式不允许操作网页。');
     if (!version || args.version !== version) throw new Error('页面版本已变化，请重新查看。');
-    return liveTarget(route, name, args, grant);
+    return liveTarget(resolve, route, name, args, grant);
   }
   if (['list_targets', 'inspect_page', 'find_element', 'find_text', 'list_sections', 'read_section'].includes(name)) {
-    const view = await liveTarget(route, name, args, grant);
+    const view = await liveTarget(resolve, route, name, args, grant);
     if (view.version !== version) throw new Error('目标标签页版本已过期，请刷新原型页。');
     return view;
   }
@@ -386,7 +387,7 @@ export async function runTool(grant, name, args, index, services) {
     // Wait before resolving the target so a quota delay cannot leave a stale
     // selection or keep a background tab in front of the user.
     if (!args.matchId) await waitForCaptureSlot();
-    const target = await liveTarget(route, name, targetArgs, grant);
+    const target = await liveTarget(resolve, route, name, targetArgs, grant);
     if (target.version !== version) throw new Error('打开的标签页与最近访问版本不一致，请刷新原型页。');
     message.kind = 'create';
     message.pinColor = color;
@@ -402,7 +403,7 @@ export async function runTool(grant, name, args, index, services) {
 
   const { threadId } = await recordMessage(page, message, grant.agentId);
   const updated = page.threads.find(item => item.id === threadId);
-  const tabs = (await matchingTabs([route])).get(route.url);
+  const tabs = (await matchingTabs(resolve, [route])).get(route.url);
   const groups = await chrome.storage.session.get(tabs.map(tab => tabGroupKey(tab.id)));
   for (const tab of tabs) {
     if (selectedGroup(route, groups[tabGroupKey(tab.id)]) !== groupId) continue;

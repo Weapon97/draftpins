@@ -15,11 +15,47 @@ export function webAddress(value) {
   return url?.protocol === 'file:' ? null : url;
 }
 
-export function pageUrl(value, keepHashRoute = false) {
+// Backups and network requests retain the actual query, including legacy keys.
+export function documentAddress(value, keepHashRoute = false) {
   const url = pageAddress(value);
   if (!url) return null;
   url.hash = keepHashRoute && /^#!?\//.test(url.hash) ? url.hash.split('#', 2).join('#') : '';
   return url.href;
+}
+
+// Ignore a millisecond cache stamp, not arbitrary query parameters or hash
+// routes. Filtering raw fields avoids rewriting %20, +, repeated keys or order.
+function withoutStamp(address) {
+  if (!address || address.startsWith('file:') || !address.includes('t=')) return address;
+  const [base, hash] = address.split('#', 2);
+  const start = base.indexOf('?');
+  if (start === -1) return address;
+  const fields = base.slice(start + 1).split('&');
+  const kept = fields.filter(field => !/^t=[12]\d{12}$/.test(field));
+  if (kept.length === fields.length) return address;
+  return base.slice(0, start) + (kept.length ? '?' + kept.join('&') : '') + (hash ? '#' + hash : '');
+}
+
+export function pageUrl(value, keepHashRoute = false) {
+  return withoutStamp(documentAddress(value, keepHashRoute));
+}
+
+// Resolve against the full registry before filtering by group or permission.
+// Never merge existing page IDs. Exact old links keep their own history; an
+// unambiguous old entry also serves visits with a fresh stamp or no stamp.
+export function pageResolver(routes) {
+  const saved = new Set(routes.map(route => route.url));
+  const aliases = new Map();
+  for (const url of saved) {
+    const key = withoutStamp(url);
+    if (key !== url) aliases.set(key, aliases.has(key) ? key : url);
+  }
+  return value => {
+    const address = documentAddress(value, true);
+    if (saved.has(address)) return address;
+    const key = withoutStamp(address);
+    return saved.has(key) ? key : aliases.get(key) ?? key;
+  };
 }
 
 export function fileName(address) {
